@@ -1,8 +1,10 @@
-import { expect, test } from "bun:test";
+import { afterEach, expect, test } from "bun:test";
 import connectBot from "../../extensions/connect-bot/harnesses/omp";
-import { setPanelRequestForTest } from "../../extensions/connect-bot/shared-logic/panel/client";
 import { ompDouble } from "./support/omp-double";
 import { ControlledClock } from "./support/controlled-clock";
+import { cleanupPanelTest, setPanelRequestForTest } from "./support/panel-protocol";
+
+afterEach(cleanupPanelTest);
 
 // S3/P18/P19/P22: a successful register with failed history must visibly warn the
 // operator, keep the marker and continue normal heartbeat only. Dropping the
@@ -16,7 +18,7 @@ test("connect warns its operator without disarming or autonomously registering a
         const kind = JSON.parse(options?.body ?? "{}").kind;
         requests.push(kind);
         return ({ ok: true as const, response: Response.json(kind === "register" ? {
-            outcome:"registered", onlineCount:1, historySaved:false,
+            outcome:"registered", onlineCount:1, chatId:"history-chat", token:"history-test-token", historySaved:false,
             historyWarning:{code:"history-save-failed", message:"History unavailable"}
         } : {outcome:"accepted"}) });
     });
@@ -36,6 +38,5 @@ test("connect warns its operator without disarming or autonomously registering a
         expect(double.timers[0]?.cancelled).toBe(false);
     } finally {
         double.run("connect-bot", "off", ctx);
-        setPanelRequestForTest(null);
     }
 });

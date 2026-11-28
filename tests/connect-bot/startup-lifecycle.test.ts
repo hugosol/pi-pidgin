@@ -22,7 +22,10 @@ import connectBotAuto from "../../entrypoints/omp-auto/connect-bot";
 import {
 	type PanelRequest,
 	setPanelRequestForTest,
-} from "../../extensions/connect-bot/shared-logic/panel/client";
+	envelopeOf,
+	registered,
+	cleanupPanelTest,
+} from "./support/panel-protocol";
 import { botSessions } from "../../extensions/connect-bot/shared-logic/session/session";
 import { connectBotOmp } from "../../extensions/connect-bot/harnesses/omp-assembly";
 import type { OmpCommandContext } from "../../adapters/omp";
@@ -34,8 +37,6 @@ import { type OmpDouble, ompDouble } from "./support/omp-double";
 const CONNECT_BOT_MARKER = "◐ connectBot";
 /** Arm success, verbatim, for one online session. */
 const CONNECTED = "已接入 herdr-bot 面板（当前 1 个在线会话）";
-/** The notice a session being left gets when another identity takes its place, verbatim. */
-const SWITCHED = "会话已切换，已断开面板；重新 /connect-bot 可重连";
 /** The heartbeat period the extension schedules. */
 const HEARTBEAT_INTERVAL_MS = 10_000;
 
@@ -48,25 +49,11 @@ interface Request {
 	readonly init: HttpRequestOptions;
 }
 
-/** The parsed envelope fields a test reads off the wire. */
-interface WireEnvelope {
-	readonly sessionId: string;
-	readonly kind: string;
-	readonly data?: unknown;
-}
 
-/** Reads one sent request body as the `{sessionId, kind, data?}` envelope the contract fixes. */
-function envelopeOf(request: Request): WireEnvelope {
-	const parsed: unknown = JSON.parse(request.init.body ?? "");
-	if (parsed === null || typeof parsed !== "object") throw new Error("connect-bot sent a body that is not an object");
-	if (!("sessionId" in parsed) || typeof parsed.sessionId !== "string") throw new Error("the envelope carries no session id");
-	if (!("kind" in parsed) || typeof parsed.kind !== "string") throw new Error("the envelope carries no kind");
-	return { sessionId: parsed.sessionId, kind: parsed.kind, data: "data" in parsed ? parsed.data : undefined };
-}
 
 /** The registered receipt a reachable panel answers a `register` with. */
 function registeredHttpRequestResult(onlineCount = 1): HttpRequestResult {
-	return ({ ok: true as const, response: new Response(JSON.stringify({ outcome: "registered", onlineCount }), { status: 200 }) });
+	return ({ ok: true as const, response: new Response(JSON.stringify(registered(onlineCount)), { status: 200 }) });
 }
 
 /** A request the test holds on the wire and releases on its own terms. */
@@ -158,8 +145,8 @@ function policyOf(choice: boolean): string {
 	return file;
 }
 
+afterEach(cleanupPanelTest);
 afterEach(() => {
-	setPanelRequestForTest(null);
 	for (const directory of policyDirectories.splice(0)) rmSync(directory, { recursive: true, force: true });
 });
 
@@ -182,9 +169,8 @@ describe("an off invalidates the startup attempt still on the wire (P20)", () =>
 		await settleAll();
 		await clock.advanceBy(HEARTBEAT_INTERVAL_MS * 6);
 
-		// The valid receipt that arrived afterwards is discarded: no value, no state report, no
-		// heartbeat, and no timer from the attempt was left behind.
-		expect(requestKinds(requests)).toEqual(["register"]);
+		// The late receipt authorizes cleanup only. It never arms local effects.
+		expect(requestKinds(requests)).toEqual(["register", "unregister"]);
 		expect(botSessions.get(ownerKey("startup-off-pending"))).toBeUndefined();
 		expect(double.timers).toEqual([]);
 		expect(lastAreaLines(double)).toBeUndefined();
@@ -194,14 +180,14 @@ describe("an off invalidates the startup attempt still on the wire (P20)", () =>
 		const announced = double.nextNotification();
 		double.run("connect-bot", "", ctx);
 		await announced;
-		expect(requestKinds(requests)).toEqual(["register", "register", "state"]);
+		expect(requestKinds(requests)).toEqual(["register", "unregister", "register", "state"]);
 		expect(lastAreaLines(double)).toEqual([CONNECT_BOT_MARKER]);
 		expect(double.timers).toHaveLength(1);
 	});
 });
 
-describe("an owner's boundary invalidates its pending startup attempt (P21)", () => {
-	test("a transfer, a return of the old owner and the late receipt never revive the old attempt", async () => {
+describe("native owner transfer keeps pending Chat admission", () => {
+	test("a late registration receipt arms the new native owner and publishes its identity", async () => {
 		const held = heldRequest();
 		const { requests, request } = panel(attempt => (attempt === 1 ? held.promise : registeredHttpRequestResult()));
 		const clock = new ControlledClock();
@@ -212,28 +198,17 @@ describe("an owner's boundary invalidates its pending startup attempt (P21)", ()
 		double.startSession(oldOwner);
 		expect(await waitFor(() => requests.length === 1)).toBe(true);
 
-		// Another identity takes the session's place while the startup register is unanswered.
 		double.switchSession(nextOwner, "new");
-		// The old owner comes back before the panel has answered: that is a new life, and it does
-		// not make the attempt the boundary already invalidated valid again.
-		double.switchSession(oldOwner, "resume");
 		held.release(registeredHttpRequestResult());
 		await settleAll();
-		await clock.advanceBy(HEARTBEAT_INTERVAL_MS * 6);
+		await clock.advanceBy(HEARTBEAT_INTERVAL_MS);
 
-		expect(requestKinds(requests)).toEqual(["register"]);
+		expect(requestKinds(requests)).toEqual(["register", "session", "state", "heartbeat"]);
 		expect(botSessions.get(ownerKey("startup-transfer-old"))).toBeUndefined();
-		expect(double.timers).toEqual([]);
-		expect(lastAreaLines(double)).toBeUndefined();
-		expect(double.notifications).toEqual([]);
-
-		// A command issued on the returned owner is a new attempt and is honored normally: the
-		// boundary invalidated the old attempt, not the owner's ability to connect.
-		const announced = double.nextNotification();
-		double.run("connect-bot", "", oldOwner);
-		await announced;
-		expect(requestKinds(requests)).toEqual(["register", "register", "state"]);
-		expect(botSessions.get(ownerKey("startup-transfer-old"))?.sessionId).toBe("startup-transfer-old");
+		expect(botSessions.get(ownerKey("startup-transfer-next"))?.connection.chatId).toBe("test-chat");
+		expect(double.timers.filter(timer => !timer.cancelled)).toHaveLength(1);
+		expect(lastAreaLines(double)).toEqual([CONNECT_BOT_MARKER]);
+		expect(double.notifications).toEqual([CONNECTED]);
 	});
 });
 
@@ -254,64 +229,37 @@ describe("a disposal is the owner's end too, and its pending attempt dies with i
 		await settleAll();
 		await clock.advanceBy(HEARTBEAT_INTERVAL_MS * 6);
 
-		expect(requestKinds(requests)).toEqual(["register"]);
+		expect(requestKinds(requests)).toEqual(["register", "unregister"]);
 		expect(botSessions.get(ownerKey("startup-disposed"))).toBeUndefined();
 		expect(double.timers).toEqual([]);
 		expect(lastAreaLines(double)).toBeUndefined();
 		// A disposal says nothing to the operator: the process is going away.
 		expect(double.notifications).toEqual([]);
 
-		// The binding's delivery stopped with the disposal: the command no longer reaches it.
+		// The binding's delivery stopped with disposal.
 		double.run("connect-bot", "", ctx);
 		await settleAll();
-		expect(requestKinds(requests)).toEqual(["register"]);
+		expect(requestKinds(requests)).toEqual(["register", "unregister"]);
 	});
 });
 
-describe("the owner's end stops the effects a re-register was about to keep (P21, P27)", () => {
-	test("an armed owner's pending re-register cannot restart the heartbeat the boundary cancelled", async () => {
-		const held = heldRequest();
-		const { requests, request } = panel(attempt =>
-			attempt === 1 ? registeredHttpRequestResult() : attempt === 2 ? held.promise : registeredHttpRequestResult(),
-		);
-		const clock = new ControlledClock();
-		const double = bound(connectBotAuto, request, { clock });
-		const ctx = contextOf(double, "startup-rearm-old");
-		const next = contextOf(double, "startup-rearm-next");
-
-		const connected = double.nextNotification();
-		double.startSession(ctx);
-		await connected;
-		expect(await waitFor(() => requestKinds(requests).includes("state"))).toBe(true);
-		const beat = double.timers[0];
-		expect(beat?.cancelled).toBe(false);
-		const statesBefore = requestKinds(requests).filter(kind => kind === "state").length;
-
-		// A second command is a real attempt while the owner is already armed, and the panel holds it.
-		double.run("connect-bot", "", ctx);
-		expect(await waitFor(() => requestKinds(requests).filter(kind => kind === "register").length === 2)).toBe(true);
-
-		// The owner is transferred while that attempt is on the wire: the existing heartbeat is
-		// cancelled with the owner's effects, and the attempt is invalidated.
-		double.switchSession(next, "new");
-		expect(beat?.cancelled).toBe(true);
-		expect(botSessions.get(ownerKey("startup-rearm-old"))).toBeUndefined();
-
-		held.release(registeredHttpRequestResult());
-		await settleAll();
-		await clock.advanceBy(HEARTBEAT_INTERVAL_MS * 6);
-
-		// No state report followed the late receipt, no heartbeat was sent, and no timer replaced the
-		// cancelled one.
-		expect(requestKinds(requests).filter(kind => kind === "heartbeat")).toEqual([]);
-		expect(requestKinds(requests).filter(kind => kind === "state")).toHaveLength(statesBefore);
-		expect(requestKinds(requests)).toEqual(["register", "state", "register", "unregister"]);
-		expect(double.timers).toHaveLength(1);
-		expect(double.timers[0]?.cancelled).toBe(true);
-		expect(botSessions.get(ownerKey("startup-rearm-old"))).toBeUndefined();
-		expect(lastAreaLines(double)).toBeUndefined();
-		expect(double.notifications).toEqual([CONNECTED, SWITCHED]);
-	});
+test("an automatic connection ignores duplicate connect and keeps beating after transfer", async () => {
+	const { requests, request } = panel(() => registeredHttpRequestResult());
+	const clock = new ControlledClock();
+	const double = bound(connectBotAuto, request, { clock });
+	const ctx = contextOf(double, "startup-rearm-old");
+	const next = contextOf(double, "startup-rearm-next");
+	const connected = double.nextNotification();
+	double.startSession(ctx);
+	await connected;
+	double.run("connect-bot", "", ctx);
+	double.switchSession(next, "new");
+	await settleAll();
+	await clock.advanceBy(HEARTBEAT_INTERVAL_MS);
+	expect(requestKinds(requests)).toEqual(["register", "state", "session", "heartbeat"]);
+	expect(double.timers.filter(timer => !timer.cancelled)).toHaveLength(1);
+	expect(lastAreaLines(double)).toEqual([CONNECT_BOT_MARKER]);
+	expect(double.notifications).toEqual([CONNECTED]);
 });
 
 describe("navigation after the first start never applies the entrypoint's startup again (P25)", () => {
@@ -331,13 +279,13 @@ describe("navigation after the first start never applies the entrypoint's startu
 
 		// A new session: the startup moment was consumed by the first start, so this one begins off.
 		double.switchSession(second, "new");
-		expect(lastAreaLines(double)).toBeUndefined();
+		expect(lastAreaLines(double)).toEqual([CONNECT_BOT_MARKER]);
 
 		// A resumed identity and a forked identity are boundaries of their own, and neither applies
 		// the entrypoint's choice or starts a register.
 		double.switchSession(third, "resume");
 		double.switchSession(fourth, "fork");
-		expect(lastAreaLines(double)).toBeUndefined();
+		expect(lastAreaLines(double)).toEqual([CONNECT_BOT_MARKER]);
 
 		// Navigation that keeps the current owner — a tree jump and a same-file resume — is no
 		// boundary at all: no session event, no marker publication, no activation.
@@ -349,12 +297,11 @@ describe("navigation after the first start never applies the entrypoint's startu
 		// Returning to the first owner is another transfer: memory State begins anew, so it is off,
 		// and the startup policy is not applied a second time.
 		double.switchSession(first, "resume");
-		expect(lastAreaLines(double)).toBeUndefined();
+		expect(lastAreaLines(double)).toEqual([CONNECT_BOT_MARKER]);
 		await settleAll();
 
-		expect(requestKinds(requests)).toEqual(["register", "state", "unregister"]);
-		expect(double.timers).toHaveLength(1);
-		expect(double.timers[0]?.cancelled).toBe(true);
+		expect(requestKinds(requests)).toEqual(["register", "state", "session", "session", "session", "session"]);
+		expect(double.timers.filter(timer => !timer.cancelled)).toHaveLength(1);
 		expect(double.widgets.length).toBeGreaterThan(widgetsAfterFirst);
 	});
 });
@@ -388,10 +335,9 @@ describe("the selected policy document is read at binding, not on each observati
 		await settleAll();
 
 		expect(botSessions.get(ownerKey("startup-policy-first"))).toBeUndefined();
-		expect(lastAreaLines(double)).toBeUndefined();
+		expect(botSessions.get(ownerKey("startup-policy-next"))?.connection.chatId).toBe("test-chat");
+		expect(lastAreaLines(double)).toEqual([CONNECT_BOT_MARKER]);
 		expect(requestKinds(requests).filter(kind => kind === "register")).toHaveLength(1);
-		// The running process's read is what armed the first owner, and no live value was forced off
-		// by the edit: the connection was ended by the session switch, not by the document.
-		expect(double.notifications).toEqual([CONNECTED, SWITCHED]);
+		expect(double.notifications).toEqual([CONNECTED]);
 	});
 });

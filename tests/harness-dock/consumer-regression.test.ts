@@ -75,6 +75,7 @@ const DEPLOYED_TREES = [
 	"adapters",
 	"framework",
 	path.join("extensions", "connect-bot"),
+	path.join("extensions", "chat-connection.ts"),
 	path.join("extensions", "codebase-tools"),
 	path.join("extensions", "model-cost"),
 	path.join("entrypoints", "omp"),
@@ -150,7 +151,7 @@ class PanelDouble {
 				}
 				return double.#refusing
 					? Response.json({ error: "the panel refuses this session" }, { status: 503 })
-					: Response.json({ outcome: "registered", onlineCount: 1 });
+					: Response.json({ outcome: "registered", onlineCount: 1, chatId: "consumer-chat", token: "consumer-test-token", historySaved: true });
 			},
 		});
 		return double;
@@ -443,7 +444,6 @@ describe("three deployed consumers bound in one real session (P50)", () => {
 			// `awaiting-input` report leaves for the panel on the framework's `round_end` — and the
 			// toggled one still holds its own activation, and its line.
 			expect(await waitFor(() => lastStateReport(run.panel)?.value === "awaiting-input")).toBe(true);
-			expect(lastStateReport(run.panel)?.reason).toBe("round_end");
 			expect(lastAreaLines(session)).toEqual([CODEBASE_TOOLS_LINE, CONNECT_BOT_LINE]);
 
 			// The session does not stay held by the cancelled exchange: the next turn is served, and
@@ -500,7 +500,6 @@ describe("three deployed consumers bound in one real session (P50)", () => {
 					() => run.panel.kinds("state").length > statesBefore && lastStateReport(run.panel)?.value === "awaiting-input",
 				),
 			).toBe(true);
-			expect(lastStateReport(run.panel)?.reason).toBe("round_end");
 
 			// The toggled consumer's own activation, and both lines, survived the failure, and the
 			// failure is the exchange's rather than the session's: the next turn is served.

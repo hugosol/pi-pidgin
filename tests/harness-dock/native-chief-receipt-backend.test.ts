@@ -47,7 +47,6 @@ for (const host of ["omp", "pi"] as const) test(`${host} actual receive pipeline
 		const preview = await backend.post("/api/chats/preview", { zone: "recovery/native", taskId: chief.id });
 		const created = await backend.post("/api/chats", { zone: "recovery/native", taskId: chief.id, chatId: preview.chatId });
 		await terminal(created.id);
-		await backend.post("/api/sessions/events", { sessionId: chiefId, kind: "register", data: { cwd, agentType: host, sessionFile: chiefFile } });
 		const actualChief = JSON.parse(readFileSync(join(backend.root.path, "started.jsonl"), "utf8").trim().split(/\r?\n/)[0]!);
 		const workerId = `original-delegated-sender-${host}-18`;
 		const workerFile = join(backend.root.path, "worker.jsonl");
@@ -56,14 +55,14 @@ for (const host of ["omp", "pi"] as const) test(`${host} actual receive pipeline
 		const worker = workers.tasks.find((task: { name: string }) => task.name === "recovery-worker");
 		writeFileSync(join(backend.root.path, "bots/worker.json"), JSON.stringify({ id: "recovery-bot", name: "Recovery worker", when: "Create an invoice capability", plan_guide: "", node_guide: "", task_id: worker.id }));
 		writeFileSync(join(backend.root.path, "behavior.json"), JSON.stringify({ native_session: { source: `herdr:${host}`, agent: host, kind: "path", value: workerFile }, native_cwd: cwd }));
-		const delegation = await backend.post("/api/chief/delegations/preview", { sessionId: chiefId, botId: "recovery-bot", zoneId: "recovery/native", input: "Create the reusable capability; do not execute invoices", materials: [] });
-		const launched = await backend.post("/api/chief/delegations", { sessionId: chiefId, previewId: delegation.previewId });
+		const delegation = await backend.agentPost("/api/chief/delegations/preview", chiefId, { botId: "recovery-bot", zoneId: "recovery/native", input: "Create the reusable capability; do not execute invoices", materials: [] });
+		const launched = await backend.agentPost("/api/chief/delegations", chiefId, { previewId: delegation.previewId });
 		await terminal(launched.id);
 		actualChief.agent = host;
 		actualChief.agent_session = { source: `herdr:${host}`, agent: host, kind: "path", value: chiefFile };
 		writeFileSync(join(backend.root.path, "behavior.json"), JSON.stringify({ agents: [actualChief] }));
 		const body = { background: "Reusable capability requested", execution: "Create Task Bot", result: "blocked", summary: "Draft saved; publication permission missing", deliverables: ["draft.md"], pendingDecisions: ["Approve publication?"] };
-		const saved = await backend.post("/api/chief/reports", { sessionId: workerId, body });
+		const saved = await backend.agentPost("/api/chief/reports", workerId, { body });
 		expect(saved.notification.status).toBe("submitted");
 		expect(await get(`/api/chief/reports/${saved.report.id}/receipt`)).toEqual({ received: false, receipt: null });
 		const text = JSON.parse(readFileSync(join(backend.root.path, "submitted.jsonl"), "utf8").trim().split(/\r?\n/).pop()!).text;
@@ -72,7 +71,7 @@ for (const host of ["omp", "pi"] as const) test(`${host} actual receive pipeline
 		await dock.input(text);
 		const reliable = await get(`/api/chief/reports/${saved.report.id}/receipt`);
 		const reliableEvidence: unknown = JSON.parse(JSON.stringify(reliable));
-		expect(reliable).toMatchObject({ received: true, receipt: { reportId: saved.report.id, sessionId: chiefId, claimId: expect.any(String), at: expect.any(Number) } });
+		expect(reliable).toMatchObject({ received: true, receipt: { reportId: saved.report.id, chatId: backend.chatId(chiefId), claimId: expect.any(String), at: expect.any(Number) } });
 		expect(dock.capture.requests()).toHaveLength(before + 1);
 		await dock.input(text);
 		expect(dock.capture.requests()).toHaveLength(before + 1);

@@ -10,7 +10,7 @@ export class NodeReports {
 
 	async approve(sessionId: string, params: unknown, signal?: AbortSignal, confirm?: ToolExecutionDelivery["confirm"]): Promise<WorkflowResponse> {
 		if (!params || typeof params !== "object" || Array.isArray(params) || Object.keys(params).length) {
-			return { isError: true, body: { error: "approve 不接受参数；执行身份由公共 Session 与后端确定。" } };
+			return { isError: true, body: { error: "approve 不接受参数；执行身份由当前 Chat 接入与后端确定。" } };
 		}
 		const pendingSignal = this.requests.interactionSignal(sessionId, signal);
 		const context = await this.requests.post(sessionId, "/api/workflow/node/context", {}, pendingSignal);

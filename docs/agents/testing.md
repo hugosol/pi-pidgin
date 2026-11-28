@@ -82,6 +82,19 @@ For real-backend persistence failure checks, block the destination record path i
 
 `bun test tests/harness-dock/nested-role-completion.test.ts` joins both installed native hosts' dual-role tools to the paired real backend. It checks child-scoped run/collect, parent-execution report attribution, readiness refusal before explicit child finish, continued reporting after finish, latest-report acceptance, explicit parent completion and one exact controlled Herdr close. Set `HERDR_BOT_REPO`, `CARGO_TARGET_DIR`, `PI_CLI` and `PI_NODE` to the intended existing checkout/build/installation; select the intended existing OMP installation with `OMP_CLI` or PATH; the dock never installs or patches it. Optional `WORKFLOW_PROMPT_EVIDENCE_DIR` and `WORKFLOW_DUAL_EVIDENCE_DIR` retain backend observations and native histories. Provider choices and the external Herdr CLI are controlled: this is mechanism evidence, not autonomous model responsibility, manual confirmation UI or real Herdr Tab-lifetime acceptance.
 
+## Chat identity and transport
+
+Use Bun 1.4.4 and installed launchers only. `bun test tests/harness-dock/connect-bot-lifecycle.test.ts`
+drives real OMP new, branch, and switch hooks, plus an authenticated chief tool before and after
+transfer. `bun test tests/harness-dock/session-ready.test.ts -t 'installed Pi keeps managed Chat across replacement native runtime'`
+drives the actual Pi TUI, with both Connect Bot wrappers loaded. The Pi case checks one managed
+registration, authority across `/new`, and fresh admission after off. Both use loopback peers and
+controlled providers. They do not exercise real model behavior or backend role policy.
+
+Role-only docks use explicit controlled credentials when testing a controlled HTTP peer. Paired
+backend fixtures read credentials from the invocation-owned Herdr fixture receipt. Do not include
+`chat-registrations.jsonl`, raw authorization headers, or register tokens in evidence exports.
+
 ## Chief report compatibility acceptance
 
 The paired Herdr entrypoint `scripts/accept-chief-reports.py` owns full dual-host report acceptance. Its explicit worktrees, backend, isolated paths/model configuration and new evidence directory are required; controlled provider outcomes are only protocol/fault evidence, not real-model responsibility evidence. `native-chief-report.test.ts` remains the native confirmation enabling regression; do not copy it into another test to claim model behavior. Its controlled peers route only `POST /api/chief/reports` before parsing or counting report submissions; unrelated host discovery requests receive 404 rather than being parsed as report JSON. The `native-chief-reception.test.ts` peer likewise accepts only its exact receive POST route before parsing JSON or recording calls. The `chief-delegation.test.ts` peers likewise accept only the two delegation POST routes before parsing or counting, so native model discovery is not mistaken for a dispatch. Real-model acceptance must observe the actual `chief_delegate` invocation and result for a complete explicit dispatch request; a final answer merely announcing an attempt is not a tool attempt or startup evidence.
@@ -110,11 +123,11 @@ docks; paired regression uses the current safe shutdown shell and
 CLI: the paired runner supplies its owned JSON configuration. It uses the
 installed host's public `switch_session` on an exact copy of that invocation's
 native history, starts in that history's actual owned cwd (OMP RPC refuses a
-cross-cwd switch), verifies the switch was not cancelled and the recovered public
-Session identity, then calls the shipped zero-argument approve concurrently with
-the original native process. A
-transparent HTTP arrival gate forwards both requests to the actual backend;
-serial repetition cannot pass. Both actual histories, RPC frames, receipt/error,
+cross-cwd switch), verifies the switch was not cancelled and the recovered public Session identity, then opens a
+fresh manual Chat. The shipped zero-argument approve tool must receive HTTP 403
+`node-unassociated` from `/api/workflow/node/context`. The independent caller must not
+submit `/api/workflow/node/approve`. Same-credential approval concurrency is checked at the
+backend seam, not by reusing a token across native processes. Both actual histories, RPC frames, receipt/error,
 external effects and process exits are retained. No host is installed, no
 identity is fabricated and no backend response is substituted. Native TUI Yes
 selection and the exact node question remain separately observed in both hosts.

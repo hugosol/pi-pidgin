@@ -46,7 +46,6 @@ const PANEL_SILENT = "herdr-bot 面板未响应";
 /** The `off` the panel answered. */
 const DISCONNECTED = "已断开 herdr-bot 面板";
 /** The notice a session being left gets when another identity takes its place. */
-const SWITCHED = "会话已切换，已断开面板；重新 /connect-bot 可重连";
 /** Arm failure: the receipt the panel's answer would have carried never arrived in time. */
 const ARM_FAILED = "无法连接 herdr-bot，未连接；请确认面板已启动".replace("未连接", "未启用");
 /** The first failure of an outage, verbatim from the frozen baseline: what a dropped beat announces. */
@@ -80,7 +79,8 @@ interface PanelRequest {
 	readonly method: string;
 	readonly path: string;
 	readonly kind: string;
-	readonly sessionId: string;
+	readonly sessionId?: string;
+	readonly chatId?: string;
 	readonly receivedAt: number;
 	answeredAt?: number;
 }
@@ -115,7 +115,7 @@ interface DelayedPanel {
  * observe: the arming the extension performs before a boundary or an `off` is part of the scenario,
  * not part of the budget under test.
  */
-function startDelayedPanel(delayedKind: "register" | "unregister" | "heartbeat"): DelayedPanel {
+function startDelayedPanel(delayedKind: "register" | "unregister" | "heartbeat" | "session"): DelayedPanel {
 	const requests: PanelRequest[] = [];
 	/** One promise per received request, resolved when that request has been answered. */
 	const answers: Promise<void>[] = [];
@@ -124,12 +124,13 @@ function startDelayedPanel(delayedKind: "register" | "unregister" | "heartbeat")
 		port: 0,
 		async fetch(request) {
 			const raw = await request.text();
-			const envelope = JSON.parse(raw) as { readonly sessionId: string; readonly kind: string };
+			const envelope = JSON.parse(raw) as { readonly sessionId?: string; readonly chatId?: string; readonly kind: string };
 			const record: PanelRequest = {
 				method: request.method,
 				path: new URL(request.url).pathname,
 				kind: envelope.kind,
-				sessionId: envelope.sessionId,
+				...(envelope.sessionId ? { sessionId: envelope.sessionId } : {}),
+				...(envelope.chatId ? { chatId: envelope.chatId } : {}),
 				receivedAt: performance.now(),
 			};
 			requests.push(record);
@@ -142,7 +143,7 @@ function startDelayedPanel(delayedKind: "register" | "unregister" | "heartbeat")
 			}
 			record.answeredAt = performance.now();
 			answered.resolve();
-			const body = envelope.kind === "register" ? { outcome: "registered", onlineCount: 1 } : {};
+			const body = envelope.kind === "register" ? { outcome: "registered", onlineCount: 1, chatId: "timeout-chat", token: "timeout-test-token", historySaved: true } : {};
 			return Response.json(body);
 		},
 	});
@@ -210,7 +211,7 @@ function track<T extends { dispose(): void }>(value: T): T {
 	running.push(value);
 	return value;
 }
-function panelFor(delayedKind: "register" | "unregister" | "heartbeat"): DelayedPanel {
+function panelFor(delayedKind: "register" | "unregister" | "heartbeat" | "session"): DelayedPanel {
 	const panel = startDelayedPanel(delayedKind);
 	running.push({ dispose: () => panel.stop() });
 	return panel;
@@ -311,7 +312,7 @@ describe("`/connect-bot off` waits the same budget, locally first (P17)", () => 
 		await panel.settled();
 		const unregisters = received(panel, "unregister");
 		expect(unregisters).toHaveLength(1);
-		expect(unregisters[0]?.sessionId).toBe(sessionOf("off"));
+		expect(unregisters[0]?.chatId).toBe("timeout-chat");
 		expect((unregisters[0]?.answeredAt ?? 0) - (unregisters[0]?.receivedAt ?? 0)).toBeGreaterThanOrEqual(
 			PANEL_DELAY_MS - 100,
 		);
@@ -334,41 +335,33 @@ describe("`/connect-bot off` waits the same budget, locally first (P17)", () => 
 	});
 });
 
-describe("a session boundary's unregister waits the same budget (P18)", () => {
-	test("a switched session asks once, waits the shipped budget, and is silent about the outcome", async () => {
-		const panel = panelFor("unregister");
+describe("native record updates use the same request budget", () => {
+	test("a timed-out native switch keeps the existing connection and heartbeat", async () => {
+		const panel = panelFor("session");
 		const root = track(createRunRoot("switch-shipped", panel.endpoint, SHIPPED_BUDGET_MS));
-
 		const report = await runProbe(root.configFile, "session-end-transferred");
-
-		// One request for the row the ended session left, and no second attempt: whether it is sent
-		// is the event's decision, and how long it waits is the same budget as any other request.
-		const unregisters = report.sent.filter(request => request.kind === "unregister");
-		expect(unregisters).toHaveLength(1);
-		expect(unregisters[0]?.elapsedMs).toBeGreaterThanOrEqual(900);
-		expect(unregisters[0]?.elapsedMs).toBeLessThan(PANEL_DELAY_MS);
-		expect(unregisters[0]?.outcome).toBe("timed-out");
-		// The local half was synchronous: by the time the request left, the record was gone and the
-		// owner's beat was cancelled, and the outcome is nobody's business here — no second notice.
-		expect(unregisters[0]?.stateWhenSent).toEqual({ armed: false, beatsRunning: 0 });
-		expect(report.armed).toBe(false);
-		expect(report.notifications).toEqual([CONNECTED, SWITCHED]);
-		const atPanel = received(panel, "unregister");
-		expect(atPanel).toHaveLength(1);
-		expect(atPanel[0]?.sessionId).toBe(sessionOf("session-end-transferred"));
+		const updates = ofKind(report, "session");
+		expect(updates).toHaveLength(1);
+		expect(updates[0]?.elapsedMs).toBeGreaterThanOrEqual(900);
+		expect(updates[0]?.elapsedMs).toBeLessThan(PANEL_DELAY_MS);
+		expect(updates[0]?.outcome).toBe("timed-out");
+		expect(updates[0]?.stateWhenSent).toEqual({ armed: true, beatsRunning: 1 });
+		expect(report.armed).toBe(true);
+		expect(report.notifications).toEqual([CONNECTED, FIRST_FAILURE]);
+		expect(received(panel, "session").map(event => event.chatId)).toEqual(["timeout-chat"]);
+		expect(received(panel, "unregister")).toEqual([]);
 	});
 
-	test("a 2000ms budget lets the same boundary's unregister finish inside the panel's delay", async () => {
-		const panel = panelFor("unregister");
+	test("a 2000ms budget lets the native record update finish inside the panel's delay", async () => {
+		const panel = panelFor("session");
 		const root = track(createRunRoot("switch-larger", panel.endpoint, LARGER_BUDGET_MS));
-
 		const report = await runProbe(root.configFile, "session-end-transferred");
-
-		const unregister = report.sent.find(request => request.kind === "unregister");
-		expect(unregister?.outcome).toBe("answered");
-		expect(unregister?.elapsedMs).toBeGreaterThanOrEqual(PANEL_DELAY_MS - 100);
-		expect(report.notifications).toEqual([CONNECTED, SWITCHED]);
-		expect(received(panel, "unregister")).toHaveLength(1);
+		const update = report.sent.find(request => request.kind === "session");
+		expect(update?.outcome).toBe("answered");
+		expect(update?.elapsedMs).toBeGreaterThanOrEqual(PANEL_DELAY_MS - 100);
+		expect(report.notifications).toEqual([CONNECTED]);
+		expect(received(panel, "session")).toHaveLength(1);
+		expect(received(panel, "unregister")).toEqual([]);
 	});
 
 	test("a disposal sends no request at all: the event conditions still decide whether one is sent", async () => {
@@ -416,7 +409,7 @@ describe("a background push waits the same budget, not one of its own (P19)", ()
 		expect(beats).toHaveLength(1);
 		expect(beats[0]?.method).toBe("POST");
 		expect(beats[0]?.path).toBe(EVENTS_PATH);
-		expect(beats[0]?.sessionId).toBe(sessionOf("heartbeat"));
+		expect(beats[0]?.chatId).toBe("timeout-chat");
 		expect((beats[0]?.answeredAt ?? 0) - (beats[0]?.receivedAt ?? 0)).toBeGreaterThanOrEqual(
 			PANEL_DELAY_MS - 100,
 		);

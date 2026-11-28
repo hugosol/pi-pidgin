@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { workflowBackend } from "../workflow-chat/support/backend";
 import { roleContractDock, type RoleContractDock } from "../workflow-chat/support/role-contract-dock";
 import { chiefDock } from "../workflow-chat/support/chief-dock";
+import { nativeRegistrationFile, setNativeRegistrationFile } from "../workflow-chat/support/native-chat-fixture";
 
 // S2/S3: installed native tools, actual backend/storage, controlled external
 // Herdr and provider. P22 oracle: storage failure has no report/notification;
@@ -22,11 +23,12 @@ for (const host of ["omp", "pi"] as const) test(`${host} P22 real backend distin
 	const wire: unknown[] = [];
 	const proxy = createServer(async (request, response) => {
 		try {
+			if (request.method !== "POST" || request.url !== "/api/chief/reports") { response.writeHead(404).end(); return; }
 			const chunks: Buffer[] = [];
 			for await (const chunk of request) chunks.push(Buffer.from(chunk));
 			const payload = Buffer.concat(chunks).toString();
 			const upstream = await fetch(backend.endpoint + request.url, { method: request.method,
-				headers: { "content-type": "application/json" }, body: payload || undefined });
+				headers: { "content-type": "application/json", authorization: String(request.headers.authorization ?? ""), "x-herdr-chat-id": String(request.headers["x-herdr-chat-id"] ?? "") }, body: payload });
 			const actual = await upstream.text();
 			wire.push({ path: request.url, request: JSON.parse(payload), status: upstream.status, response: JSON.parse(actual), dropped: drop });
 			if (drop) { request.socket.destroy(); return; }
@@ -37,8 +39,10 @@ for (const host of ["omp", "pi"] as const) test(`${host} P22 real backend distin
 	const listening = Promise.withResolvers<void>(); proxy.listen(0, "127.0.0.1", listening.resolve); await listening.promise;
 	const address = proxy.address();
 	if (!address || typeof address === "string") throw new Error("Owned proxy did not bind");
+	const proxyEndpoint = `http://127.0.0.1:${address.port}`;
+	setNativeRegistrationFile(proxyEndpoint, nativeRegistrationFile(backend.endpoint));
 	try {
-		dock = await roleContractDock(host, `http://127.0.0.1:${address.port}`, 2000, "chief-report");
+		dock = await roleContractDock(host, proxyEndpoint, 2000, "chief-report");
 		const data = (await dock.state()).data;
 		if (!data || typeof data !== "object" || !("sessionId" in data) || typeof data.sessionId !== "string") throw new Error("Native sender identity unavailable");
 		const nativeId = data.sessionId;
@@ -61,22 +65,21 @@ for (const host of ["omp", "pi"] as const) test(`${host} P22 real backend distin
 		backend.behavior("fault-chief", dock.root.workDir);
 		const preview = await backend.post("/api/chats/preview", { zone: "owned", taskId: tasks.chief });
 		await terminal((await backend.post("/api/chats", { zone: "owned", taskId: tasks.chief, chatId: preview.chatId })).id);
-		await backend.post("/api/sessions/events", { sessionId: "fault-chief", kind: "register", data: { cwd: dock.root.workDir, agentType: "omp" } });
 		const chief = JSON.parse(readFileSync(join(backend.root.path, "started.jsonl"), "utf8").trim().split("\n")[0]!);
 		chief.agent = "omp"; chief.agent_session = { source: "herdr:omp", agent: "omp", kind: "id", value: "fault-chief" };
 		writeFileSync(join(backend.root.path, "bots/sender.json"), JSON.stringify({ id: "sender", name: "sender", when: "", plan_guide: "", node_guide: "", task_id: tasks.sender }));
 		const nativeFile = join(backend.root.path, "native-sender.jsonl");
 		writeFileSync(nativeFile, JSON.stringify({ type: "session", version: 3, id: nativeId, cwd: dock.root.workDir }) + "\n");
 		writeFileSync(join(backend.root.path, "behavior.json"), JSON.stringify({ native_session: { source: `herdr:${host}`, agent: host, kind: "path", value: nativeFile }, native_cwd: dock.root.workDir }));
-		const delegated = await backend.post("/api/chief/delegations/preview", { sessionId: "fault-chief", botId: "sender", zoneId: "owned", input: "Summarize only", materials: [] });
-		await terminal((await backend.post("/api/chief/delegations", { sessionId: "fault-chief", previewId: delegated.previewId })).id);
+		const delegated = await backend.agentPost("/api/chief/delegations/preview", "fault-chief", { botId: "sender", zoneId: "owned", input: "Summarize only", materials: [] });
+		await terminal((await backend.agentPost("/api/chief/delegations", "fault-chief", { previewId: delegated.previewId })).id);
 		writeFileSync(join(backend.root.path, "behavior.json"), JSON.stringify({ agents: [chief], fail_prompt: true }));
 		const reports = () => fetch(backend.endpoint + "/api/chief/reports").then(r => r.json());
 		const calls = () => readFileSync(join(backend.root.path, "calls.jsonl"), "utf8").trim().split("\n").map(line => JSON.parse(line)).filter(call => call.kind === "agent_prompt");
 		async function approved() {
 			pending = dock!.call({ body });
 			const dialog = await dock!.confirmation();
-			expect(dialog.message).toContain(JSON.stringify({ body, sessionId: nativeId }, null, 2));
+			expect(dialog.message).toContain(JSON.stringify({ body, chatId: backend.chatId(nativeId) }, null, 2));
 			const before = wire.length;
 			dock!.answerConfirmation(String(dialog.id), true); await pending; pending = undefined;
 			expect(wire).toHaveLength(before + 1);
@@ -98,11 +101,11 @@ for (const host of ["omp", "pi"] as const) test(`${host} P22 real backend distin
 		// not two peer-generated copies or a source-wiring snapshot.
 		const consumers: unknown[] = [];
 		await backend.post("/api/zones", { id: "test-reader", path: backend.root.path });
+		let previousChief = "fault-chief";
 		for (const readerHost of ["omp", "pi"] as const) {
 			const reader = await chiefDock(readerHost, backend.endpoint);
 			try {
-				const current = await fetch(backend.endpoint + "/api/chief").then(response => response.json());
-				await backend.post("/api/sessions/events", { sessionId: current.current.sessionId, kind: "unregister" });
+				await backend.agentPost("/api/sessions/events", previousChief, { kind: "unregister" });
 				const readerData = (await reader.state()).data;
 				if (!readerData || typeof readerData !== "object" || !("sessionId" in readerData) || typeof readerData.sessionId !== "string") throw new Error("Native reader identity unavailable");
 				const readerId = readerData.sessionId;
@@ -113,7 +116,7 @@ for (const host of ["omp", "pi"] as const) test(`${host} P22 real backend distin
 				writeFileSync(join(backend.root.path, "behavior.json"), JSON.stringify({ native_session: { source: `herdr:${readerHost}`, agent: readerHost, kind: "path", value: file }, native_cwd: backend.root.path }));
 				const preview = await backend.post("/api/chats/preview", { zone: "test-reader", taskId: readerTask });
 				await terminal((await backend.post("/api/chats", { zone: "test-reader", taskId: readerTask, chatId: preview.chatId })).id);
-				await backend.post("/api/sessions/events", { sessionId: readerId, kind: "register", data: { cwd: backend.root.path, agentType: readerHost } });
+				previousChief = readerId;
 				const result = await reader.call({ id: first[0].id }, "chief_read_report");
 				expect(result).toMatchObject({ isError: false, details: { body: { report: first[0] } } });
 				consumers.push({ host: readerHost, result, history: await reader.history(), requests: reader.capture.requests() });
@@ -132,6 +135,7 @@ for (const host of ["omp", "pi"] as const) test(`${host} P22 real backend distin
 		expect(wire).toHaveLength(observed); expect(calls()).toHaveLength(notifications); expect((await reports()).reports).toEqual(after);
 		console.log(JSON.stringify({ host, body, failed, saved, uncertain, wire, reports: after, confirmationMs: 2000, observationMs: 2100 }));
 	} finally {
+		setNativeRegistrationFile(proxyEndpoint, undefined);
 		const evidence = process.env.CHIEF_REPORTS_EVIDENCE_DIR;
 		if (evidence) { mkdirSync(evidence, { recursive: true }); writeFileSync(join(evidence, `P22-${host}.json`), JSON.stringify({ host, wire, nativeRequests: dock?.capture.requests(),
 			backendCalls: existsSync(join(backend.root.path, "calls.jsonl")) ? readFileSync(join(backend.root.path, "calls.jsonl"), "utf8") : null }, null, 2)); }

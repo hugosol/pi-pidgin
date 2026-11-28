@@ -20,7 +20,10 @@ import {
 	type PanelRequest,
 	EVENTS_PATH,
 	setPanelRequestForTest,
-} from "../../extensions/connect-bot/shared-logic/panel/client";
+	envelopeOf,
+	registered,
+	cleanupPanelTest,
+} from "./support/panel-protocol";
 import type { HttpRequestOptions, HttpRequestResult } from "../../framework/interface/general/http";
 import { CONNECT_BOT } from "../../extensions/connect-bot/definition";
 import { readConfig } from "../../framework/core/config";
@@ -53,37 +56,7 @@ interface Request {
 const panelAnswer = (status: number, body: unknown): HttpRequestResult =>
 	({ ok: true as const, response: new Response(JSON.stringify(body), { status }) });
 
-/** The registered receipt a reachable panel answers a `register` with. */
-const registered = (onlineCount: number) => ({ outcome: "registered", onlineCount });
 
-/**
- * The envelope fields a test reads off the wire. The parsed body is narrowed field by field before
- * anything is read, so a mistyped field fails here rather than silently comparing `undefined`.
- */
-interface WireEnvelope {
-	readonly sessionId: string;
-	readonly kind: string;
-	readonly data?: unknown;
-}
-
-/** Reads one sent request body as the `{sessionId, kind, data?}` envelope the contract fixes. */
-function envelopeOf(request: Request): WireEnvelope {
-	const parsed: unknown = JSON.parse(request.init.body ?? "");
-	if (parsed === null || typeof parsed !== "object") {
-		throw new Error("connect-bot sent a body that is not an object");
-	}
-	if (!("sessionId" in parsed) || typeof parsed.sessionId !== "string") {
-		throw new Error("the envelope carries no session id");
-	}
-	if (!("kind" in parsed) || typeof parsed.kind !== "string") {
-		throw new Error("the envelope carries no kind");
-	}
-	return {
-		sessionId: parsed.sessionId,
-		kind: parsed.kind,
-		data: "data" in parsed ? parsed.data : undefined,
-	};
-}
 
 /** Every request the extension made, plus what the flusher did with them. */
 interface Panel {
@@ -178,6 +151,8 @@ async function settleAll(): Promise<void> {
 	for (let turn = 0; turn < 200; turn += 1) await Promise.resolve();
 }
 
+afterEach(cleanupPanelTest);
+
 /** Fake timers are per-file state: a failure case must not leave them installed for the next. */
 afterEach(() => {
 	jest.useRealTimers();
@@ -202,13 +177,13 @@ describe("an armed session beats on its one managed interval with the state it h
 
 		// One beat: the protocol's route, a fixed envelope, and the state this idle session holds.
 		expect(requests.map(envelopeOf)).toEqual([
-			{ sessionId: "beat-1", kind: "register", data: { cwd: "E:/work/beat", agentType: "omp" } },
-			{ sessionId: "beat-1", kind: "state", data: { value: "idle", reason: "register" } },
-			{ sessionId: "beat-1", kind: "heartbeat", data: { value: "idle" } },
+			{ sessionId: "beat-1", kind: "register", data: { cwd: "E:/work/beat", agentType: "omp", pid: process.pid } },
+			{ chatId: "test-chat", kind: "state", data: { value: "idle" } },
+			{ chatId: "test-chat", kind: "heartbeat", data: { value: "idle" } },
 		]);
 		expect(requests[2]?.url).toBe(`${ENDPOINT}${EVENTS_PATH}`);
 		expect(requests[2]?.init.method).toBe("POST");
-		expect(requests[2]?.init.headers).toEqual({ "content-type": "application/json" });
+		expect(requests[2]?.init.headers).toEqual({ "content-type": "application/json", "x-herdr-chat-id": "test-chat", authorization: "Bearer test-token" });
 		expect(requests[2]?.init.proxy).toBe(false);
 		// A queued push declares the extension's own configured budget — never the register's, and
 		// never an endless one. How long that wait really is, against a panel that answers late, is
@@ -270,7 +245,7 @@ describe("no heartbeat exists before an arm and none survives an `off` (E5, P28)
 });
 
 describe("a repeat is the same connection asked again (E3)", () => {
-	test("re-arming keeps the one timer and drops what the old connection had queued", async () => {
+	test("repeat connect keeps the one timer and pending heartbeat", async () => {
 		const stalled = stalledPanel();
 		const double = await armed(stalled.request, "beat-repeat");
 
@@ -280,27 +255,11 @@ describe("a repeat is the same connection asked again (E3)", () => {
 		await settleAll();
 		expect(stalled.requests.filter(request => envelopeOf(request).kind === "heartbeat")).toHaveLength(1);
 
-		const announced = double.nextNotification();
 		double.run("connect-bot", "", double.context({ sessionId: "beat-repeat", cwd: "E:/work/beat" }));
-		await announced;
-
-		// Asking the panel again leaves the running heartbeat where it is: a second timer would put
-		// two beats on the wire for every period.
-		expect(double.timers).toHaveLength(1);
-		expect(double.timers[0]?.cancelled).toBe(false);
-
-		// What the old connection had queued is dropped — the register the panel just answered says
-		// everything those beats would have said — while the beat already on the wire settles, and
-		// the re-arm reports the state of the row it just registered.
+		expect(double.timers.filter(timer => !timer.cancelled)).toHaveLength(1);
 		stalled.release();
 		await settleAll();
-		expect(stalled.requests.map(envelopeOf).map(envelope => envelope.kind)).toEqual([
-			"register",
-			"state",
-			"heartbeat",
-			"register",
-			"state",
-		]);
+		expect(stalled.requests.map(envelopeOf).map(envelope => envelope.kind)).toEqual(["register", "state", "heartbeat", "heartbeat"]);
 	});
 });
 

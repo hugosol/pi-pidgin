@@ -34,11 +34,11 @@ for (const host of ["omp", "pi"] as const) test(`${host}: P7/P8/P26 report rejec
 		const manager = "contract-dock-manager";
 		backend.behavior(manager, backend.root.path);
 		const started = await backend.post("/api/scheduler/maps/contract.json/runs", { managerTaskId: tasks.manager, zone: "test/manager", userInput: "Contract dock" });
-		await backend.post("/api/workflow/manager/prepare_inputs", { sessionId: manager, fileInputs: [], confirmed: true, reason: "已审阅本场景文本输入，无文件要求" });
+		await backend.agentPost("/api/workflow/manager/prepare_inputs", manager, { fileInputs: [], confirmed: true, reason: "已审阅本场景文本输入，无文件要求" });
 		writeFileSync(join(backend.root.path, "behavior.json"), JSON.stringify({ native_session: { source: `herdr:${host}`, agent: host, kind: "id", value: nativeId }, native_cwd: dock.root.workDir }));
-		const dispatched = await backend.post("/api/workflow/manager/dispatch", { sessionId: manager, nodes: ["A"] });
+		const dispatched = await backend.agentPost("/api/workflow/manager/dispatch", manager, { nodes: ["A"] });
 		const execution = dispatched.snapshot.nodes.A.execution;
-		expect(execution.chat.sessionId).toBe(nativeId);
+		expect(execution.chat.chatId).toBe(backend.chatId(nativeId));
 		const detail = () => fetch(`${backend.endpoint}/api/workflow/runs/${started.id}`).then(response => response.json());
 		for (const params of [
 			{ body: "missing declaration" },
@@ -64,12 +64,12 @@ for (const host of ["omp", "pi"] as const) test(`${host}: P7/P8/P26 report rejec
 		await dock.call({ body: "Partial effect; input still missing", can_complete: false, outputs: [{ id: "handoff", path: handoff }] });
 		const blocked = await detail();
 		expect(blocked.reports).toHaveLength(1);
-		expect(blocked.reports[0]).toMatchObject({ from: { sessionId: nativeId }, runId: started.id, nodeId: "A", executionId: execution.id, canComplete: false, body: "Partial effect; input still missing", outputs: [{ id: "handoff", path: handoff }] });
+		expect(blocked.reports[0]).toMatchObject({ from: { chatId: backend.chatId(nativeId) }, runId: started.id, nodeId: "A", executionId: execution.id, canComplete: false, body: "Partial effect; input still missing", outputs: [{ id: "handoff", path: handoff }] });
 		await dock.call({ body: "Ready; harmless cleanup remains", can_complete: true });
 		const ready = await detail();
 		expect(dock.lastResult()).toMatchObject({ details: { body: { saved: true, notification: { status: "failed" } } } });
 		expect(ready.reports).toHaveLength(2);
-		expect(ready.reports[1]).toMatchObject({ from: { sessionId: nativeId }, runId: started.id, nodeId: "A", executionId: execution.id, canComplete: true, body: "Ready; harmless cleanup remains" });
+		expect(ready.reports[1]).toMatchObject({ from: { chatId: backend.chatId(nativeId) }, runId: started.id, nodeId: "A", executionId: execution.id, canComplete: true, body: "Ready; harmless cleanup remains" });
 		expect(ready.run.nodes.A.status).toBe("running");
 		const requests = dock.capture.requests().map(request => request.json);
 		expect(JSON.stringify(requests[0])).toContain('"name":"report"');

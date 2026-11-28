@@ -41,6 +41,7 @@ export interface HerdrBotFrame {
 
 /** One session as the panel's own view renders it. */
 export interface PanelSessionView {
+	readonly chatId: string;
 	readonly sessionId: string;
 	readonly cwd: string;
 	readonly online: boolean;
@@ -240,6 +241,8 @@ export function isUpsertData(data: unknown): data is { readonly session: PanelSe
 	return (
 		session !== null &&
 		typeof session === "object" &&
+		"chatId" in session &&
+		typeof session.chatId === "string" &&
 		"sessionId" in session &&
 		typeof session.sessionId === "string" &&
 		"cwd" in session &&

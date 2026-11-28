@@ -13,15 +13,20 @@
  * serialized rather than merged, and a new activation is refused — not queued — while an
  * unregister is still in flight.
  */
-import { describe, expect, spyOn, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import {
 	type PanelRequest,
 	setPanelRequestForTest,
-} from "../../extensions/connect-bot/shared-logic/panel/client";
+	envelopeOf,
+	registered,
+	cleanupPanelTest,
+} from "./support/panel-protocol";
 import type { HttpRequestOptions, HttpRequestResult } from "../../framework/interface/general/http";
 import { botSessions } from "../../extensions/connect-bot/shared-logic/session/session";
 import connectBot from "../../extensions/connect-bot/harnesses/omp";
 import { type OmpDouble, ompDouble } from "./support/omp-double";
+
+afterEach(cleanupPanelTest);
 
 /** The extension's marker text: what the area shows while `enabled`. */
 const MARKER_TEXT = "◐ connectBot";
@@ -45,24 +50,7 @@ interface Request {
 const panelAnswer = (status: number, body: unknown): HttpRequestResult =>
 	({ ok: true as const, response: new Response(JSON.stringify(body), { status }) });
 
-/** The registered receipt a reachable panel answers a `register` with. */
-const registered = (onlineCount: number) => ({ outcome: "registered", onlineCount });
 
-/** The envelope fields a test reads off the wire. */
-interface WireEnvelope {
-	readonly sessionId: string;
-	readonly kind: string;
-	readonly data?: unknown;
-}
-
-/** Reads one sent request body as the `{sessionId, kind, data?}` envelope the contract fixes. */
-function envelopeOf(request: Request): WireEnvelope {
-	const parsed: unknown = JSON.parse(request.init.body ?? "");
-	if (parsed === null || typeof parsed !== "object") throw new Error("connect-bot sent a body that is not an object");
-	if (!("sessionId" in parsed) || typeof parsed.sessionId !== "string") throw new Error("no session id");
-	if (!("kind" in parsed) || typeof parsed.kind !== "string") throw new Error("no kind");
-	return { sessionId: parsed.sessionId, kind: parsed.kind, data: "data" in parsed ? parsed.data : undefined };
-}
 
 /** Binds the extension against a fresh double and injects one panel. */
 function bound(request: PanelRequest): OmpDouble {
@@ -108,14 +96,15 @@ describe("an invalidated registration attempt never creates effects (E7, P28)", 
 		held.release(panelAnswer(200, registered(1)));
 		await settleAll();
 
-		expect(requests.map(request => envelopeOf(request).kind)).toEqual(["register"]);
+		expect(requests.map(request => envelopeOf(request).kind)).toEqual(["register", "unregister"]);
+		expect(envelopeOf(requests[1]!)).toEqual({ kind: "unregister", chatId: "test-chat" });
 		expect(botSessions.get(ownerKey("interrupted-off"))).toBeUndefined();
 		expect(double.timers).toEqual([]);
 		expect(markerShown(double)).toBe(false);
 		expect(double.notifications).toEqual([]);
 	});
 
-	test("the end of the owner's life invalidates a register still in flight, even if the owner returns", async () => {
+	test("a native switch and return do not invalidate the pending Chat admission", async () => {
 		const held = heldRequest();
 		const requests: Request[] = [];
 		const double = bound(async (url, init = {}) => {
@@ -134,17 +123,16 @@ describe("an invalidated registration attempt never creates effects (E7, P28)", 
 		held.release(panelAnswer(200, registered(1)));
 		await settleAll();
 
-		// The late receipt arms nothing, and the unregister it never earned is not sent either.
-		expect(requests.map(request => envelopeOf(request).kind)).toEqual(["register"]);
-		expect(botSessions.get(ownerKey("interrupted-switch"))).toBeUndefined();
-		expect(double.timers).toEqual([]);
-		expect(markerShown(double)).toBe(false);
-		expect(double.notifications).toEqual([]);
+		expect(requests.map(request => envelopeOf(request).kind)).toEqual(["register", "state"]);
+		expect(botSessions.get(ownerKey("interrupted-switch"))?.connection.chatId).toBe("test-chat");
+		expect(double.timers.filter(timer => !timer.cancelled)).toHaveLength(1);
+		expect(markerShown(double)).toBe(true);
+		expect(double.notifications).toEqual([CONNECTED(1)]);
 	});
 });
 
-describe("valid registrations are serialized, not merged (E7, P28)", () => {
-	test("a second activation waits for the first, and both are honored in order", async () => {
+describe("one registration may be pending for the process", () => {
+	test("a second activation sends no request while the first is pending", async () => {
 		const first = heldRequest();
 		let registerCount = 0;
 		const requests: Request[] = [];
@@ -158,24 +146,16 @@ describe("valid registrations are serialized, not merged (E7, P28)", () => {
 		const ctx = double.context({ sessionId: "serialized", cwd: "E:/work/registration" });
 		double.startSession(ctx);
 
-		const firstAnnounced = double.nextNotification();
+		const announced = double.nextNotification();
 		double.run("connect-bot", "", ctx);
-		const secondAnnounced = double.nextNotification();
 		double.run("connect-bot", "", ctx);
-
-		// The second command is real, but it is behind the first: one round-trip at a time.
 		expect(requests.map(request => envelopeOf(request).kind)).toEqual(["register"]);
-
 		first.release(panelAnswer(200, registered(1)));
-		await firstAnnounced;
-		await secondAnnounced;
+		await announced;
 		await settleAll();
-
-		// Both attempts reached the panel, in the order the operator issued them, and the re-arm
-		// kept the one heartbeat and the one queue rather than creating a second pair.
-		expect(requests.filter(request => envelopeOf(request).kind === "register")).toHaveLength(2);
+		expect(requests.map(request => envelopeOf(request).kind)).toEqual(["register", "state"]);
 		expect(double.timers).toHaveLength(1);
-		expect(double.notifications).toEqual([CONNECTED(1), CONNECTED(2)]);
+		expect(double.notifications).toEqual([CONNECTED(1)]);
 		expect(botSessions.get(ownerKey("serialized"))?.sessionId).toBe("serialized");
 	});
 });
@@ -219,8 +199,8 @@ describe("registration completion failures stay owned", () => {
 				? { ok: false, failure: { kind: "transport", error: new Error("panel unavailable") } }
 				: panelAnswer(200, registered(1)));
 			await settleAll();
-			expect(registerCount).toBe(2);
-			expect(double.notifications).toEqual([CONNECTED(2)]);
+			expect(registerCount).toBe(1);
+			expect(double.notifications).toEqual([]);
 			expect(diagnostics).toHaveBeenCalledTimes(1);
 			expect(String(diagnostics.mock.calls[0]?.[0])).toMatch(/connect-bot.*registration.*failed/i);
 			expect(String(diagnostics.mock.calls[0]?.[0])).not.toContain(`injected ${failure} completion failure`);
@@ -230,8 +210,8 @@ describe("registration completion failures stay owned", () => {
 			const turn = Promise.withResolvers<void>();
 			setImmediate(turn.resolve);
 			await turn.promise;
-			expect(registerCount).toBe(3);
-			expect(double.notifications).toEqual([CONNECTED(2), CONNECTED(3)]);
+			expect(registerCount).toBe(2);
+			expect(double.notifications).toEqual([CONNECTED(2)]);
 			expect(botSessions.get(ownerKey(`completion-${failure}`))?.sessionId).toBe(`completion-${failure}`);
 			expect(diagnostics).toHaveBeenCalledTimes(1);
 			expect(unhandled).toEqual([]);

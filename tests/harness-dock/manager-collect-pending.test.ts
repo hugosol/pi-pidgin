@@ -19,7 +19,7 @@ test("P17/P18 collect keeps real handoff pending across reads, completion and in
 		async function report(sessionId: string, body: string, can_complete: boolean, outputs?: { id: string; path: string }[]) {
 			// The real CLI refuses auxiliary input; saved reports must remain collectible.
 			scene.backend.behavior(sessionId, scene.backend.root.path, true);
-			const result = await scene.backend.post("/api/workflow/node/report", { sessionId, body, canComplete: can_complete, ...(outputs ? { outputs } : {}) });
+			const result = await scene.backend.agentPost("/api/workflow/node/report", sessionId, { body, canComplete: can_complete, ...(outputs ? { outputs } : {}) });
 			expect(result.saved).toBe(true);
 			expect(result.notification.status).toBe("failed");
 			return result.report;
@@ -59,13 +59,13 @@ test("P17/P18 collect keeps real handoff pending across reads, completion and in
 		const oldExecution = old.snapshot.nodes.B.execution;
 		const old1 = await report("node-native-B", "REPORT_BODY_B_OLD_1 historical alpha-independent output", false);
 		await collect("notification", { B: old1.id });
-		await scene.backend.post("/api/workflow/manager/fail", { sessionId: scene.managerId, nodeId: "B", reason: "原执行材料已核实不可继续；保留旧现场。" });
+		await scene.backend.agentPost("/api/workflow/manager/fail", scene.managerId, { nodeId: "B", reason: "原执行材料已核实不可继续；保留旧现场。" });
 		scene.backend.behavior("node-native-B-new", scene.backend.root.path);
-		const retried = await scene.backend.post("/api/workflow/manager/retry", { sessionId: scene.managerId, nodeId: "B", confirmed: true, reason: "已核实重复副作用，明确另起独立执行。" });
+		const retried = await scene.backend.agentPost("/api/workflow/manager/retry", scene.managerId, { nodeId: "B", confirmed: true, reason: "已核实重复副作用，明确另起独立执行。" });
 		expect(retried.result.status).toBe("running");
 		const newExecution = retried.snapshot.nodes.B.execution;
 		expect(newExecution.id).not.toBe(oldExecution.id);
-		expect(newExecution.chat.sessionId).toBe("node-native-B-new");
+		expect(newExecution.chat.chatId).toBe(scene.backend.chatId("node-native-B-new"));
 		const newPending = await collect("timeout", {});
 		expect(newPending.snapshot.nodes.B.execution).toEqual(newExecution);
 		expect(newPending.snapshot.nodes.B.previousExecutions[0].execution).toEqual(oldExecution);

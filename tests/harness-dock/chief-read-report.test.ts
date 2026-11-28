@@ -42,7 +42,7 @@ for (const host of ["omp", "pi"] as const) {
 					expect(calls).toHaveLength(1); // No autonomous view, receive, resend or delegation.
 				}
 			}
-			expect(calls).toEqual(Array.from({ length: 4 }, () => ({ method: "POST", path: "/api/chief/reports/original%2Freport-15/view", body: { sessionId: expect.any(String) } })));
+			expect(calls).toEqual(Array.from({ length: 4 }, () => ({ method: "POST", path: "/api/chief/reports/original%2Freport-15/view", body: { chatId: expect.stringMatching(/^fixture-chat-/) } })));
 			const history = await dock.history();
 			expect(history).toContain("chief-chat:tools");
 			expect(history).toContain("按 outputs 中的实际地址读取文件，不根据 ID 猜测内容");

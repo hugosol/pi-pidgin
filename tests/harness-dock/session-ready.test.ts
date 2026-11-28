@@ -13,7 +13,7 @@ function deployConnectBot(root: RunRoot, entry: "omp" | "pi-auto", endpoint: str
 	const repo = path.resolve(import.meta.dir, "../..");
 	const deployment = path.join(root.path, "toolkit");
 	mkdirSync(deployment);
-	for (const source of ["package.json", "adapters", "framework", "extensions/connect-bot", `entrypoints/${entry}`, "entrypoints/startup", "node_modules/yaml"]) {
+	for (const source of ["package.json", "adapters", "framework", "extensions/connect-bot", "extensions/chat-connection.ts", `entrypoints/${entry}`, ...(entry === "pi-auto" ? ["entrypoints/pi"] : []), "entrypoints/startup", "node_modules/yaml"]) {
 		cpSync(path.join(repo, source), path.join(deployment, source), {
 			recursive: true, dereference: true,
 			filter: file => path.basename(file) !== ".runtime",
@@ -193,37 +193,49 @@ test("installed Pi reports input initialization on first launch and native resum
 	}
 }, 65_000);
 
-// S1 peer + S2/S3 producer, P16/P19: hold the existing registration at the real HTTP
-// boundary. The production extension must still send native evidence, then withdraw it
-// after an actual switch. Neither a successful register nor the controlled model supplies it.
-test("installed Pi sends managed launch evidence while ordinary registration is unanswered", async () => {
+test("installed Pi keeps managed Chat across replacement native runtime", async () => {
 	const cli = resolvePiCli();
-	const { root, capture, selector } = startPiRun(cli, "pi-launch-reports", { provider: "readiness-dock", model: "local" });
-	const messages: Array<{ kind: string; sessionId: string; data?: unknown }> = [];
+	const { root, capture, selector } = startPiRun(cli, "pi-launch-reports", { provider: "readiness-dock", model: "local", endpoint: {
+		respond: request => request.raw.includes("pi-offline-owner-input") ? { replyText: "offline owner reply" } : undefined,
+	} });
+	const messages: Array<{ kind: string; sessionId?: string; chatId?: string; data?: unknown }> = [];
+	const authenticated: Array<{ kind: string; chatId: string; authorization: string | null }> = [];
 	const releaseRegistration = Promise.withResolvers<void>();
+	let registrations = 0;
 	const panel = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
 		if (request.method !== "POST" || new URL(request.url).pathname !== "/api/sessions/events") return new Response(null, { status: 404 });
 		const report = await request.json() as typeof messages[number];
 		messages.push(report);
 		if (report.kind === "register") {
+			const ordinal = ++registrations;
 			await releaseRegistration.promise;
-			return Response.json({ error: "controlled refusal" }, { status: 503 });
+			return Response.json({ outcome: "registered", chatId: `pi-chat-${ordinal}`, token: `pi-test-token-${ordinal}`, onlineCount: 1, historySaved: true });
+		}
+		if (!report.kind.startsWith("launch_")) {
+			const authorization = request.headers.get("authorization");
+			if (!report.chatId || report.chatId !== request.headers.get("x-herdr-chat-id") || authorization !== `Bearer pi-test-token-${registrations}`) {
+				return Response.json({ code: "invalid-chat-credentials" }, { status: 401 });
+			}
+			authenticated.push({ kind: report.kind, chatId: report.chatId, authorization });
 		}
 		return Response.json({ outcome: "accepted" });
 	} });
 	try {
 		const connectBot = deployConnectBot(root, "pi-auto", `http://127.0.0.1:${panel.port}`);
 		const launch = { launchId: "dock-pi-invocation", targetId: "dock-target-correlation" };
+		const ambientManual = path.join(root.path, "toolkit", "entrypoints", "pi", "connect-bot.ts");
 		const run = startTerminal(root, cli.command, "pi", [
-			"-e", connectBot,
+			"-e", ambientManual, "-e", connectBot,
 			"--model", selector, "--no-mcp", "--no-approve", "--tui-mode", "regular",
-		], { HERDR_BOT_LAUNCH_ID: launch.launchId, HERDR_BOT_LAUNCH_TARGET_ID: launch.targetId });
+		], { HERDR_BOT_LAUNCH_ID: launch.launchId, HERDR_BOT_LAUNCH_TARGET_ID: launch.targetId, HERDR_BOT_CONNECT_BOT_ENTRYPOINT: connectBot });
 		try {
 			const identity = await run.until("production launch identity", () => messages.find(message => message.kind === "launch_identity"));
 			const ready = await run.until("production launch ready", () => messages.find(message => message.kind === "launch_ready"));
-			await run.until("held ordinary registration", () => messages.find(message => message.kind === "register"));
+			const registration = await run.until("held managed registration", () => messages.find(message => message.kind === "register"));
+			expect(registration.data).toMatchObject({ launch });
 			expect(messages.some(message => message.kind === "state")).toBe(false);
 			releaseRegistration.resolve();
+			await run.until("registered Chat state", () => authenticated.find(event => event.kind === "state" && event.chatId === "pi-chat-1"));
 			const input = "pi-production-owner-native-input";
 			run.type(`${input}\r`);
 			const log = await run.until("native history for reported owner", () => nativeUserMessage(root, input));
@@ -234,10 +246,30 @@ test("installed Pi sends managed launch evidence while ordinary registration is 
 			expect(ready).toEqual({ kind: "launch_ready", sessionId: nativeId, data: expected });
 			await run.until("settled initial Pi request", () => run.outputContains("dock-capture-reply") || undefined);
 			run.type("/new\r");
-			await run.until("replacement owner starts", () => run.observations().find(event => event.kind === "session_start" && event.session !== nativeId));
+			const replacement = await run.until("replacement owner starts", () => run.observations().find(event => event.kind === "session_start" && event.session !== nativeId));
 			const withdrawal = await run.until("production launch withdrawal", () => messages.find(message => message.kind === "launch_ended"));
 			expect(withdrawal).toEqual({ kind: "launch_ended", sessionId: nativeId, data: expected });
 			expect(messages.filter(message => message.kind.startsWith("launch_")).map(message => message.sessionId)).toEqual([nativeId, nativeId, nativeId]);
+			const changed = await run.until("authenticated new native record", () => messages.find(message => message.kind === "session"));
+			expect(changed).toMatchObject({ chatId: "pi-chat-1", data: { sessionId: replacement.session, agentType: "pi", pid: run.pid } });
+			expect(authenticated).toContainEqual({ kind: "session", chatId: "pi-chat-1", authorization: "Bearer pi-test-token-1" });
+			expect(messages.filter(message => message.kind === "register" || message.kind === "unregister").map(message => message.kind)).toEqual(["register"]);
+
+			run.type("/connect-bot off\r");
+			await run.until("authenticated off", () => authenticated.find(event => event.kind === "unregister" && event.chatId === "pi-chat-1"));
+			await run.until("local off receipt", () => run.outputContains("已断开 herdr-bot 面板") || undefined);
+			run.type("/new\r");
+			const disconnectedOwner = await run.until("native owner changes after off", () => run.observations().find(event => event.kind === "session_start" && event.session !== nativeId && event.session !== replacement.session));
+			const offlineInput = "pi-offline-owner-input";
+			run.type(`${offlineInput}\r`);
+			await run.until("native session still accepts input without a Chat", () => run.outputContains("offline owner reply") || undefined);
+			expect(registrations).toBe(1);
+			run.type("/connect-bot\r");
+			await run.until("fresh admission state", () => authenticated.find(event => event.kind === "state" && event.chatId === "pi-chat-2"));
+			const next = messages.filter(message => message.kind === "register")[1];
+			expect(next?.sessionId).toBe(disconnectedOwner.session);
+			expect(next?.data).not.toHaveProperty("launch");
+			expect(JSON.stringify(capture.requests())).not.toContain("pi-test-token-1");
 		} finally {
 			releaseRegistration.resolve();
 			const exit = await run.close();

@@ -31,9 +31,9 @@ test("P27 actual role input preserves backend fixed/work sections and adds only 
 		writeFileSync(join(backend.root.path, "maps/input-map.json"), JSON.stringify({ title: "MAP-TITLE-27", description: "FULL-MAP-DOCUMENT-27", nodes: { A: { title: "A handoff", bot_id: "input-worker", input: "NODE-CURRENT-WORK-27\n保持工作内容", zone: "test/node", blocked_by: [] } } }));
 		backend.behavior(managerId, backend.root.path);
 		await backend.post("/api/scheduler/maps/input-map.json/runs", { managerTaskId: tasks.manager, zone: "test/manager", userInput: "RUN-USER-INPUT-27" });
-		await backend.post("/api/workflow/manager/prepare_inputs", { sessionId: managerId, fileInputs: [], confirmed: true, reason: "已审阅本场景文本输入，无文件要求" });
+		await backend.agentPost("/api/workflow/manager/prepare_inputs", managerId, { fileInputs: [], confirmed: true, reason: "已审阅本场景文本输入，无文件要求" });
 		backend.behavior(nodeId, node.root.workDir);
-		await backend.post("/api/workflow/manager/dispatch", { sessionId: managerId, nodes: ["A"] });
+		await backend.agentPost("/api/workflow/manager/dispatch", managerId, { nodes: ["A"] });
 		const calls = readFileSync(join(backend.root.path, "calls.jsonl"), "utf8").trim().split("\n").map(line => JSON.parse(line));
 		const submissions = calls.filter(call => call.kind === "agent_prompt");
 		expect(submissions).toHaveLength(2);

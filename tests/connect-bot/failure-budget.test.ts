@@ -24,7 +24,10 @@ import * as path from "node:path";
 import {
 	type PanelRequest,
 	setPanelRequestForTest,
-} from "../../extensions/connect-bot/shared-logic/panel/client";
+	envelopeOf,
+	registered,
+	cleanupPanelTest,
+} from "./support/panel-protocol";
 import type { HttpRequestOptions, HttpRequestResult } from "../../framework/interface/general/http";
 import { CONNECT_BOT } from "../../extensions/connect-bot/definition";
 import { botSessions } from "../../extensions/connect-bot/shared-logic/session/session";
@@ -67,36 +70,7 @@ interface Request {
 const panelAnswer = (status: number, body: unknown): HttpRequestResult =>
 	({ ok: true as const, response: new Response(JSON.stringify(body), { status }) });
 
-/**
- * The envelope fields a test reads off the wire: the two strings the contract's envelope always
- * carries, and the body, which stays `unknown` because it is what a test compares against a
- * literal. The parsed body is narrowed field by field before anything is read, so a mistyped field
- * fails here rather than silently comparing `undefined`.
- */
-interface WireEnvelope {
-	readonly sessionId: string;
-	readonly kind: string;
-	readonly data?: unknown;
-}
 
-/** Reads one sent request body as the `{sessionId, kind, data?}` envelope the contract fixes. */
-function envelopeOf(request: Request): WireEnvelope {
-	const parsed: unknown = JSON.parse(request.init.body ?? "");
-	if (parsed === null || typeof parsed !== "object") {
-		throw new Error("connect-bot sent a body that is not an object");
-	}
-	if (!("sessionId" in parsed) || typeof parsed.sessionId !== "string") {
-		throw new Error("the envelope carries no session id");
-	}
-	if (!("kind" in parsed) || typeof parsed.kind !== "string") {
-		throw new Error("the envelope carries no kind");
-	}
-	return {
-		sessionId: parsed.sessionId,
-		kind: parsed.kind,
-		data: "data" in parsed ? parsed.data : undefined,
-	};
-}
 
 /**
  * The three answers a background push can get, which together are every way the budget's failure
@@ -145,7 +119,7 @@ function panel(answer: Answer): Panel {
 			requests.push(request);
 			const kind = envelopeOf(request).kind;
 			if (kind === "register") {
-				return panelAnswer(200, { outcome: "registered", onlineCount: 1 });
+				return panelAnswer(200, registered());
 			}
 			// Initial arming starts with a drained queue. A held re-registration state push,
 			// however, must take the scripted answer rather than silently clear the outage.
@@ -209,6 +183,8 @@ function kinds(sent: Panel): string[] {
 	return sent.requests.map(envelopeOf).map(envelope => envelope.kind);
 }
 
+afterEach(cleanupPanelTest);
+
 /** Fake timers are per-file state: a failure case must not leave them installed for the next. */
 afterEach(() => {
 	jest.useRealTimers();
@@ -251,7 +227,7 @@ describe("the first failure of an outage is announced once (E10, P31)", () => {
 			requests.push(request);
 			const kind = envelopeOf(request).kind;
 			if (kind === "register") {
-				return Promise.resolve(panelAnswer(200, { outcome: "registered", onlineCount: 1 }));
+				return Promise.resolve(panelAnswer(200, registered()));
 			}
 			if (kind === "state") {
 				return Promise.resolve(panelAnswer(200, { outcome: "accepted" }));
@@ -397,41 +373,18 @@ describe("a push the panel takes resets the segment (E10, P31)", () => {
 		expect(botSessions.get(ownerKey("budget-reset"))).toBeUndefined();
 	});
 
-	test("a re-register is a fresh start: the budget the record holds begins again", async () => {
+	test("repeat connect does not reset the active Chat's outage budget", async () => {
 		const sent = panel(answers.gone);
 		const double = await armed(sent.request, "budget-rearm");
-
 		fireTimer(double);
 		await settleAll();
 		fireTimer(double);
 		await settleAll();
-		expect(double.notifications).toEqual([CONNECTED, FIRST_FAILURE]);
-
-		// Register always succeeds, but hold every following push: a successful state report must
-		// not be allowed to reset health on behalf of the registration under test.
-		sent.hold();
-		const announced = double.nextNotification();
 		double.run("connect-bot", "", double.context({ sessionId: "budget-rearm", cwd: "E:/work/budget" }));
-		await announced;
-		expect(double.notifications).toEqual([CONNECTED, FIRST_FAILURE, CONNECTED]);
-		expect(double.timers).toHaveLength(1);
-		expect(double.timers[0]?.cancelled).toBe(false);
-
-		await settleAll();
-		expect(kinds(sent)).toEqual(["register", "state", "heartbeat", "heartbeat", "register", "state"]);
-		// The held state now fails, with no intervening successful push. Without registration's
-		// reset this would be failure three and would disconnect instead of starting a new segment.
-		sent.release();
-		await settleAll();
-		expect(double.notifications).toEqual([CONNECTED, FIRST_FAILURE, CONNECTED, FIRST_FAILURE]);
-		expect(botSessions.get(ownerKey("budget-rearm"))).toBeDefined();
+		expect(kinds(sent)).toEqual(["register", "state", "heartbeat", "heartbeat"]);
 		fireTimer(double);
 		await settleAll();
-		expect(double.notifications).toEqual([CONNECTED, FIRST_FAILURE, CONNECTED, FIRST_FAILURE]);
-		expect(double.timers[0]?.cancelled).toBe(false);
-		fireTimer(double);
-		await settleAll();
-		expect(double.notifications).toEqual([CONNECTED, FIRST_FAILURE, CONNECTED, FIRST_FAILURE, AUTO_DISARM]);
+		expect(double.notifications).toEqual([CONNECTED, FIRST_FAILURE, AUTO_DISARM]);
 		expect(botSessions.get(ownerKey("budget-rearm"))).toBeUndefined();
 	});
 });

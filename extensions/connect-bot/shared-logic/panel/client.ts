@@ -13,18 +13,23 @@
  */
 import { type HttpRequestOptions, type HttpRequestResult, request } from "../../../../framework/interface/general/http";
 
-/** Closed kind enum of the wire contract; each kind carries its own `data` shape. */
-export type PushKind = "register" | "heartbeat" | "state" | "unregister" | "launch_identity" | "launch_ready" | "launch_ended";
+import type { ChatCredentials } from "../../../chat-connection";
 
-/**
- * One event envelope, `{sessionId, kind, data}`. `data` is omitted for an event whose contract
- * body is the envelope alone (today `unregister`).
- */
-export interface PushEnvelope {
+export type PushKind = PushEnvelope["kind"];
+
+export type BootstrapEvent = {
+	readonly kind: "register" | "launch_identity" | "launch_ready" | "launch_ended";
 	readonly sessionId: string;
-	readonly kind: PushKind;
+	readonly data: Record<string, unknown>;
+};
+
+export type ChatEvent = {
+	readonly kind: "heartbeat" | "state" | "unregister" | "session";
+	readonly chatId: string;
 	readonly data?: Record<string, unknown>;
-}
+};
+
+export type PushEnvelope = BootstrapEvent | ChatEvent;
 
 /** The single session-event route. Protocol constant, never configuration. */
 export const EVENTS_PATH = "/api/sessions/events";
@@ -57,6 +62,11 @@ export interface PushOutcome {
 	readonly body: unknown;
 }
 
+export function eventRejection(outcome: PushOutcome): string | undefined {
+	const body = outcome.body;
+	return !outcome.ok && body !== null && typeof body === "object" && "code" in body && typeof body.code === "string" ? body.code : undefined;
+}
+
 /**
  * POST one event. Resolves for any HTTP response, whatever its status; rejects only when the
  * request itself fails or exceeds `timeoutMs`. No retry: a failed event is dropped.
@@ -65,15 +75,19 @@ export interface PushOutcome {
  * module connects to the target and imposes the budget on the whole exchange, the body read
  * included. The framework returns an already-buffered response for parsing here.
  */
+export function pushEvent(endpoint: string, envelope: BootstrapEvent, timeoutMs: number, signal?: AbortSignal): Promise<PushOutcome>;
+export function pushEvent(endpoint: string, envelope: ChatEvent, timeoutMs: number, connection: ChatCredentials): Promise<PushOutcome>;
 export async function pushEvent(
 	endpoint: string,
 	envelope: PushEnvelope,
 	timeoutMs: number,
-	signal?: AbortSignal,
+	authority?: ChatCredentials | AbortSignal,
 ): Promise<PushOutcome> {
+	const headers = { "content-type": "application/json" };
+	const signal = "chatId" in envelope ? undefined : authority as AbortSignal | undefined;
 	const result = await panelRequest(`${endpoint}${EVENTS_PATH}`, {
 		method: "POST",
-		headers: { "content-type": "application/json" },
+		headers: "chatId" in envelope ? { ...headers, ...(authority as ChatCredentials).headers() } : headers,
 		body: JSON.stringify(envelope),
 		timeoutMs,
 		...(signal === undefined ? {} : { signal }),
@@ -97,9 +111,9 @@ export async function pushEvent(
  * is not the registered receipt. A panel that answers `404` therefore reports a failed arm
  * exactly as an unreachable one does.
  */
-export function readRegisterOutcome(outcome: PushOutcome): { readonly onlineCount: number; readonly historySaved?: boolean } | undefined {
+export function readRegisterOutcome(outcome: PushOutcome): { readonly chatId: string; readonly token: string; readonly onlineCount: number; readonly historySaved?: boolean } | undefined {
 	if (!outcome.ok || outcome.body === null || typeof outcome.body !== "object") return undefined;
-	const { outcome: kind, onlineCount, historySaved } = outcome.body as { outcome?: unknown; onlineCount?: unknown; historySaved?: unknown };
-	if (kind !== "registered" || typeof onlineCount !== "number") return undefined;
-	return { onlineCount, ...(typeof historySaved === "boolean" ? { historySaved } : {}) };
+	const { outcome: kind, chatId, token, onlineCount, historySaved } = outcome.body as Record<string, unknown>;
+	if (kind !== "registered" || typeof chatId !== "string" || !chatId || typeof token !== "string" || !token || typeof onlineCount !== "number") return undefined;
+	return { chatId, token, onlineCount, ...(typeof historySaved === "boolean" ? { historySaved } : {}) };
 }

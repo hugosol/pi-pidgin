@@ -33,26 +33,16 @@ import { botSessions } from "./session";
 export type RoundEdge = "round_start" | "round_end";
 
 /**
- * Why one `state` was reported, as the payload's `reason` carries it.
- *
- * `register` is the arm path's own reason — arm and re-arm report unconditionally once, and that
- * report is not a move. The two edges are the framework's semantic round kinds, so the trace
- * names what actually happened rather than a harness's event for it. The panel renders
- * `data.value` alone and reads no reason; this is diagnostic only.
- */
-export type StateReason = "register" | RoundEdge;
-
-/**
  * Report one owner's state now: enqueue the `state` event on the owner's own queue, in order
  * with everything else that owner is sending.
  *
  * The caller decides *whether* the value is worth reporting (arm always is, a round edge only
  * when it moved); this member only carries it to the panel.
  */
-export function reportState(ownerKey: string, value: AgentState, reason: StateReason): void {
+export function reportState(ownerKey: string, value: AgentState): void {
 	const session = botSessions.get(ownerKey);
 	if (session === undefined) return;
-	session.outbox.enqueue({ sessionId: session.sessionId, kind: "state", data: { value, reason } });
+	session.outbox.enqueue({ chatId: session.connection.chatId, kind: "state", data: { value } });
 }
 
 /**
@@ -73,5 +63,5 @@ export function applyRoundEdge(owner: OwnerReference, edge: RoundEdge): void {
 	const value: AgentState = edge === "round_start" ? "working" : "awaiting-input";
 	if (value === session.state) return;
 	session.state = value;
-	reportState(owner.key, value, edge);
+	reportState(owner.key, value);
 }

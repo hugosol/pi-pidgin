@@ -1,10 +1,23 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { REPO_ROOT } from "../../harness-dock/baseline";
-import { createRunRoot } from "../../harness-dock/run-root";
+import { createRunRoot, type RunRoot } from "../../harness-dock/run-root";
+import { admittedFixtureChat, setNativeRegistrationFile } from "./native-chat-fixture";
+
+export interface WorkflowBackendFixture {
+	readonly endpoint: string;
+	readonly root: RunRoot;
+	readonly output: string[];
+	chatId(nativeId: string): string;
+	agentResponse(route: string, nativeId: string, body?: Record<string, unknown>): Promise<Response>;
+	agentPost(route: string, nativeId: string, body?: Record<string, unknown>): Promise<any>;
+	post(route: string, body: unknown): Promise<any>;
+	behavior(nativeId: string, cwd: string, failPrompt?: boolean): void;
+	close(): Promise<void>;
+}
 
 /** Real herdr-bot routes/storage, controlled external Herdr CLI; never a production process/data. */
-export async function workflowBackend(collectWaitSeconds = 1) {
+export async function workflowBackend(collectWaitSeconds = 1): Promise<WorkflowBackendFixture> {
 	const source = process.env.HERDR_BOT_REPO ?? resolve(REPO_ROOT, "../herdr-bot");
 	// Match Cargo's target selection so paired read-only checkouts can use isolated builds.
 	const target = process.env.CARGO_TARGET_DIR ? resolve(source, process.env.CARGO_TARGET_DIR) : join(source, "backend/target");
@@ -33,7 +46,7 @@ export async function workflowBackend(collectWaitSeconds = 1) {
 		"[operations.stop]", "script = 'unused.bat'", "working_directory = '.'", "[mdns]", "enabled = false", "",
 	].join("\n"));
 	writeFileSync(join(root.path, "workspaces.json"), JSON.stringify([{ workspace_id: "w-node-dock", label: basename(root.path) }]));
-	const child = Bun.spawn([binary, "--config", config], { cwd: root.path, stdout: "pipe", stderr: "pipe" });
+	const child = Bun.spawn([binary, "--config", config], { cwd: root.path, env: { ...process.env, HERDR_FIXTURE_DIR: root.path }, stdout: "pipe", stderr: "pipe" });
 	const listening = Promise.withResolvers<string>();
 	const output: string[] = [];
 	async function pump(stream: ReadableStream<Uint8Array>) {
@@ -55,8 +68,28 @@ export async function workflowBackend(collectWaitSeconds = 1) {
 		writeFileSync(join(root.path, "launch_endpoint.txt"), new URL(endpoint).host);
 	} catch (error) { child.kill(); await child.exited; await Promise.all(readers); root.dispose(); throw error; }
 	finally { clearTimeout(timer); }
+	const registrationFile = join(root.path, "chat-registrations.jsonl");
+	setNativeRegistrationFile(endpoint, registrationFile);
+	function admission(nativeId: string) {
+		const registered = admittedFixtureChat(registrationFile, nativeId);
+		if (!registered) throw new Error(`No managed fixture Chat admission for native session ${nativeId}`);
+		return registered;
+	}
+	function agentResponse(route: string, nativeId: string, body: Record<string, unknown> = {}) {
+		const { chatId, token } = admission(nativeId);
+		return fetch(`${endpoint}${route}`, { method: "POST", headers: {
+			"content-type": "application/json", "x-herdr-chat-id": chatId, authorization: `Bearer ${token}`,
+		}, body: JSON.stringify({ ...body, chatId }) });
+	}
 	return {
-		endpoint, root, output,
+		endpoint, root, output, agentResponse,
+		chatId(nativeId: string) { return admission(nativeId).chatId; },
+		async agentPost(route: string, nativeId: string, body: Record<string, unknown> = {}) {
+			const response = await agentResponse(route, nativeId, body);
+			const json = await response.json();
+			if (!response.ok) throw new Error(`${route}: ${response.status} ${JSON.stringify(json)}`);
+			return json;
+		},
 		behavior(sessionId: string, cwd: string, failPrompt = false) {
 			writeFileSync(join(root.path, "behavior.json"), JSON.stringify({ native_session: { source: "herdr:omp", agent: "omp", kind: "id", value: sessionId }, native_cwd: cwd, fail_prompt: failPrompt }));
 		},
@@ -66,6 +99,6 @@ export async function workflowBackend(collectWaitSeconds = 1) {
 			if (!response.ok) throw new Error(`${route}: ${response.status} ${JSON.stringify(json)}`);
 			return json;
 		},
-		async close() { child.kill(); await child.exited; await Promise.all(readers); root.dispose(); },
+		async close() { setNativeRegistrationFile(endpoint, undefined); child.kill(); await child.exited; await Promise.all(readers); root.dispose(); },
 	};
 }

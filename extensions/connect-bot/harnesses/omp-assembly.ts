@@ -27,15 +27,15 @@
  */
 import { type OmpExtensionApi, type OmpSessionContext, ompAdapter } from "../../../adapters/omp";
 import { type DirectedCommandImplementation } from "../../../framework/interface/command";
-import { type StartupDelivery, defineImplementation } from "../../../framework/interface";
-import { createConnectBotCommand } from "../shared-logic/command/command";
+import { defineImplementation } from "../../../framework/interface";
+import { createConnectBotCommand, type ConnectBotActivation } from "../shared-logic/command/command";
 import { CONNECT_BOT } from "../definition";
 import type { ManagedTimers } from "../shared-logic/managed-timer";
-import { PanelRegistrations } from "../shared-logic/panel/registration";
+import { PanelRegistrations, type LaunchAdmission } from "../shared-logic/panel/registration";
 import { LaunchReports } from "../shared-logic/panel/launch-reports";
 import type { SessionFacts } from "../shared-logic/session/session";
 import { applyRoundEdge } from "../shared-logic/session/state-machine";
-import { EXTENSION_REPOSITORY_ROOT } from "./startup-modes";
+import { EXTENSION_REPOSITORY_ROOT, connectBotStartupMode } from "./startup-modes";
 
 /**
  * OMP's own extension context, widened to the members this assembly reads.
@@ -92,6 +92,7 @@ function sessionFactsOf(ctx: ConnectBotSessionContext): SessionFacts {
 	return {
 		agentType: "omp",
 		sessionId: ctx.sessionManager.getSessionId(),
+		sessionFile: ctx.sessionManager.getSessionFile?.(),
 		cwd: ctx.cwd,
 		model: ctx.model?.name,
 		sessionName: ctx.sessionManager.getSessionName?.(),
@@ -199,14 +200,16 @@ function observeSessionContext(pi: OmpExtensionApi): {
  * capabilities its extension needs. A binding the harness refuses has already reported why
  * on the non-model channel, and this session then simply runs without the extension.
  */
-export function connectBotOmp(startupPolicy: string): (pi: OmpExtensionApi) => void {
+export function connectBotOmp(startupPolicy: string, entrypoint?: string): (pi: OmpExtensionApi) => void {
 	const bindConnectBot = (pi: OmpExtensionApi): void => {
+		const mode = connectBotStartupMode(entrypoint);
+		if (mode === "skip") return;
 		const observed = observeSessionContext(pi);
 		const implementation = defineImplementation<{
 			readonly registrations: PanelRegistrations;
 			readonly launch: LaunchReports;
 			readonly command: DirectedCommandImplementation;
-			readonly enable: (delivery: StartupDelivery) => void;
+			readonly enable: (delivery: ConnectBotActivation, admission: LaunchAdmission | undefined) => void;
 		}>({
 			// The extension's own half: the business state is the panel registration lifecycle and the
 			// command implementation built around it. One registration lifecycle per binding, so the
@@ -215,6 +218,7 @@ export function connectBotOmp(startupPolicy: string): (pi: OmpExtensionApi) => v
 			// has no effect of its own, so a refused binding leaves no resource of the extension's behind.
 			create: () => {
 				const registrations = new PanelRegistrations();
+				const launch = new LaunchReports();
 				const command = createConnectBotCommand(
 					{
 						sessionFacts: () => sessionFactsOf(observed.current()),
@@ -224,17 +228,18 @@ export function connectBotOmp(startupPolicy: string): (pi: OmpExtensionApi) => v
 				);
 				return {
 					registrations,
-					launch: new LaunchReports(),
+					launch,
 					command: command.command,
 					// The startup delivery runs inside the native session-start handler, so the context
 					// is captured here as values and as one bound idle query; the register receipt may
 					// land long after that delivery ended, and it must not reach for a newer context.
-					enable: delivery => {
+					enable: (delivery, admission) => {
 						const ctx = observed.current();
 						command.enable(delivery, {
 							sessionFacts: sessionFactsOf(ctx),
 							managedTimers: managedTimersOf(ctx),
 							canAcceptInput: () => ctx.isIdle?.(),
+							launch: admission,
 						});
 					},
 				};
@@ -243,14 +248,16 @@ export function connectBotOmp(startupPolicy: string): (pi: OmpExtensionApi) => v
 				{
 					scope: "owner",
 					events: {
-						session_start: (state, delivery) => state.launch.started(delivery, () => {
+						session_start: (state, delivery) => {
 							const ctx = observed.current();
-							if (ctx.mode !== "tui") return undefined;
-							return {
-								agentType: "omp", cwd: ctx.cwd,
-								sessionId: ctx.sessionManager.getSessionId(), sessionFile: ctx.sessionManager.getSessionFile?.(),
-							};
-						}),
+							const facts = sessionFactsOf(ctx);
+							state.registrations.ownerStarted(delivery, facts, () => ctx.isIdle?.(), managedTimersOf(ctx));
+							state.launch.started(delivery, () => ctx.mode === "tui" ? facts : undefined);
+							if (mode === "managed") {
+								const admission = state.launch.takeAdmission();
+								if (admission) state.enable(delivery, admission);
+							}
+						},
 						session_ready: (state, delivery) => state.launch.ready(delivery),
 						session_end: (state, delivery) => {
 							state.launch.ended(delivery);
@@ -270,7 +277,9 @@ export function connectBotOmp(startupPolicy: string): (pi: OmpExtensionApi) => v
 			// The one startup entry: the framework calls it at the process's first owner session
 			// start, when this mode's policy states an enabling effective choice. It hands the
 			// intent to the same activation the command runs.
-			startup: (state, delivery) => state.enable(delivery),
+			startup: (state, delivery) => {
+				if (mode === "normal") state.enable(delivery, state.launch.takeAdmission());
+			},
 		});
 		ompAdapter(CONNECT_BOT, {
 			// Where the framework resolves the definition's relative configuration path: the
@@ -279,7 +288,7 @@ export function connectBotOmp(startupPolicy: string): (pi: OmpExtensionApi) => v
 			configBaseDir: EXTENSION_REPOSITORY_ROOT,
 			// The policy document this mode's entrypoint selected. The framework reads only this
 			// extension's block and applies its choice at the process's first owner session start.
-			startupPolicy,
+			...(mode === "normal" ? { startupPolicy } : {}),
 			implementation,
 		})(observed.api);
 	};

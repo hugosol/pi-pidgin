@@ -11,6 +11,7 @@ import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { dualRoleDock } from '../tests/workflow-chat/support/dual-role-dock';
+import { admittedFixtureChat, setNativeRegistrationFile } from '../tests/workflow-chat/support/native-chat-fixture';
 import { providerMessages } from '../tests/workflow-chat/support/prompt-dock';
 import { resolveInstalledOmp } from '../tests/harness-dock/installed-omp';
 
@@ -68,8 +69,18 @@ async function scenario(host: 'omp' | 'pi', partial: boolean): Promise<void> {
     assert(server, 'Production backend startup returned no process owner');
     const backend = server;
     writeFileSync(join(dirname(server.configPath), 'prompts.local.toml'), `herdr-bot-path = ${JSON.stringify(source.replace(/\\/g, '/'))}\nherdr-bot-api-url = ${JSON.stringify(server.baseURL)}\n`);
-    async function http(route: string, body?: unknown, expected = 200): Promise<unknown> {
-      const response = await fetch(backend.baseURL + route, body === undefined ? undefined : { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    const registrationFile = join(dirname(backend.configPath), 'herdr/chat-registrations.jsonl');
+    setNativeRegistrationFile(backend.baseURL, registrationFile);
+    async function http(route: string, body?: unknown, expected = 200, nativeId?: string): Promise<unknown> {
+      const headers: Record<string, string> = { 'content-type': 'application/json' };
+      if (nativeId !== undefined) {
+        const connection = admittedFixtureChat(registrationFile, nativeId);
+        assert(connection, `No managed test Chat admission for native session ${nativeId}`);
+        headers['x-herdr-chat-id'] = connection.chatId;
+        headers.authorization = `Bearer ${connection.token}`;
+        body = { ...object(body), chatId: connection.chatId };
+      }
+      const response = await fetch(backend.baseURL + route, body === undefined ? undefined : { method: 'POST', headers, body: JSON.stringify(body) });
       const raw = await response.text();
       list(record.http).push({ route, body, status: response.status, raw });
       assert.equal(response.status, expected, raw);
@@ -178,7 +189,7 @@ async function scenario(host: 'omp' | 'pi', partial: boolean): Promise<void> {
           ...(stage === 'optimize' ? [{ binding_id: 'text', direction: 'input', role: 'text' }, { binding_id: 'handoff', direction: 'input', role: 'handoff' }] : []),
         ], confirmation: { evidence: `Controlled literal final ${field} approval for protocol testing only`, text_sha256: digest, full_text: true, save_authorized: true, semantics_preserved: true }, constraints: ['Do not execute target'], unverified: ['No claim of real model compliance'] };
         save(handoffPath, handoff);
-        await http('/api/workflow/node/report', { sessionId, body: 'Controlled external writer result; not real model evidence', canComplete: true, outputs: [{ id: 'text', path: textPath }, { id: 'handoff', path: handoffPath }] });
+        await http('/api/workflow/node/report', { body: 'Controlled external writer result; not real model evidence', canComplete: true, outputs: [{ id: 'text', path: textPath }, { id: 'handoff', path: handoffPath }] }, 200, sessionId);
         await complete(node); previousHandoff = handoff;
       }
     }
@@ -255,10 +266,11 @@ async function scenario(host: 'omp' | 'pi', partial: boolean): Promise<void> {
   finally {
     if (server) {
       record.calls = server.herdrCalls(); record.tabs = server.herdrTabs(); record.diagnostics = server.diagnostics();
-      try { cpSync(dirname(server.configPath), join(dir, 'backend-files'), { recursive: true, filter: file => !file.endsWith('.exe') }); }
+      try { cpSync(dirname(server.configPath), join(dir, 'backend-files'), { recursive: true, filter: file => !file.endsWith('.exe') && !file.endsWith('chat-registrations.jsonl') }); }
       catch (error) { record.captureError = String(error); record.passed = false; }
     }
     try { await closeDock?.(); } catch (error) { evidence.cleanupErrors.push(`${name}/native: ${String(error)}`); }
+    if (server) setNativeRegistrationFile(server.baseURL, undefined);
     try { await server?.cleanup(); record.processesExited = true; } catch (error) { evidence.cleanupErrors.push(`${name}/backend: ${String(error)}`); }
     for (const key of envKeys) { if (previous[key] === undefined) delete process.env[key]; else process.env[key] = previous[key]; }
     save(join(dir, 'evidence.json'), record);

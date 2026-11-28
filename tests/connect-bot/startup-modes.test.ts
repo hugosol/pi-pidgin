@@ -18,7 +18,10 @@ import {
 	EVENTS_PATH,
 	type PanelRequest,
 	setPanelRequestForTest,
-} from "../../extensions/connect-bot/shared-logic/panel/client";
+	envelopeOf,
+	registered,
+	cleanupPanelTest,
+} from "./support/panel-protocol";
 import { botSessions } from "../../extensions/connect-bot/shared-logic/session/session";
 import { connectBotOmp } from "../../extensions/connect-bot/harnesses/omp-assembly";
 import { AUTOMATIC_STARTUP_POLICY, MANUAL_STARTUP_POLICY } from "../../extensions/connect-bot/harnesses/startup-modes";
@@ -53,21 +56,7 @@ interface Request {
 	readonly init: HttpRequestOptions;
 }
 
-/** The parsed envelope fields a test reads off the wire. */
-interface WireEnvelope {
-	readonly sessionId: string;
-	readonly kind: string;
-	readonly data?: unknown;
-}
 
-/** Reads one sent request body as the `{sessionId, kind, data?}` envelope the contract fixes. */
-function envelopeOf(request: Request): WireEnvelope {
-	const parsed: unknown = JSON.parse(request.init.body ?? "");
-	if (parsed === null || typeof parsed !== "object") throw new Error("connect-bot sent a body that is not an object");
-	if (!("sessionId" in parsed) || typeof parsed.sessionId !== "string") throw new Error("the envelope carries no session id");
-	if (!("kind" in parsed) || typeof parsed.kind !== "string") throw new Error("the envelope carries no kind");
-	return { sessionId: parsed.sessionId, kind: parsed.kind, data: "data" in parsed ? parsed.data : undefined };
-}
 
 /** Records every request and answers each one with the registered receipt a live panel answers. */
 function panel(): { readonly requests: Request[]; readonly request: PanelRequest } {
@@ -77,7 +66,7 @@ function panel(): { readonly requests: Request[]; readonly request: PanelRequest
 		request: async (url, init = {}) => {
 			requests.push({ url, init });
 			const kind = envelopeOf({ url, init }).kind;
-			return ({ ok: true as const, response: new Response(JSON.stringify(kind === "register" ? { outcome: "registered", onlineCount: 1 } : { outcome: "accepted" }),
+			return ({ ok: true as const, response: new Response(JSON.stringify(kind === "register" ? registered() : { outcome: "accepted" }),
 				{ status: 200 },) });
 		},
 	};
@@ -141,8 +130,8 @@ function withCapturedStderr<T>(run: () => T): { readonly diagnostics: string; re
 	}
 }
 
+afterEach(cleanupPanelTest);
 afterEach(() => {
-	setPanelRequestForTest(null);
 	for (const directory of policyDirectories.splice(0)) rmSync(directory, { recursive: true, force: true });
 });
 
@@ -232,7 +221,7 @@ describe("the automatic entrypoint activates without a command (P3, P16, P33)", 
 		expect(JSON.parse(requests[0]?.init.body ?? "")).toEqual({
 			sessionId: "startup-auto",
 			kind: "register",
-			data: { cwd: "E:/work/auto", agentType: "omp", model: "deepseek", sessionName: "startup-auto" },
+			data: { cwd: "E:/work/auto", agentType: "omp", model: "deepseek", sessionName: "startup-auto", pid: process.pid },
 		});
 
 		// The accepted receipt is what the operator hears, and only then does the area show the line.
@@ -255,7 +244,7 @@ describe("the automatic entrypoint activates without a command (P3, P16, P33)", 
 		double.timers[0]?.callback();
 		expect(await waitFor(() => requests.some(sent => envelopeOf(sent).kind === "heartbeat"))).toBe(true);
 		expect(JSON.parse(requests[requests.length - 1]?.init.body ?? "")).toEqual({
-			sessionId: "startup-auto",
+			chatId: "test-chat",
 			kind: "heartbeat",
 			data: { value: "idle" },
 		});
@@ -275,7 +264,7 @@ describe("the marker follows the receipt, not the attempt (P18, P19)", () => {
 			}
 			registers += 1;
 			if (registers === 1) return first.promise;
-			return ({ ok: true as const, response: new Response(JSON.stringify({ outcome: "registered", onlineCount: 1 }), { status: 200 }) });
+			return ({ ok: true as const, response: new Response(JSON.stringify(registered()), { status: 200 }) });
 		});
 		const double = ompDouble();
 		connectBotAuto(double.api);
@@ -312,8 +301,8 @@ describe("the marker follows the receipt, not the attempt (P18, P19)", () => {
 	});
 });
 
-describe("one startup observation activates once, and manual repetition is not deduplicated (P26)", () => {
-	test("later sessions and run turns register nothing on their own; repeated commands each register", async () => {
+describe("one automatic admission survives native changes and repeated connect", () => {
+	test("native changes and repeated commands do not register again", async () => {
 		const { requests, request } = panel();
 		const double = bound(connectBotAuto, request);
 		const first = contextOf(double, "startup-once", "E:/work/once", "deepseek");
@@ -333,14 +322,10 @@ describe("one startup observation activates once, and manual repetition is not d
 		await waitFor(() => requests.filter(sent => envelopeOf(sent).kind === "register").length === 1);
 		expect(requests.filter(sent => envelopeOf(sent).kind === "register")).toHaveLength(1);
 
-		// A directed command is still a real invocation every time: no command-level deduplication.
-		const firstCommand = double.nextNotification();
 		double.run("connect-bot", "", second);
-		await firstCommand;
-		const secondCommand = double.nextNotification();
 		double.run("connect-bot", "", second);
-		await secondCommand;
-		expect(requests.filter(sent => envelopeOf(sent).kind === "register")).toHaveLength(3);
+		expect(requests.filter(sent => envelopeOf(sent).kind === "register")).toHaveLength(1);
+		expect(requests.filter(sent => envelopeOf(sent).kind === "unregister")).toHaveLength(0);
 	});
 });
 
@@ -393,6 +378,7 @@ describe("both startup modes consume the extension's one business configuration 
 		const automaticNotice = automatic.nextNotification();
 		automatic.startSession(automaticCtx);
 		await automaticNotice;
+		automatic.shutdown(automaticCtx);
 
 		const manualPanel = panel();
 		const manual = bound(connectBotManual, manualPanel.request);
@@ -480,7 +466,7 @@ function failingPanel(failure: RegisterFailure): { readonly requests: Request[];
 			}
 			registers += 1;
 			if (registers > 1) {
-				return ({ ok: true as const, response: new Response(JSON.stringify({ outcome: "registered", onlineCount: 1 }), { status: 200 }) });
+				return ({ ok: true as const, response: new Response(JSON.stringify(registered()), { status: 200 }) });
 			}
 			if (failure.rejection !== undefined) return { ok: false, failure: { kind: "transport", error: failure.rejection } };
 			return ({ ok: true as const, response: new Response(JSON.stringify(failure.body), { status: failure.status ?? 200 }) });
@@ -624,7 +610,7 @@ describe("startup and command admission keep the existing refusal rules (P23)", 
 			requests.push({ url, init });
 			const kind = envelopeOf({ url, init }).kind;
 			if (kind === "unregister") return unregister.promise;
-			return ({ ok: true as const, response: new Response(JSON.stringify(kind === "register" ? { outcome: "registered", onlineCount: 1 } : { outcome: "accepted" }),
+			return ({ ok: true as const, response: new Response(JSON.stringify(kind === "register" ? registered() : { outcome: "accepted" }),
 				{ status: 200 },) });
 		});
 		const double = ompDouble();

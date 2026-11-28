@@ -44,12 +44,17 @@ function acceptanceTest(name: string, body: () => Promise<void>, timeout: number
 async function dock(role: "manager" | "node", suiteOnly = false) {
 	const root = createRunRoot(`workflow-pi-${role}`);
 	const deployment = join(root.path, "deployment");
-	for (const tree of ["framework", "adapters", "extensions/workflow-chat", "entrypoints"]) {
+	for (const tree of ["framework", "adapters", "extensions/workflow-chat", "extensions/connect-bot", "extensions/chat-connection.ts", "entrypoints"]) {
 		cpSync(join(REPO_ROOT, tree), join(deployment, tree), { recursive: true,
 			filter: candidate => candidate !== join(REPO_ROOT, "framework/.runtime") });
 	}
 	cpSync(join(REPO_ROOT, "node_modules/yaml"), join(deployment, "node_modules/yaml"), { recursive: true, dereference: true });
 	const calls: { path: string; body: Record<string, unknown> }[] = [];
+	const sessionEvents: Record<string, unknown>[] = [];
+	const initialState = Promise.withResolvers<void>();
+	const transferred = Promise.withResolvers<void>();
+	const chatId = "pi-workflow-chat";
+	const token = "pi-workflow-test-token";
 	let answer: unknown = { ok: true };
 	let status = 200;
 	let delayMs = 0;
@@ -60,6 +65,26 @@ async function dock(role: "manager" | "node", suiteOnly = false) {
 	const backend = createServer(async (request, response) => {
 		const chunks: Buffer[] = [];
 		for await (const chunk of request) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+		const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>;
+		if (request.url === "/api/sessions/events" && body.kind === "register") {
+			sessionEvents.push(body);
+			response.writeHead(200, { "content-type": "application/json" });
+			response.end(JSON.stringify({ outcome: "registered", onlineCount: 1, chatId, token, historySaved: true }));
+			return;
+		}
+		if (body.chatId !== chatId || request.headers["x-herdr-chat-id"] !== chatId || request.headers.authorization !== `Bearer ${token}` || "sessionId" in body) {
+			response.writeHead(401, { "content-type": "application/json" });
+			response.end(JSON.stringify({ code: "invalid-chat-credentials" }));
+			return;
+		}
+		if (request.url === "/api/sessions/events") {
+			sessionEvents.push(body);
+			response.writeHead(200, { "content-type": "application/json" });
+			response.end(JSON.stringify({ outcome: "accepted" }));
+			if (body.kind === "state") initialState.resolve();
+			if (body.kind === "session") transferred.resolve();
+			return;
+		}
 		if (request.url === "/api/workflow/manager/script-output") {
 			response.writeHead(200, { "content-type": "application/json" });
 			response.end(JSON.stringify({ runId: "fixture", observedAt: Date.now(), nodes: [] }));
@@ -98,7 +123,9 @@ async function dock(role: "manager" | "node", suiteOnly = false) {
 		backend.close(error => error ? closed.reject(error) : closed.resolve());
 		await closed.promise;
 	}
-	writeFileSync(join(deployment, "extensions/workflow-chat/config.yaml"), `endpoint: http://127.0.0.1:${address.port}\nrequestTimeoutMs: 500\nreportConfirmationTimeoutMs: 20000\napproveConfirmationTimeoutMs: 60000\ncollectTimeoutMs: 5000\n`);
+	const endpoint = `http://127.0.0.1:${address.port}`;
+	writeFileSync(join(deployment, "extensions/workflow-chat/config.yaml"), `endpoint: ${endpoint}\nrequestTimeoutMs: 500\nreportConfirmationTimeoutMs: 20000\napproveConfirmationTimeoutMs: 60000\ncollectTimeoutMs: 5000\n`);
+	writeFileSync(join(deployment, "extensions/connect-bot/config.yaml"), `endpoint: ${endpoint}\nrequestTimeoutMs: 1000\n`);
 	let next: { name: string; arguments: string } | undefined;
 	const capture = startCaptureServer({ dir: root.captureDir, respond() {
 		const toolCall = next; next = undefined;
@@ -111,16 +138,22 @@ async function dock(role: "manager" | "node", suiteOnly = false) {
 	} });
 	let session: PiSession | undefined;
 	try {
-		const entries = [join(deployment, `entrypoints/pi-auto/${role}-chat.ts`)];
+		const entries = [join(deployment, "entrypoints/pi-auto/connect-bot.ts"), join(deployment, `entrypoints/pi-auto/${role}-chat.ts`)];
 		const suiteConfig = join(root.path, "suite-only.json");
 		if (suiteOnly) {
 			entries.push(join(REPO_ROOT, "entrypoints/pi/pi-suite.ts"));
 			writeFileSync(suiteConfig, JSON.stringify({ version: 1, codemode: "only", mcpServers: {} }));
 		}
 		session = await PiSession.start({ cli, runRoot: root,
-			entrypoint: entries, selector: "workflow-fixture/fixture", ...(suiteOnly ? { extraArgs: ["--pi-suite-config", suiteConfig] } : {}) });
+			entrypoint: entries, selector: "workflow-fixture/fixture", ...(suiteOnly ? { extraArgs: ["--pi-suite-config", suiteConfig] } : {}),
+			env: { HERDR_BOT_LAUNCH_ID: undefined, HERDR_BOT_LAUNCH_TARGET_ID: undefined } });
+		const readinessDeadline = Promise.withResolvers<never>();
+		// Bound the actual request-arrival wait. No timer is awaited after readiness.
+		const deadline = setTimeout(() => readinessDeadline.reject(new Error(`Pi connect-bot did not publish authenticated state: ${session!.diagnostics()}`)), 2500);
+		try { await Promise.race([initialState.promise, readinessDeadline.promise]); }
+		finally { clearTimeout(deadline); }
 		const running = session;
-		return { session: running, calls, capture,
+		return { session: running, calls, capture, sessionEvents, chatId, transferred: transferred.promise,
 			answer(body: unknown, code = 200) { answer = body; status = code; },
 			delayBody(milliseconds: number) { delayMs = milliseconds; },
 			immediateBody() { held = false; delayMs = 0; },
@@ -189,11 +222,11 @@ for (const role of ["manager", "node"] as const) {
 			expect(first.result.details).toEqual({ httpStatus: 200, body: role === "manager" ? body : { ...body, guidance: "报告已保存；通知结果见 notification。" } });
 			expect(first.isError).toBe(false);
 			expect(run.calls).toHaveLength(1);
-			expect(run.calls[0]!.body.sessionId).toBeString();
+			expect(run.calls[0]!.body.chatId).toBe(run.chatId);
 			const state = await run.session.request({ type: "get_state" });
 			if (!state.data || typeof state.data !== "object" || !("sessionId" in state.data)) throw new Error("Pi get_state did not publish sessionId");
-			expect(run.calls[0]!.body.sessionId).toBe(state.data.sessionId);
-			if (role === "node") expect(run.calls[0]!.body).toEqual({ body: "  original report\n", canComplete: false, outputs: [{ id: "draft", path: "E:/external/pi-draft.txt" }], sessionId: state.data.sessionId });
+			expect(run.sessionEvents.find(event => event.kind === "register")?.sessionId).toBe(state.data.sessionId);
+			if (role === "node") expect(run.calls[0]!.body).toEqual({ body: "  original report\n", canComplete: false, outputs: [{ id: "draft", path: "E:/external/pi-draft.txt" }], chatId: run.chatId });
 			const visible = run.capture.requests()[0]!.json as { tools: { function: { name: string } }[] };
 			expect(visible.tools.map(tool => tool.function.name)).toContain(name);
 			if (role === "manager") {
@@ -221,7 +254,7 @@ for (const role of ["manager", "node"] as const) {
 			}
 			if (role === "node") {
 				expect((await run.call(name, { body: "", can_complete: true, outputs: [] })).isError).toBe(false);
-				expect(run.calls[1]!.body).toEqual({ body: "", canComplete: true, outputs: [], sessionId: state.data.sessionId });
+				expect(run.calls[1]!.body).toEqual({ body: "", canComplete: true, outputs: [], chatId: run.chatId });
 				run.answer({ saved: false, error: { kind: "save", message: "disk failed" } });
 				expect((await run.call(name, valid)).isError).toBe(true);
 			} else {
@@ -233,7 +266,7 @@ for (const role of ["manager", "node"] as const) {
 					run.answer(original);
 					const prepared = await run.call("run", { action: "prepare_inputs", ...preparation });
 					expect(prepared.result.details).toEqual({ httpStatus: 200, body: original });
-					expect(run.calls[run.calls.length - 1]).toMatchObject({ path: "/api/workflow/manager/prepare_inputs", body: { sessionId: state.data.sessionId, ...preparation } });
+					expect(run.calls[run.calls.length - 1]).toMatchObject({ path: "/api/workflow/manager/prepare_inputs", body: { chatId: run.chatId, ...preparation } });
 				}
 				for (const params of [{ action: "pause" }, { action: "resume" }, { action: "finish" },
 					{ action: "dispatch", nodes: ["n"] }, { action: "complete", nodeId: "n", reason: "done" },
@@ -277,7 +310,8 @@ acceptanceTest("Pi tool AbortSignal releases transport, switch preserves auto st
 		const gate = run.holdBody();
 		const pending = run.call("collect", {});
 		await gate.started;
-		const before = run.calls[0]!.body.sessionId;
+		const before = run.sessionEvents.find(event => event.kind === "register")?.sessionId;
+		expect(run.calls[0]!.body.chatId).toBe(run.chatId);
 		const aborted = await run.session.request({ type: "abort" });
 		expect(aborted.success).toBe(true);
 		const cancelled = await pending;
@@ -306,8 +340,11 @@ acceptanceTest("Pi tool AbortSignal releases transport, switch preserves auto st
 		expect(run.calls).toHaveLength(count + 1);
 		const current = await run.session.request({ type: "get_state" });
 		if (!current.data || typeof current.data !== "object" || !("sessionId" in current.data)) throw new Error("Pi get_state did not publish sessionId");
-		expect(run.calls[count]!.body.sessionId).toBe(current.data.sessionId);
-		expect(run.calls[count]!.body.sessionId).not.toBe(before);
+		await run.transferred;
+		expect(current.data.sessionId).not.toBe(before);
+		expect(run.sessionEvents.find(event => event.kind === "session")).toMatchObject({ chatId: run.chatId, data: { sessionId: current.data.sessionId } });
+		expect(run.calls[count]!.body.chatId).toBe(run.chatId);
+		expect(run.sessionEvents.filter(event => event.kind === "register")).toHaveLength(1);
 		// The fresh Owner must not receive a second automatic tools Prompt, either on
 		// the provider wire or in persisted history, despite the native tool being usable.
 		expect(run.capture.requests()[firstNewRequest]!.raw).not.toContain("使用 run 查询当前现场");
@@ -319,7 +356,7 @@ acceptanceTest("Pi tool AbortSignal releases transport, switch preserves auto st
 		// actual HTTP body start and physical release instead of inventing a settle wait.
 		await run.beginCall("collect", {});
 		await secondGate.started;
-		expect(run.calls[run.calls.length - 1]!.body.sessionId).toBe(before);
+		expect(run.calls[run.calls.length - 1]!.body.chatId).toBe(run.chatId);
 		const stopped = await run.session.stop();
 		expect(stopped.timedOut).toBe(false);
 		expect(stopped.exitCode, stopped.stderr).toBe(0);

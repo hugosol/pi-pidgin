@@ -1,6 +1,20 @@
 import { expect, test } from "bun:test";
 import { businessRoles } from "./support/business-roles";
 
+test.each(["chat-offline", "invalid-chat-credentials"])("collect keeps %s from a buffered 200 body as a refusal", async code => {
+	const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+		expect(request.headers.get("x-herdr-chat-id")).toBe("business-chat");
+		expect(request.headers.get("authorization")).toBe("Bearer business-test-token");
+		expect(await request.json()).toEqual({ chatId: "business-chat" });
+		return Response.json({ code, message: "Chat authority was lost during collection" });
+	} });
+	const roles = businessRoles(server.url.origin);
+	try {
+		const result = await roles.manager.collect(roles.sessionId, {});
+		expect(result).toEqual({ httpStatus: 200, isError: true, body: { code, message: "Chat authority was lost during collection" } });
+	} finally { roles.close(); server.stop(true); }
+});
+
 // Approved seam: ManagerActions, with real WorkflowRequests and framework Session readings.
 // A native schema may strip unknown keys; direct callers must still reject the entire call,
 // rather than silently dispatching a different action or accepting a supplied identity.
@@ -94,7 +108,7 @@ test("prepare_inputs forwards complete replacements and preserves committed or r
 			response = receipts[calls.length];
 			const result = await roles.manager.run(roles.sessionId, { action: "prepare_inputs", ...preparation });
 			expect(result).toMatchObject({ body: response, httpStatus: 200, isError: false });
-			expect(calls[calls.length - 1]).toEqual({ path: "/api/workflow/manager/prepare_inputs", body: { sessionId: roles.sessionId, ...preparation } });
+			expect(calls[calls.length - 1]).toEqual({ path: "/api/workflow/manager/prepare_inputs", body: { chatId: roles.chatId, ...preparation } });
 		}
 		response = { stateCommitted: false, code: "inputs-missing", message: "Required source is absent" };
 		status = 409;

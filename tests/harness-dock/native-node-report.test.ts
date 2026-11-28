@@ -17,7 +17,7 @@ for (const host of ["omp", "pi"] as const) {
 		try {
 			const result = await headlessTool(host, server.url.origin, "node", { body: "Progress without UI", can_complete: false });
 			expect(result).toMatchObject({ details: { body: { saved: true } } });
-			expect(sent).toEqual([{ sessionId: expect.any(String), body: "Progress without UI", canComplete: false }]);
+			expect(sent).toEqual([{ chatId: expect.stringMatching(/^fixture-chat-/), body: "Progress without UI", canComplete: false }]);
 		} finally { server.stop(true); }
 	}, 300000);
 

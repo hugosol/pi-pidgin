@@ -15,9 +15,8 @@
  * running when the owner stops — the timer is cancelled, but the callback may be in flight — finds
  * no record and says nothing at all.
  */
-import type { PushEnvelope } from "./client";
 import type { ManagedTimers, TimerCancel } from "../managed-timer";
-import { botSessions } from "../session/session";
+import type { BotSession } from "../session/session";
 
 /** The heartbeat period; the panel expires a session it has not heard from for three of them. */
 export const HEARTBEAT_INTERVAL_MS = 10_000;
@@ -29,15 +28,11 @@ export const HEARTBEAT_INTERVAL_MS = 10_000;
  * timer simply starts reporting the record the re-arm left, and the fast path of "the owner is
  * still armed" is the record still being there at all.
  */
-export function startHeartbeat(timers: ManagedTimers, ownerKey: string): TimerCancel {
-	return timers.every(HEARTBEAT_INTERVAL_MS, () => {
-		const session = botSessions.get(ownerKey);
-		if (session === undefined) return;
-		const envelope: PushEnvelope = {
-			sessionId: session.sessionId,
-			kind: "heartbeat",
-			data: { value: session.state },
-		};
-		session.outbox.enqueue(envelope);
+export function startHeartbeat(timers: ManagedTimers, session: BotSession): TimerCancel {
+	let active = true;
+	const cancel = timers.every(HEARTBEAT_INTERVAL_MS, () => {
+		if (!active || session.connection.signal.aborted) return;
+		session.outbox.enqueue({ chatId: session.connection.chatId, kind: "heartbeat", data: { value: session.state } });
 	});
+	return () => { active = false; cancel(); };
 }

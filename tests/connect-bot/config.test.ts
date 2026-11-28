@@ -22,7 +22,9 @@ import {
 	type PanelRequest,
 	EVENTS_PATH,
 	setPanelRequestForTest,
-} from "../../extensions/connect-bot/shared-logic/panel/client";
+	registered,
+	cleanupPanelTest,
+} from "./support/panel-protocol";
 import type { HttpRequestOptions } from "../../framework/interface/general/http";
 import { connectBotConfig } from "../../extensions/connect-bot/shared-logic/panel/config";
 import { CONNECT_BOT } from "../../extensions/connect-bot/definition";
@@ -56,7 +58,7 @@ interface Request {
 function recordingPanel(requests: Request[]): PanelRequest {
 	return async (url, init = {}) => {
 		requests.push({ url, init });
-		return ({ ok: true as const, response: new Response(JSON.stringify({ outcome: "registered", onlineCount: 1 }), { status: 200 }) });
+		return ({ ok: true as const, response: new Response(JSON.stringify(registered()), { status: 200 }) });
 	};
 }
 
@@ -90,10 +92,7 @@ function configDetails(result: BindingResult): readonly string[] {
 	);
 }
 
-/** An injected panel is per-test state: it must not stand in for the next test's request. */
-afterEach(() => {
-	setPanelRequestForTest(null);
-});
+afterEach(cleanupPanelTest);
 
 describe("the shipped configuration file is the source of the request budget (P14)", () => {
 	test("the repository's own file carries 1000ms, and the framework's read of it accepts that", () => {

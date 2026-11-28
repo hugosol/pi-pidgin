@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { REPO_ROOT } from "../../harness-dock/baseline";
 import { PiSession, type PiSessionOptions, resolvePiCli, startPiRun } from "../../harness-dock/pi-session";
 import { promptDock } from "./prompt-dock";
+import { deployRoleAdmission } from "./native-chat-fixture";
 
 /** Approved native dock seam: normal auto entries, real adapters/HTTP, scripted provider.
  * By default the HTTP peer supplies controlled outcomes; an explicit endpoint uses
@@ -40,7 +41,8 @@ export async function dualRoleDock(host: "omp" | "pi", endpoint?: string) {
 	await listening.promise;
 	const address = backend.address();
 	if (!address || typeof address === "string") throw new Error("Missing dual-role fixture port");
-	const config = `endpoint: ${endpoint ?? `http://127.0.0.1:${address.port}`}\nrequestTimeoutMs: 3000\nreportConfirmationTimeoutMs: 20000\napproveConfirmationTimeoutMs: 60000\ncollectTimeoutMs: 30000\n`;
+	const target = endpoint ?? `http://127.0.0.1:${address.port}`;
+	const config = `endpoint: ${target}\nrequestTimeoutMs: 3000\nreportConfirmationTimeoutMs: 20000\napproveConfirmationTimeoutMs: 60000\ncollectTimeoutMs: 30000\n`;
 	async function closeBackend() {
 		for (const socket of sockets) socket.destroy();
 		const closed = Promise.withResolvers<void>();
@@ -71,7 +73,7 @@ export async function dualRoleDock(host: "omp" | "pi", endpoint?: string) {
 			cpSync(join(REPO_ROOT, "node_modules/yaml"), join(deployment, "node_modules/yaml"), { recursive: true, dereference: true });
 			writeFileSync(join(deployment, "extensions/workflow-chat/config.yaml"), config);
 			piOptions = { cli: piRun.cli, runRoot: piRun.root, selector: piRun.selector,
-				entrypoint: ["manager", "node"].map(role => join(deployment, `entrypoints/pi-auto/${role}-chat.ts`)) };
+				entrypoint: [deployRoleAdmission(deployment, target), ...["manager", "node"].map(role => join(deployment, `entrypoints/pi-auto/${role}-chat.ts`))] };
 			pi = await PiSession.start(piOptions);
 		}
 		let session = omp?.session ?? pi!;

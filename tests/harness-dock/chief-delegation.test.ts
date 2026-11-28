@@ -31,15 +31,15 @@ for (const host of ["omp", "pi"] as const) {
 				const state = await dock.state();
 				const data = state.data;
 				if (!data || typeof data !== "object" || !("sessionId" in data) || typeof data.sessionId !== "string") throw new Error("Native Session identity unavailable");
-				const sessionId = data.sessionId;
+				const chatId = `fixture-chat-${data.sessionId}`;
 				pending = dock.call(params);
 				const dialog = await dock.confirmation();
-				expect(requests).toEqual([{ route: "/api/chief/delegations/preview", body: { ...work, outputRule: [{ id: "published-summary" }], sessionId } }]);
+				expect(requests).toEqual([{ route: "/api/chief/delegations/preview", body: { ...work, outputRule: [{ id: "published-summary" }], chatId } }]);
 				expect(dialog.message).toContain(JSON.stringify(facts, null, 2));
-				expect(dialog.message).toContain(JSON.stringify({ previewId: `literal-preview-${kind}`, sessionId }, null, 2));
+				expect(dialog.message).toContain(JSON.stringify({ previewId: `literal-preview-${kind}`, chatId }, null, 2));
 				dock.answerConfirmation(String(dialog.id), true);
 				await pending;
-				expect(requests[1]).toEqual({ route: "/api/chief/delegations", body: { previewId: `literal-preview-${kind}`, sessionId } });
+				expect(requests[1]).toEqual({ route: "/api/chief/delegations", body: { previewId: `literal-preview-${kind}`, chatId } });
 				expect(dock.lastResult()).toMatchObject({ details: { httpStatus: kind === "map" ? 201 : 202 }, content: [{ text: expect.stringContaining("不表示业务完成") }] });
 				// Native child-process timers cannot be advanced by this process’s fake clock.
 				// Observe both configured 2000ms request/confirmation budgets; no business wait.

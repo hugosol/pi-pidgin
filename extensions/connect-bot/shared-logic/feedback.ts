@@ -25,7 +25,6 @@
  * model context. This module owns the wording alone.
  */
 import type { FeedbackLevel, FeedbackTransport } from "../../../framework/interface/feedback";
-import type { SessionEndReason } from "../../../framework/interface/session";
 import type { FailureAction } from "./panel/failure-budget";
 
 /** One text this extension publishes, at the severity the outcome carries. */
@@ -48,11 +47,8 @@ export type FeedbackInput =
 	| { readonly trigger: "arm"; readonly register: { readonly onlineCount: number; readonly historySaved?: boolean } | undefined }
 	| { readonly trigger: "off"; readonly enabledBefore: boolean; readonly panelAnswered: boolean }
 	| { readonly trigger: "disconnecting" }
-	| {
-			readonly trigger: "session-end";
-			readonly reason: SessionEndReason;
-			readonly enabledBefore: boolean;
-	  }
+	| { readonly trigger: "connection-revoked" }
+	| { readonly trigger: "native-history-failed" }
 	| { readonly trigger: "push-failure"; readonly action: FailureAction }
 	| { readonly trigger: "unknown-argument"; readonly argument: string }
 	| { readonly trigger: "no-ui"; readonly hasUI: boolean }
@@ -73,7 +69,7 @@ export function selectFeedback(input: FeedbackInput): ExtensionFeedback | undefi
 			return input.register === undefined
 				? { level: "error", message: "无法连接 herdr-bot，未启用；请确认面板已启动" }
 				: input.register.historySaved === false
-					? { level: "warning", message: `已接入 herdr-bot 面板（当前 ${input.register.onlineCount} 个在线会话），但历史会话保存失败；上报继续，修复存储后请再次执行 /connect-bot 保存历史` }
+					? { level: "warning", message: `已接入 herdr-bot 面板（当前 ${input.register.onlineCount} 个在线会话），但历史会话保存失败；上报继续，请检查面板存储` }
 					: { level: "info", message: `已接入 herdr-bot 面板（当前 ${input.register.onlineCount} 个在线会话）` };
 
 		case "off":
@@ -85,18 +81,16 @@ export function selectFeedback(input: FeedbackInput): ExtensionFeedback | undefi
 				? { level: "info", message: "已断开 herdr-bot 面板" }
 				: { level: "error", message: "herdr-bot 面板未响应" };
 
+		case "connection-revoked":
+			return { level: "error", message: "herdr-bot 接入已失效；如需新建 Chat，请重新运行 /connect-bot" };
+
+		case "native-history-failed":
+			return { level: "warning", message: "herdr-bot 未保存新原生会话记录；Chat 仍已接入，请检查面板存储" };
+
 		case "disconnecting":
 			// K: a new activation arrived while the unregister the operator asked for is still on
 			// the wire. It is not queued; the operator can run the command again once it settles.
 			return { level: "error", message: "正在断开 herdr-bot 面板，请稍后重试" };
-
-		case "session-end":
-			// G: another identity took this session's place, so the connection it held is gone and a
-			// manual `/connect-bot` is what reconnects it. A disposal is not this row: the process is
-			// going away, so there is no session left to reconnect and the row it leaves behind belongs
-			// to the panel's own expiry.
-			if (input.reason !== "transferred" || !input.enabledBefore) return undefined;
-			return { level: "info", message: "会话已切换，已断开面板；重新 /connect-bot 可重连" };
 
 		case "push-failure":
 			// E / F, and the silence between them: the first failure of an outage announces it once,
