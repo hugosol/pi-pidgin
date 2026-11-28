@@ -27,7 +27,7 @@ test("P27 actual role input preserves backend fixed/work sections and adds only 
 			const result = await backend.post("/api/tasks", { name: `input-${role}`, taskType: role === "node" ? "normal" : "manager", agent: "omp", chatName: "{chat.id}", model: "default", thinking: "default", skill: null, prompt: `TASK-FIXED-${role}-27\n固定职能原文` });
 			tasks[role] = result.tasks.find((task: { name: string }) => task.name === `input-${role}`).id;
 		}
-		writeFileSync(join(backend.root.path, "bots/input-worker.json"), JSON.stringify({ id: "input-worker", name: "worker", when: "BOT-DOCUMENT-27", plan_guide: "BOT-PLAN-27", node_guide: "BOT-NODE-27", task_id: tasks.node }));
+		writeFileSync(join(backend.root.path, "bots/input-worker.json"), JSON.stringify({ id: "input-worker", name: "worker", when: "BOT-WHEN-27", description: "BOT-DESCRIPTION-27", input_rule: "BOT-INPUT-RULE-27", output_rule: "BOT-OUTPUT-RULE-27", task_id: tasks.node }));
 		writeFileSync(join(backend.root.path, "maps/input-map.json"), JSON.stringify({ title: "MAP-TITLE-27", description: "FULL-MAP-DOCUMENT-27", nodes: { A: { title: "A handoff", bot_id: "input-worker", input: "NODE-CURRENT-WORK-27\n保持工作内容", zone: "test/node", blocked_by: [] } } }));
 		backend.behavior(managerId, backend.root.path);
 		await backend.post("/api/scheduler/maps/input-map.json/runs", { managerTaskId: tasks.manager, zone: "test/manager", userInput: "RUN-USER-INPUT-27" });
@@ -59,7 +59,7 @@ test("P27 actual role input preserves backend fixed/work sections and adds only 
 				expect(guide).toContain("保留工具返回的拒绝原因和部分结果");
 				expect(guide).not.toContain("input_requirements");
 			}
-			for (const forbidden of ["BOT-DOCUMENT-27", "BOT-PLAN-27", "BOT-NODE-27", "FULL-MAP-DOCUMENT-27", "MAP-TITLE-27"]) expect(request.raw).not.toContain(forbidden);
+			for (const forbidden of ["BOT-WHEN-27", "BOT-DESCRIPTION-27", "BOT-INPUT-RULE-27", "BOT-OUTPUT-RULE-27", "FULL-MAP-DOCUMENT-27", "MAP-TITLE-27"]) expect(request.raw).not.toContain(forbidden);
 			expect(request.raw).toContain("RUN-USER-INPUT-27");
 		}
 	} finally { await node.close(); await manager.close(); await backend.close(); }
