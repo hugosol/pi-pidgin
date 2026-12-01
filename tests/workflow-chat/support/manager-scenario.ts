@@ -18,7 +18,7 @@ export async function managerScenario(budgets: { requestTimeoutMs?: number; coll
 		await backend.post("/api/zones", { id: "test/manager", path: backend.root.path });
 		const tasks: Record<string, string> = {};
 		for (const role of ["manager", "node"]) {
-			const result = await backend.post("/api/tasks", { name: `state-${role}`, taskType: role === "node" ? "normal" : "manager", agent: "omp", chatName: "{chat.id}", model: "gpt-6.1-sol", thinking: "high", skill: "teach", prompt: `FIXED-${role}` });
+			const result = await backend.post("/api/tasks", { name: `state-${role}`, taskType: role === "node" ? "normal" : "manager", agent: "omp", chatName: "{chat.no}", model: "gpt-6.1-sol", thinking: "high", skill: "teach", prompt: `FIXED-${role}` });
 			tasks[role] = result.tasks.find((task: { name: string }) => task.name === `state-${role}`).id;
 		}
 		writeFileSync(join(backend.root.path, "bots/worker.json"), JSON.stringify({ id: "worker", name: "worker", when: "", plan_guide: "", node_guide: "", task_id: tasks.node }));

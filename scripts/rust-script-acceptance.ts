@@ -104,7 +104,7 @@ async function scenario(host: 'omp' | 'pi', partial: boolean): Promise<void> {
     await http('/api/zones', { id: 'acceptance/zone', path: zone });
     const tasks: Record<string, string> = {};
     for (const [name, taskType] of [['manager', 'manager'], ['worker', 'normal'], ['literal-target', 'normal']]) {
-      const result = await http('/api/tasks', { name, taskType, agent: name === 'manager' ? host : 'omp', chatName: '{chat.id}', model: 'default', thinking: 'default', prompt: 'Read only isolated acceptance. Never execute target business.' });
+      const result = await http('/api/tasks', { name, taskType, agent: name === 'manager' ? host : 'omp', chatName: '{chat.no}', model: 'default', thinking: 'default', prompt: 'Read only isolated acceptance. Never execute target business.' });
       tasks[name!] = text(at(list(at(result, 'tasks')).find(task => at(task, 'name') === name), 'id'));
     }
     const target = at(await http(`/api/tasks/${tasks['literal-target']}`), 'task');

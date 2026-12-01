@@ -49,7 +49,7 @@ for (const host of ["omp", "pi"] as const) test(`${host} P22 real backend distin
 		await backend.post("/api/zones", { id: "owned", path: dock.root.workDir });
 		const tasks: Record<string, string> = {};
 		for (const [name, taskType, agent] of [["chief", "chief", "omp"], ["sender", "normal", host]]) {
-			const result = await backend.post("/api/tasks", { name, taskType, agent, chatName: "{chat.id}", model: "default", prompt: "" });
+			const result = await backend.post("/api/tasks", { name, taskType, agent, chatName: "{chat.no}", model: "default", prompt: "" });
 			tasks[name!] = result.tasks.find((task: { name: string }) => task.name === name).id;
 		}
 		async function terminal(id: string) {
@@ -64,7 +64,7 @@ for (const host of ["omp", "pi"] as const) test(`${host} P22 real backend distin
 		}
 		backend.behavior("fault-chief", dock.root.workDir);
 		const preview = await backend.post("/api/chats/preview", { zone: "owned", taskId: tasks.chief });
-		await terminal((await backend.post("/api/chats", { zone: "owned", taskId: tasks.chief, chatId: preview.chatId })).id);
+		await terminal((await backend.post("/api/chats", { zone: "owned", taskId: tasks.chief, chatNo: preview.chatNo })).id);
 		const chief = JSON.parse(readFileSync(join(backend.root.path, "started.jsonl"), "utf8").trim().split("\n")[0]!);
 		chief.agent = "omp"; chief.agent_session = { source: "herdr:omp", agent: "omp", kind: "id", value: "fault-chief" };
 		writeFileSync(join(backend.root.path, "bots/sender.json"), JSON.stringify({ id: "sender", name: "sender", when: "", plan_guide: "", node_guide: "", task_id: tasks.sender }));
@@ -109,13 +109,13 @@ for (const host of ["omp", "pi"] as const) test(`${host} P22 real backend distin
 				const readerData = (await reader.state()).data;
 				if (!readerData || typeof readerData !== "object" || !("sessionId" in readerData) || typeof readerData.sessionId !== "string") throw new Error("Native reader identity unavailable");
 				const readerId = readerData.sessionId;
-				const created = await backend.post("/api/tasks", { name: `reader-${readerHost}`, taskType: "chief", agent: readerHost, chatName: "{chat.id}", model: "default", prompt: "" });
+				const created = await backend.post("/api/tasks", { name: `reader-${readerHost}`, taskType: "chief", agent: readerHost, chatName: "{chat.no}", model: "default", prompt: "" });
 				const readerTask = created.tasks.find((task: { name: string }) => task.name === `reader-${readerHost}`).id;
 				const file = join(backend.root.path, `reader-${readerHost}.jsonl`);
 				writeFileSync(file, JSON.stringify({ type: "session", version: 3, id: readerId, cwd: backend.root.path }) + "\n");
 				writeFileSync(join(backend.root.path, "behavior.json"), JSON.stringify({ native_session: { source: `herdr:${readerHost}`, agent: readerHost, kind: "path", value: file }, native_cwd: backend.root.path }));
 				const preview = await backend.post("/api/chats/preview", { zone: "test-reader", taskId: readerTask });
-				await terminal((await backend.post("/api/chats", { zone: "test-reader", taskId: readerTask, chatId: preview.chatId })).id);
+				await terminal((await backend.post("/api/chats", { zone: "test-reader", taskId: readerTask, chatNo: preview.chatNo })).id);
 				previousChief = readerId;
 				const result = await reader.call({ id: first[0].id }, "chief_read_report");
 				expect(result).toMatchObject({ isError: false, details: { body: { report: first[0] } } });

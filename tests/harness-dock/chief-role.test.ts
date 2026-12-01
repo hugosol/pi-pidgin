@@ -10,11 +10,11 @@ async function startChief(backend: WorkflowBackendFixture, dock: ChiefDock, host
 	const cwd = backend.root.path;
 	await backend.post("/api/zones", { id: "chief/authority", path: cwd });
 	const name = `${host} definition chief`;
-	const created = await backend.post("/api/tasks", { name, taskType: "chief", agent: host, chatName: "{chat.id}", model: "default", prompt: "" });
+	const created = await backend.post("/api/tasks", { name, taskType: "chief", agent: host, chatName: "{chat.no}", model: "default", prompt: "" });
 	const taskId = created.tasks.find((task: { name: string }) => task.name === name).id;
 	writeFileSync(join(cwd, "behavior.json"), JSON.stringify({ native_session: { source: `herdr:${host}`, agent: host, kind: "id", value: data.sessionId }, native_cwd: cwd }));
 	const preview = await backend.post("/api/chats/preview", { zone: "chief/authority", taskId });
-	const launch = await backend.post("/api/chats", { zone: "chief/authority", taskId, chatId: preview.chatId });
+	const launch = await backend.post("/api/chats", { zone: "chief/authority", taskId, chatNo: preview.chatNo });
 	const deadline = performance.now() + 20_000;
 	while (performance.now() < deadline) {
 		const state = await fetch(`${backend.endpoint}/api/chats/${launch.id}`).then(response => response.json());
@@ -35,7 +35,7 @@ for (const host of ["omp", "pi"] as const) {
 	const backend = await workflowBackend();
 	let dock: ChiefDock | undefined;
 	try {
-		const created = await backend.post("/api/tasks", { name: "chief-lookup-task", taskType: "normal", agent: "omp", chatName: "{chat.id}", model: "default", thinking: "default", skill: null, prompt: "Independent definition lookup fixture" });
+		const created = await backend.post("/api/tasks", { name: "chief-lookup-task", taskType: "normal", agent: "omp", chatName: "{chat.no}", model: "default", thinking: "default", skill: null, prompt: "Independent definition lookup fixture" });
 		const task = created.tasks.find((item: { name: string }) => item.name === "chief-lookup-task");
 		writeFileSync(join(backend.root.path, "bots", "chief-lookup.json"), JSON.stringify({ id: "chief-lookup", name: "Lookup evidence", when: "Use for independent chief lookup evidence", plan_guide: "", node_guide: "", task_id: task.id }));
 		dock = await chiefDock(host, backend.endpoint);
@@ -70,7 +70,7 @@ for (const host of ["omp", "pi"] as const) {
 		const backend = await workflowBackend();
 		let dock: ChiefDock | undefined;
 		try {
-			const created = await backend.post("/api/tasks", { name: "chief-target", taskType: "normal", agent: "omp", chatName: "{chat.id}", model: "default", thinking: "default", skill: null, prompt: "TARGET-DEFINITION-BUSINESS-GUIDANCE" });
+			const created = await backend.post("/api/tasks", { name: "chief-target", taskType: "normal", agent: "omp", chatName: "{chat.no}", model: "default", thinking: "default", skill: null, prompt: "TARGET-DEFINITION-BUSINESS-GUIDANCE" });
 			const task = created.tasks.find((item: { name: string }) => item.name === "chief-target");
 			writeFileSync(join(backend.root.path, "maps", "chief flow.json"), JSON.stringify({ title: "CHIEF-MAP-TARGET", description: "Independent map", input_requirements: "Named source required", nodes: {} }));
 			await backend.post("/api/zones", { id: "chief/explicit-worker", path: backend.root.workDir });

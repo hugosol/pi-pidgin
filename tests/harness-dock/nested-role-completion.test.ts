@@ -43,7 +43,7 @@ for (const host of ["omp", "pi"] as const) for (const chiefDelegated of [false, 
 		const tasks: Record<string, string> = {};
 		for (const role of ["manager", "worker"] as const) {
 			const created = await backend.post("/api/tasks", { name: role, taskType: role === "manager" ? "manager" : "normal",
-				agent: host, chatName: "{chat.id}", model: "gpt-6.1-sol", thinking: "high", skill: null, prompt: "Controlled mechanism input" });
+				agent: host, chatName: "{chat.no}", model: "gpt-6.1-sol", thinking: "high", skill: null, prompt: "Controlled mechanism input" });
 			tasks[role] = created.tasks.find((task: { name: string }) => task.name === role).id;
 		}
 		writeFileSync(join(backend.root.path, "bots/worker.json"), JSON.stringify({ id: "worker", name: "Worker", when: "", plan_guide: "", node_guide: "", task_id: tasks.worker }));
@@ -56,11 +56,11 @@ for (const host of ["omp", "pi"] as const) for (const chiefDelegated of [false, 
 			consumer: { title: "Consumer", bot_id: "worker", input: "CONSUME", zone: "test/inner", blocked_by: ["call"] },
 		} }));
 		const identify = (sessionId: string, cwd: string) => writeFileSync(join(backend.root.path, "behavior.json"), JSON.stringify({ native_session: { source: `herdr:${host}`, agent: host, kind: "id", value: sessionId }, native_cwd: cwd }));
-		const chiefCreated = await backend.post("/api/tasks", { name: "P18 chief", taskType: "chief", agent: host, chatName: "{chat.id}", model: "default", prompt: "" });
+		const chiefCreated = await backend.post("/api/tasks", { name: "P18 chief", taskType: "chief", agent: host, chatName: "{chat.no}", model: "default", prompt: "" });
 		const chiefTask = chiefCreated.tasks.find((task: { name: string }) => task.name === "P18 chief").id;
 		identify("P18-chief", backend.root.path);
 		const chiefPreview = await backend.post("/api/chats/preview", { zone: "test/outer", taskId: chiefTask });
-		const chiefStart = await backend.post("/api/chats", { zone: "test/outer", taskId: chiefTask, chatId: chiefPreview.chatId });
+		const chiefStart = await backend.post("/api/chats", { zone: "test/outer", taskId: chiefTask, chatNo: chiefPreview.chatNo });
 		const chiefDeadline = Date.now() + 20_000;
 		let chiefReady = false;
 		while (Date.now() < chiefDeadline) {
