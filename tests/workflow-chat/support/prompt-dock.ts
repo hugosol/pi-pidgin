@@ -18,8 +18,23 @@ export interface RoleDock {
 	close(): Promise<void>;
 }
 
-/** S1: shipped automatic role entry, real OMP Prompt/history, controlled provider only. */
-export async function promptDock(role: "manager" | "node" | "chief" | "dual" | "chief-report", options: {
+const ROLE_EXTENSIONS = {
+	manager: ["manager-chat"],
+	node: ["node-chat"],
+	chief: ["chief-chat"],
+	dual: ["manager-chat", "node-chat"],
+	"chief-report": ["chief-report"],
+	"manager+chief-report": ["manager-chat", "chief-report"],
+} as const;
+
+export type DockRole = keyof typeof ROLE_EXTENSIONS;
+
+export function roleEntrypoints(deployment: string, host: "omp" | "pi", role: DockRole): string[] {
+	return ROLE_EXTENSIONS[role].map(extension => join(deployment, `entrypoints/${host}-auto/${extension}.ts`));
+}
+
+/** S1: shipped automatic role entries, real OMP Prompt/history, controlled provider only. */
+export async function promptDock(role: DockRole, options: {
 	/** undefined preserves shipped configuration; null exercises a missing deployment file. */
 	config?: string | null;
 	/** Place valid but wrong files in cwd and ID-derived directories before loading. */
@@ -56,16 +71,15 @@ export async function promptDock(role: "manager" | "node" | "chief" | "dual" | "
 			}
 		}
 	}
-	let entry = join(deployment, `entrypoints/omp-auto/${role === "chief-report" ? role : `${role}-chat`}.ts`);
+	let entries = roleEntrypoints(deployment, "omp", role);
 	if (options.missingNativeIdentity) {
 		const fixture = "tests/harness-dock/fixtures/workflow-missing-identity";
 		cpSync(join(REPO_ROOT, fixture), join(deployment, fixture), { recursive: true });
-		entry = join(deployment, fixture, "entrypoint.ts");
+		entries = [join(deployment, fixture, "entrypoint.ts")];
 	}
 	const doc = options.config === null ? undefined : parseDocument(readFileSync(configPath, "utf8"));
 	const endpoint = doc?.errors.length === 0 ? doc.get("endpoint") : undefined;
-	const extensions = [join(REPO_ROOT, "tests/harness-dock/fixtures/extension-root/provider.ts"), deployRoleAdmission(deployment, typeof endpoint === "string" ? endpoint : ""),
-		...(role === "dual" ? ["manager", "node"].map(name => join(deployment, `entrypoints/omp-auto/${name}-chat.ts`)) : [entry])];
+	const extensions = [join(REPO_ROOT, "tests/harness-dock/fixtures/extension-root/provider.ts"), deployRoleAdmission(deployment, typeof endpoint === "string" ? endpoint : ""), ...entries];
 	if (options.observeIdentity) {
 		const fixture = "tests/harness-dock/fixtures/workflow-identity";
 		cpSync(join(REPO_ROOT, fixture), join(deployment, fixture), { recursive: true });
@@ -122,9 +136,14 @@ export function providerMessages(request: CapturedRequest): { role: string; cont
 	});
 }
 
-export function roleGuidance(request: CapturedRequest, role: "manager" | "node"): string {
-	const marker = role === "manager" ? "使用 run 查询当前现场" : "正常成果准备好后，调用 approve";
-	const messages = providerMessages(request).filter(message => message.content.includes(marker));
+const GUIDANCE_MARKERS = {
+	manager: "使用 run 查询当前现场",
+	node: "正常成果准备好后，调用 approve",
+	"chief-report": "需要交接结果或报告失败、受阻情况时",
+} as const;
+
+export function roleGuidance(request: CapturedRequest, role: keyof typeof GUIDANCE_MARKERS): string {
+	const messages = providerMessages(request).filter(message => message.content.includes(GUIDANCE_MARKERS[role]));
 	if (messages.length !== 1) throw new Error(`Expected one actual ${role} Prompt contribution, received ${messages.length}`);
 	return messages[0]!.content;
 }

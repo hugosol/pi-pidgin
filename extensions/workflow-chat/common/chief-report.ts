@@ -54,9 +54,7 @@ const reportProperties = {
 	} },
 } as const;
 
-/** Shared by standalone chief-report and manager-chat, never by internal node-chat.
- * Visibility grants no eligibility: the backend resolves actual delegation provenance.
- */
+/** The chief-report extension registers this tool. The backend resolves actual delegation provenance. */
 export const CHIEF_REPORT_TOOL: ToolDeclaration<ReportState> = {
 	name: "chief_report", label: "Chief report",
 	description: "向当前 chief 提交本次委派结果，经原生确认后发送。",

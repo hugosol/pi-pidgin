@@ -48,16 +48,16 @@ pi -e /absolute/pi-pidgin/entrypoints/pi-auto/chief-chat.ts
 
 ## chief 报告发送
 
-独立执行者通过固定 `entrypoints/omp-auto/chief-report.ts` 或 `entrypoints/pi-auto/chief-report.ts` 加载 `chief_report`；直接 Map manager 在原 manager-chat 中加载同一个 common 静态工具与 Session 绑定原生确认。chief-report 不冒充 node 角色，不与 manager-chat 同载；内部 node-chat 不加载 chief 工具，合法 nested manager 仍同载 manager+node。后端固定扩展登记须在实际 chief 委派的独立 Chat 启动及恢复时装配对应宿主 chief-report 入口，不因加载入口新建委派或重播业务输入；普通独立 Task 不因此获得委派关联。跨仓装配验收独立于本仓原生工具协议。工具仅向 `POST /api/chief/reports` 提交 `{chatId,body}`，请求层取本次有效 Chat 接入，后端以真实委派关联授权；工具可见、相同 Task 或模型不授予资格。不提供接收者／归属参数，内部节点仍用原 `report` 向自己的 manager 报告，嵌套 finish/can_complete 门禁不变。
+只有实际接受 chief 直接委派的 Task Chat 和 Map manager 加载 `chief-report`。两个宿主的入口分别是 `entrypoints/omp-auto/chief-report.ts` 和 `entrypoints/pi-auto/chief-report.ts`。Task Chat 可单独加载 `chief-report`，直接委派的 Map manager 同时加载 `manager-chat` 和 `chief-report`。普通管理者、内部节点和兼任父节点执行者的子管理者不加载 `chief-report`。后端在启动或恢复同一 Chat 时按该 Chat 的委派关联装配入口，不因加载入口新建委派或重播业务输入。跨仓装配验收独立于本仓原生工具协议。工具仅向 `POST /api/chief/reports` 提交 `{chatId,body}`，请求层取本次有效 Chat 接入，后端以真实委派关联授权；工具可见、相同 Task 或模型不授予资格。不提供接收者／归属参数，内部节点仍用原 `report` 向自己的 manager 报告，嵌套 finish/can_complete 门禁不变。
 
 `body` 保留非空 `background`、`execution`、`summary`，`result: "success"|"failure"|"blocked"`，以及文字 `deliverables: string[]` 与 `pendingDecisions: string[]`（无项明确 `[]`）。Task 通过可选 `outputs: [{id,path}]` 提交实际文件绝对地址，成功文件交付必须满足本次委派的输出要求；失败或受阻可如实报告实际部分文件，也可以不附文件。Map 正式文件由后端从已完成 Run 取得本次要求的公开子集，不重复提交地址，不缩减 Map 自身必交项。未完成的 Map 可以无文件报告失败或受阻；不为发报告强行 `finish`，也不对所有 success 设置统一 `finish` 门禁。
 
-manager-chat 与独立 chief-report 共享同一报告指引、工具和动态回执。每次原生对话框展示包含实际 Session 的完整 HTTP JSON，只有该次明确批准才发送；聊天同意、业务完成或节点 auto 策略不替代。拒绝、关闭、取消、超时及无确认能力均不发送，不自动重试。普通 node `report` 不加入发送确认。
+`chief-report` 提供报告指引、`chief_report` 和 `chief_resend_report`。这两个工具使用同一套原生确认与回执规则。每次原生对话框展示包含实际 Session 的完整 HTTP JSON，只有该次明确批准才发送；聊天同意、业务完成或节点 auto 策略不替代。拒绝、关闭、取消、超时及无确认能力均不发送，不自动重试。普通 node `report` 不加入发送确认。
 
 分别解释 `saved`、原 `report`、`notification` 与不确定事实：明确的保存失败保留后端拒绝，无有效保存回执先核实实际结果。`saved:true` 后的通知失败不撤销报告，不重做业务、不重复提交或自动补投。`submitted` 仅为 Herdr 接受输入，不是可靠接收、呈现、已读或验收。通知 `uncertain` 或请求传输／解析失败不证明外部效果未发生或回滚。
 
 
-只有用户在原发送方 Chat 明确要求重发时，调用 `chief_resend_report {"id":"原报告ID"}`（独立 chief-report 与直接 manager 共用）。工具先 `GET /api/agent/chief/reports/{id}` 核对并预览完整原 ID/原内容，再原生确认本次 `POST /api/chief/reports/{id}/resend`；请求仅加入实际 Session，不接受 body、身份或批准参数。拒绝、关闭、取消、超时、不可用、Session 结束不重发；原生迟到批准无效。未发送本次重发不抹去已读回的原保存事实，返回 `saved:true,report,sent:false`，不是撤销原报告。后端沿真实持久委派关联授权恢复的发送方；同 Task 的其他 Chat 不获资格。改内容使用 `chief_report` 的新确认和新报告身份。已接收时后端只反馈原接收事实，不再通知；`received:true` 不是呈现完成、用户已读或业务验收。不确定结果不解释成外部效果回滚，也不自动重新确认或发送。
+只有用户在原发送方 Chat 明确要求重发时，通过 `chief-report` 调用 `chief_resend_report {"id":"原报告ID"}`。工具先 `GET /api/agent/chief/reports/{id}` 核对并预览完整原 ID/原内容，再原生确认本次 `POST /api/chief/reports/{id}/resend`；请求仅加入实际 Session，不接受 body、身份或批准参数。拒绝、关闭、取消、超时、不可用、Session 结束不重发；原生迟到批准无效。未发送本次重发不抹去已读回的原保存事实，返回 `saved:true,report,sent:false`，不是撤销原报告。后端沿真实持久委派关联授权恢复的发送方；同 Task 的其他 Chat 不获资格。改内容使用 `chief_report` 的新确认和新报告身份。已接收时后端只反馈原接收事实，不再通知；`received:true` 不是呈现完成、用户已读或业务验收。不确定结果不解释成外部效果回滚，也不自动重新确认或发送。
 
 发送、重发和接收的复核命令见[验证入口](#验证入口与已验证范围)。跨仓兼容与安全后端要求见 [Chief report compatibility acceptance](../../docs/agents/testing.md#chief-report-compatibility-acceptance)。人工恢复、崩溃后查阅、重启去重和旧 chief 失权须另用配对 herdr-bot 的真实模型专项：
 
@@ -141,7 +141,7 @@ extensions/workflow-chat/
 │   ├── report-result.ts
 │   └── tool-result.ts
 ├── chief-chat/                   # 同样的 definition/shared-logic/harnesses 分层，能力与报告查询、确认式委派
-├── chief-report/                 # 独立执行者报告能力，不赋予 node 身份
+├── chief-report/                 # 直接接受 chief 委派的执行者与 Map manager 的报告能力
 ├── manager-chat/
 │   ├── definition.ts
 │   ├── shared-logic/
@@ -193,9 +193,9 @@ python (Join-Path $HERDR_BOT_WT 'scripts/test-workflow-file-handoff.py') `
 
 分别核对用户确认方案和[成果批准](#approve-成果批准)。`report` 登记 `id=outline` 的输出并声明真实 `can_complete`，不能代替批准。manager 明确完成和派发，generate_map 从初始化命名地址读取。另核对能力缺失时保持阻塞，不自动创建 Task 或 Bot；缺少新业务管理者配置时不沿用自举配置。保留 `business-requirements.json`、`evidence.json`、真实文件和服务读回。受控 dock 不能代替这个业务验收。
 
-完整指引由 [manager init.md](manager-chat/shared-logic/prompts/init.md)与 [node init.md](node-chat/shared-logic/prompts/init.md)持有，由各自声明引用，不要求部署者再复制到 Task。根与子管理者使用同一份工具指引；子管理者另加载节点报告指引来向父层交接。管理者与独立 chief-report 入口使用同一份 chief 报告工具指引，仅实际委派可以向 chief 报告，由后端确认资格。OMP/Pi 不分别维护业务政策。
+各扩展声明自己的工具指引：[manager](manager-chat/shared-logic/prompts/init.md)、[node](node-chat/shared-logic/prompts/init.md)和 [chief-report](chief-report/shared-logic/prompts/init.md)。不需要复制到 Task。根管理者与子管理者使用同一份管理指引。子管理者另加载节点指引，向父层交接。直接接受 chief 委派的 Task Chat 和 Map manager 从 `chief-report` 加载报告指引，由后端确认报告资格。OMP 和 Pi 共用这些指引。
 
-两条隐藏、持久化的 Prompt 身份分别为 `manager-chat:tools` 与 `node-chat:tools`，使用公共 `first-enabled-run` 的分支历史规则，不另存“已注入”标记。普通轮次保留历史中的一份指引，不追加副本；切换回来也不重置。公共自动启动策略每进程只消费一次，切到新的未启用 owner 不会再次自动启用；历史分支不带该身份时，由公共规则决定首次贡献，不由角色代码另建状态机。
+隐藏、持久化的 Prompt 身份分别为 `manager-chat:tools`、`node-chat:tools` 和 `chief-report:tools`。这些 Prompt 使用公共 `first-enabled-run` 的分支历史规则，不另存“已注入”标记。普通轮次保留历史中的一份指引，不追加副本；切换回来也不重置。公共自动启动策略每进程只消费一次，切到新的未启用 owner 不会再次自动启用；历史分支不带该身份时，由公共规则决定首次贡献，不由角色代码另建状态机。
 
 ## 稳定配置
 

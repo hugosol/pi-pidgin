@@ -3,6 +3,17 @@ import { createServer } from "node:http";
 import type { Socket } from "node:net";
 import { roleContractDock, type RoleContractDock } from "../workflow-chat/support/role-contract-dock";
 import { headlessTool } from "../workflow-chat/support/headless-tool";
+import { providerMessages, roleGuidance } from "../workflow-chat/support/prompt-dock";
+import type { CapturedRequest } from "./capture-server";
+
+function nativeToolNames(capture: CapturedRequest): string[] {
+	const request = capture.json;
+	if (!request || typeof request !== "object" || !("tools" in request) || !Array.isArray(request.tools)) throw new Error("Missing native role tools");
+	return request.tools.map(tool => {
+		if (!tool || typeof tool !== "object" || !tool.function || typeof tool.function.name !== "string") throw new Error("Invalid native tool declaration");
+		return tool.function.name;
+	});
+}
 
 // Approved S3: real installed hosts, role entries, Session, confirmation and HTTP.
 // Controlled provider/HTTP peer prove protocol only, not GPT-6-luna role behavior.
@@ -15,6 +26,26 @@ const body = {
 	deliverables: ["E:/owned/template.md"], pendingDecisions: ["Approve publication access?"],
 };
 for (const host of ["omp", "pi"] as const) {
+	test(`${host} manager alone does not offer chief report tools or guidance`, async () => {
+		const peer = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
+			if (request.method === "POST" && new URL(request.url).pathname === "/api/workflow/manager/status") return Response.json({ snapshot: { status: "running" } });
+			return new Response(null, { status: 404 });
+		} });
+		const dock = await roleContractDock(host, peer.url.origin, 2000, "manager", 30000, "run").catch(error => { peer.stop(true); throw error; });
+		try {
+			await dock.call({ action: "status" });
+			const capture = dock.capture.requests()[0]!;
+			const names = nativeToolNames(capture);
+			for (const required of ["run", "collect"]) expect(names).toContain(required);
+			expect(names.filter(name => name === "chief_report" || name === "chief_resend_report")).toEqual([]);
+			expect(roleGuidance(capture, "manager")).not.toContain("向 chief 交接时");
+			for (const message of providerMessages(capture)) {
+				expect(message.content).not.toContain("需要交接结果或报告失败、受阻情况时");
+				expect(message.content).not.toContain("用户要求重发已有报告时使用 chief_resend_report");
+			}
+		} finally { try { await dock.close(); } finally { peer.stop(true); } }
+	}, 300_000);
+
 	// Plausible violation: chat/finished business grants approval, or loading tools
 	// fabricates sender eligibility. Only native decisions and the external peer vary.
 	test(`${host} chief report refuses denial dismissal cancellation timeout and headless approval`, async () => {
@@ -183,7 +214,7 @@ for (const host of ["omp", "pi"] as const) {
 		let dock: RoleContractDock | undefined;
 		let pending: Promise<void> | undefined;
 		try {
-			for (const [index, role] of (["chief-report", "manager", "dual"] as const).entries()) {
+			for (const [index, role] of (["chief-report", "manager+chief-report", "manager+chief-report"] as const).entries()) {
 				const body = reports[index]!;
 				const receipt = receipts[index]!;
 				dock = await roleContractDock(host, peer.url.origin, 2000, role, 30000, "chief_report");
@@ -202,22 +233,20 @@ for (const host of ["omp", "pi"] as const) {
 				expect(dock.lastResult()).toMatchObject({ details: { body: { ...receipt,
 					guidance: expect.stringContaining("可靠接收"),
 				} } });
-				const request = dock.capture.requests()[0]!.json;
-				if (!request || typeof request !== "object" || !("tools" in request) || !Array.isArray(request.tools)) throw new Error("Missing native role tools");
-				const names = request.tools.map(tool => {
-					if (!tool || typeof tool !== "object" || !tool.function || typeof tool.function.name !== "string") throw new Error("Invalid native tool declaration");
-					return tool.function.name;
-				});
-				expect(names.filter(name => name === "chief_report")).toHaveLength(1);
-				// Native tools alone do not prove first-run role guidance was active.
+				const capture = dock.capture.requests()[0]!;
+				const names = nativeToolNames(capture);
+				for (const name of ["chief_report", "chief_resend_report"]) expect(names.filter(tool => tool === name)).toHaveLength(1);
+				const guide = roleGuidance(capture, "chief-report");
+				expect(guide).toContain("Map 文件地址由系统从已完成 Run 的公开成果取得");
+				expect(guide).toContain("通知失败不意味着需要重做业务或重复提交");
+				expect(guide).toContain("用户要求重发已有报告时使用 chief_resend_report");
+				for (const forbidden of ["report", "approve"]) expect(names).not.toContain(forbidden);
 				if (role === "chief-report") {
-					const guide = JSON.stringify(request);
-					expect(guide).toContain("需要交接结果或报告失败、受阻情况时");
-					expect(guide).toContain("Map 文件地址由系统从已完成 Run 的公开成果取得");
-					expect(guide).toContain("通知失败不意味着需要重做业务或重复提交");
+					for (const forbidden of ["run", "collect"]) expect(names).not.toContain(forbidden);
+				} else {
+					for (const required of ["run", "collect"]) expect(names.filter(tool => tool === required)).toHaveLength(1);
+					expect(roleGuidance(capture, "manager")).not.toContain("chief_report");
 				}
-				if (role === "chief-report") for (const forbidden of ["report", "run", "collect"]) expect(names).not.toContain(forbidden);
-				if (role === "dual") for (const required of ["report", "run", "collect"]) expect(names).toContain(required);
 				await dock.close(); dock = undefined;
 			}
 		} finally {
