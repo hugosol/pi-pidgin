@@ -1,4 +1,4 @@
-const SLOT: unique symbol = Symbol.for("my-agent-toolkit.herdr-chat-connection");
+const SLOT: unique symbol = Symbol.for("pi-pidgin.herdr-chat-connection");
 
 /** Transport-only authority for one admission. Native session transfer does not replace it. */
 export interface ChatCredentials {

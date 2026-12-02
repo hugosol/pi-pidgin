@@ -1,4 +1,4 @@
-# my-agent-toolkit
+# pi-pidgin
 
 Shared semantic-extension framework plus its `codebase-tools`, `connect-bot` and `model-cost`
 extensions, deployed into the `oh-my-pi` (`omp`) and `pi` harnesses. The framework lives once under

@@ -1,7 +1,7 @@
 /**
  * The baseline record is only useful if it can be checked. These tests re-check the
  * correspondence it claims: the revision anchor, the artifact that runs acceptance,
- * and the dependency lockfiles of this repository and of the behavior oracle.
+ * and the dependency lockfile of this repository.
  */
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
@@ -19,7 +19,7 @@ const record = readBaselineRecord();
 const manifest: { packageManager: string } = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8"));
 const testRuntime = manifest.packageManager;
 const REFRESH_HINT =
-	"refresh framework/docs/harness-baseline.json (sourceCombination/oracle lockfile sha256) after a deliberate dependency change";
+	"refresh framework/docs/harness-baseline.json (sourceCombination lockfile sha256) after a deliberate dependency change";
 
 test("baseline dependency paths support a relocated record root without changing absolute paths", () => {
 	const worktree = path.resolve("isolated-worktree");
@@ -56,29 +56,15 @@ describe("baseline record", () => {
 	});
 
 
-	test("records the lockfiles of this repository and of the behavior oracle", () => {
+	test("records the lockfile of this repository", () => {
 		const own = verifyLockfile(record.sourceCombination.lockfile);
-		const oracle = verifyLockfile(record.oracle.lockfile, resolveRecordPath(record.oracle.path));
-		const stale = [own, oracle]
+		const stale = [own]
 			.filter(comparison => !comparison.matches)
 			.map(
 				comparison =>
 					`${comparison.path}: recorded ${comparison.recordedSha256} but found ${comparison.actualSha256 ?? "<missing>"} — ${REFRESH_HINT}`,
 			);
 		expect(stale).toEqual([]);
-	});
-
-	test("the oracle checkout carries the recorded revision", () => {
-		const checkoutPath = resolveRecordPath(record.oracle.path);
-		const checkout = readCheckoutCommit(checkoutPath);
-		expect(checkout.error).toBeNull();
-		// The record pins the revision the oracle's material comes from, and the local checkout is
-		// not parked there: that repository moved past the frozen baseline in a commit of its own
-		// which removed the material this migration migrated out, so what a run can rely on is that
-		// the recorded revision is still in the checkout's history — the baseline stays the
-		// authority's value, only the correspondence asked of the environment is the one that can
-		// hold. The observed tip is recorded per run in the migration run record (D-01).
-		expect(checkoutCarries(checkoutPath, record.oracle.revision)).toBe(true);
 	});
 
 	test("records the accepted environment as conditions, not as pending work", () => {

@@ -1,5 +1,5 @@
 {
-  "name": "my-agent-toolkit",
+  "name": "pi-pidgin",
   "private": true,
   "type": "module",
   "packageManager": "bun@1.4.4",

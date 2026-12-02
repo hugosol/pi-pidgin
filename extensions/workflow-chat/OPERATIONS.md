@@ -16,7 +16,7 @@
    agent = 'omp'
    kind = 'fixed'
    taskType = 'manager'
-   entrypoint = 'D:\service\my-agent-toolkit\entrypoints\omp-auto\manager-chat.ts'
+   entrypoint = 'D:\service\pi-pidgin\entrypoints\omp-auto\manager-chat.ts'
 
    [[extensions]]
    id = 'omp-node-chat'
@@ -24,7 +24,7 @@
    agent = 'omp'
    kind = 'fixed'
    taskType = 'node'
-   entrypoint = 'D:\service\my-agent-toolkit\entrypoints\omp-auto\node-chat.ts'
+   entrypoint = 'D:\service\pi-pidgin\entrypoints\omp-auto\node-chat.ts'
 
    [[extensions]]
    id = 'pi-manager-chat'
@@ -32,7 +32,7 @@
    agent = 'pi'
    kind = 'fixed'
    taskType = 'manager'
-   entrypoint = 'D:\service\my-agent-toolkit\entrypoints\pi-auto\manager-chat.ts'
+   entrypoint = 'D:\service\pi-pidgin\entrypoints\pi-auto\manager-chat.ts'
 
    [[extensions]]
    id = 'pi-node-chat'
@@ -40,7 +40,7 @@
    agent = 'pi'
    kind = 'fixed'
    taskType = 'node'
-   entrypoint = 'D:\service\my-agent-toolkit\entrypoints\pi-auto\node-chat.ts'
+   entrypoint = 'D:\service\pi-pidgin\entrypoints\pi-auto\node-chat.ts'
    ```
 
    目录的 schema、服务配置与 Run 生命周期由后端维护。后端 checkout 的长期入口是 `docs/workflow-runtime.md`（公开 HTTP、记录与操作）和 `meta-data/task-options.toml`（目录实例）。保留原部署所需 Herdr 官方状态/会话引用上报项；加载角色扩展不替代它们。无需加载 connect-bot，也不进行面板登记连接。
@@ -50,10 +50,10 @@
 仅检查独立加载可在两个独立进程分别运行以下命令；它们**不会创建合法 Run 关联**，无关联错误不是要伪造 sessionId 的理由：
 
 ```text
-omp -e D:/service/my-agent-toolkit/entrypoints/omp-auto/manager-chat.ts
-omp -e D:/service/my-agent-toolkit/entrypoints/omp-auto/node-chat.ts
-pi -e D:/service/my-agent-toolkit/entrypoints/pi-auto/manager-chat.ts
-pi -e D:/service/my-agent-toolkit/entrypoints/pi-auto/node-chat.ts
+omp -e D:/service/pi-pidgin/entrypoints/omp-auto/manager-chat.ts
+omp -e D:/service/pi-pidgin/entrypoints/omp-auto/node-chat.ts
+pi -e D:/service/pi-pidgin/entrypoints/pi-auto/manager-chat.ts
+pi -e D:/service/pi-pidgin/entrypoints/pi-auto/node-chat.ts
 ```
 
 成果批准协议与旧 Run 不兼容。停服备份后配套升级两仓，创建全新 Run/Chat；不要改写历史、映射旧报告策略或补写批准事实。原生与真实模型专项须按各自范围独立留证，受控 provider 不代表真实模型验收。
@@ -75,7 +75,7 @@ pi -e D:/service/my-agent-toolkit/entrypoints/pi-auto/node-chat.ts
 
 ```powershell
 bun install --frozen-lockfile
-$env:OMP_BASELINE_RECORD_ROOT = 'D:/source/my-agent-toolkit'
+$env:OMP_BASELINE_RECORD_ROOT = 'D:/source/pi-pidgin'
 $env:PI_CLI = 'D:/installed/pi/dist/bundle/cli.js'
 $env:PI_NODE = 'D:/installed/node/node.exe'
 $env:WORKFLOW_DUAL_EVIDENCE_DIR = Join-Path $PWD ('.scratch/rust-script-bots/evidence/protocol-' + [guid]::NewGuid())

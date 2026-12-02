@@ -35,7 +35,7 @@ For explicitly serial full-repository diagnosis, use `bun run test:serial`. Reco
 
 ## Baseline dependencies in isolated worktrees
 
-The frozen harness baseline records sibling anchor and behavior-oracle checkouts. When a temporary worktree does not share those siblings, set `OMP_BASELINE_RECORD_ROOT` to the original toolkit repository root so the recorded cross-repository paths resolve beside it. This changes only dependency path resolution: the toolkit source, installed harness, own lockfile, deployments and test data still come from the worktree. Absolute recorded paths remain unchanged; historical revision and dependency-lock checks remain separate from local installed-version acceptance. Do not repin the baseline or skip these checks to accommodate a worktree layout.
+The frozen harness baseline records the sibling harness anchor checkout. When a temporary worktree does not share those siblings, set `OMP_BASELINE_RECORD_ROOT` to the original toolkit repository root so the recorded cross-repository paths resolve beside it. This changes only dependency path resolution: the toolkit source, installed harness, own lockfile, deployments and test data still come from the worktree. Absolute recorded paths remain unchanged; historical revision and dependency-lock checks remain separate from local installed-version acceptance. Do not repin the baseline or skip these checks to accommodate a worktree layout.
 
 ## OMP acceptance versions
 

@@ -61,7 +61,7 @@ function observeSessionContext(pi: PiExtensionApi) {
 
 // Pi constructs a new extension runtime for native new/resume/fork. Hand off only
 // on the matching native transfer, not on reload or process disposal.
-const TRANSFER: unique symbol = Symbol.for("my-agent-toolkit.connect-bot.pi-transfer");
+const TRANSFER: unique symbol = Symbol.for("pi-pidgin.connect-bot.pi-transfer");
 const processScope = globalThis as typeof globalThis & { [TRANSFER]?: PanelRegistrations };
 
 /** Both discovery modes share this assembly; only their startup policy differs. */

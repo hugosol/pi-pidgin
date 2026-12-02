@@ -9,8 +9,8 @@
 chief 是跨需求的澄清与能力选择角色，不是 Run manager 或业务执行者。两个固定 auto 入口独立于 Suite：
 
 ```text
-omp -e /absolute/my-agent-toolkit/entrypoints/omp-auto/chief-chat.ts
-pi -e /absolute/my-agent-toolkit/entrypoints/pi-auto/chief-chat.ts
+omp -e /absolute/pi-pidgin/entrypoints/omp-auto/chief-chat.ts
+pi -e /absolute/pi-pidgin/entrypoints/pi-auto/chief-chat.ts
 ```
 
 与其他角色一样部署本仓库的 framework、adapters、connect-bot、workflow-chat、`extensions/chat-connection.ts`、entrypoints 和 YAML 依赖；使用下文同一个稳定 `config.yaml`，不读取当前业务 cwd 的配置。共享声明／实现位于 `chief-chat/`，宿主文件仅选择公共 adapter、配置根和自动启动策略。首次指引以 `chief-chat:tools` 写入原生历史；它说明先澄清、优先按 Bot.when 寻找能力、不亲自执行业务。指引被消费不等于真实模型遵从职责。
@@ -104,10 +104,10 @@ Task 的 HTTP 202/`stage:starting` 仅表示启动请求已接受；Map 的 HTTP
 herdr-bot 的 manager/node 类型 Task 应按各自宿主固定选择对应自动入口；同一 Run 可由 OMP/Pi Task 自然组合，不另设混合模式。部署者应把后端 Task 选项目录中的角色入口指向其实际绝对路径。普通单角色的独立加载示例：
 
 ```text
-omp -e /absolute/my-agent-toolkit/entrypoints/omp-auto/manager-chat.ts
-omp -e /absolute/my-agent-toolkit/entrypoints/omp-auto/node-chat.ts
-pi -e /absolute/my-agent-toolkit/entrypoints/pi-auto/manager-chat.ts
-pi -e /absolute/my-agent-toolkit/entrypoints/pi-auto/node-chat.ts
+omp -e /absolute/pi-pidgin/entrypoints/omp-auto/manager-chat.ts
+omp -e /absolute/pi-pidgin/entrypoints/omp-auto/node-chat.ts
+pi -e /absolute/pi-pidgin/entrypoints/pi-auto/manager-chat.ts
+pi -e /absolute/pi-pidgin/entrypoints/pi-auto/node-chat.ts
 ```
 
 入口加载后按公共启动策略自动启用；首次启用轮次由公共 Prompt 注入对应角色的完整工具指引，普通后续轮次不额外重复注入。不要同时加载另一份同 ID 扩展。无需加载或启用 connect-bot，不建立面板登记连接。**加载成功不等于已关联到 Run**：身份必须先由后端的合法派发流程关联；直接启动的任意会话会收到后端无关联拒绝，客户端不绕过该规则。
@@ -117,8 +117,8 @@ pi -e /absolute/my-agent-toolkit/entrypoints/pi-auto/node-chat.ts
 合法嵌套 manager 同时使用对应宿主的两个正常入口（不是新 wrapper 或角色参数）：
 
 ```text
-omp -e /absolute/my-agent-toolkit/entrypoints/omp-auto/manager-chat.ts -e /absolute/my-agent-toolkit/entrypoints/omp-auto/node-chat.ts
-pi -e /absolute/my-agent-toolkit/entrypoints/pi-auto/manager-chat.ts -e /absolute/my-agent-toolkit/entrypoints/pi-auto/node-chat.ts
+omp -e /absolute/pi-pidgin/entrypoints/omp-auto/manager-chat.ts -e /absolute/pi-pidgin/entrypoints/omp-auto/node-chat.ts
+pi -e /absolute/pi-pidgin/entrypoints/pi-auto/manager-chat.ts -e /absolute/pi-pidgin/entrypoints/pi-auto/node-chat.ts
 ```
 
 `run`／`collect` 定位内部 Run，`report` 定位外层对应父 execution。所有调用只提供各工具现有的业务参数；公共原生 Session observation 提供同一真实身份，后端以明确关联决定授权和层级。工具存在不证明关联合法，不能添加 session、Run、execution、from/to 或接收者字段绕过拒绝。普通单角色继续只加载自己的入口。

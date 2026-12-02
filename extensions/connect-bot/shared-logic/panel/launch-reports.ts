@@ -4,7 +4,7 @@ import { connectBotConfig } from "./config";
 import type { SessionFacts } from "../session/session";
 import type { LaunchAdmission } from "./registration";
 
-const CLAIMS: unique symbol = Symbol.for("my-agent-toolkit.connect-bot.launch-claims");
+const CLAIMS: unique symbol = Symbol.for("pi-pidgin.connect-bot.launch-claims");
 
 interface ProcessClaims {
 	[CLAIMS]?: Set<string>;

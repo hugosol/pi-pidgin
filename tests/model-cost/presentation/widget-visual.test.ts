@@ -20,9 +20,7 @@
  *
  * Every expected value below comes from outside the code under test: the band boundaries, the warning
  * thresholds, the eighth-block and whole-block rules, the palette order and the four-step width
- * fallback are the ones the frozen old implementation states (`my-omp-toolkit@fd3b507`,
- * `extensions/model-cost/{index,segment-bar,chatgpt-usage}.ts`, read only and licence-checked before
- * use), the wording and scope are the specification's own (spec §134, §135, §192), and every figure is
+ * fallback follow the historical behavior documented in ADR-0002, the wording and scope are the specification's own (spec §134, §135, §192), and every figure is
  * arithmetic on this file's own clock, budget and fixture amounts.
  *
  * The theme token names are the reviewable fact: the frontend maps a described emphasis onto the

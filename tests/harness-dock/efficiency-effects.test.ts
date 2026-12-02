@@ -43,7 +43,7 @@ const MODEL_COST_ENTRYPOINT = path.join(REPO_ROOT, "entrypoints", "omp", "model-
 /** The in-host recorder this file loads into the harness process before its own module graph. */
 const RECORDER = path.join(REPO_ROOT, "tests", "harness-dock", "support", "effect-instrument.ts");
 /** The name the recorder reads its own dump path from. */
-const DUMP_VARIABLE = "MY_AGENT_TOOLKIT_EFFECT_DUMP";
+const DUMP_VARIABLE = "PI_PIDGIN_EFFECT_DUMP";
 /** The document the extension keeps in its storage root. */
 const CONSUMPTION_FILE = "consumption.json";
 /** The extension's own Codex allowance estimate, the second document its initialization reads. */
@@ -353,7 +353,7 @@ describe("one real Round's effects and a healthy idle window (P51, P57's P51 ite
 			// asserted away, because they are the host's business rather than this extension's.
 			expect(effects.filter(effect => effect.kind === "net" && effect.op === "createServer")).toEqual([]);
 			expect(
-				effects.filter(effect => effect.kind === "net" && effect.targets.some(target => target.includes("my-agent-toolkit-access"))),
+				effects.filter(effect => effect.kind === "net" && effect.targets.some(target => target.includes("pi-pidgin-access"))),
 			).toEqual([]);
 		} finally {
 			await disposeRun(run);
@@ -401,7 +401,7 @@ describe("a real subagent session's root effects (P51, P57's P51 item)", () => {
 			// own session in the same process as the main one.
 			expect(effects.filter(effect => effect.kind === "net" && effect.op === "createServer")).toEqual([]);
 			expect(
-				effects.filter(effect => effect.kind === "net" && effect.targets.some(target => target.includes("my-agent-toolkit-access"))),
+				effects.filter(effect => effect.kind === "net" && effect.targets.some(target => target.includes("pi-pidgin-access"))),
 			).toEqual([]);
 		} finally {
 			await disposeRun(run);
