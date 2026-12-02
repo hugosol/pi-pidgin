@@ -76,11 +76,11 @@ export class WorkflowRequests {
 		};
 	}
 
-	/** Full wire preview and one native approval, tied to the same active Session as the send. */
+	/** One native approval, tied to the same active Session as the send. */
 	async postConfirmed(sessionId: string, route: string, params: Readonly<Record<string, unknown>>, preview: {
 		readonly title: string;
 		readonly message: string;
-		/** Result approval asks only the business question; chief previews retain full wire payload. */
+		/** Show the wire payload by default; a tool with its own approval summary can omit it. */
 		readonly includePayload?: boolean;
 		readonly timeoutMs?: number;
 		readonly notifyOnWait?: boolean;

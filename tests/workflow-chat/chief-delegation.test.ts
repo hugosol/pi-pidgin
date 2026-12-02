@@ -36,15 +36,29 @@ function scene(peer: (request: Request) => Promise<Response>) {
 	};
 }
 
-// Public model-callable S3 tool boundary, controlled external HTTP/user decision.
-// Oracle: ticket 10 forbids replacing approved input; a mismatched backend preview
-// must never open approval or commit. Native registration/UI have companion dock coverage.
-test("chief rejects a preview for different business input before asking approval", async () => {
+function previewFacts(request: { input: string }) {
+	return {
+		request,
+		bot: { name: "Draft reviewer" }, task: {}, cwd: "E:/work", name: "Internal launch name",
+		materials: [], prompt: "Fixed internal prompt",
+		businessInputs: { userInput: request.input },
+	};
+}
+
+const invalidFacts: [string, (request: { input: string }) => object][] = [
+	["a different bound request", request => ({ request: { ...request, input: "Substituted request" } })],
+	["no business inputs", () => ({ businessInputs: undefined })],
+	["business inputs that are not an object", request => ({ businessInputs: [{ userInput: request.input }] })],
+	["a missing displayed user input", () => ({ businessInputs: {} })],
+	["a different displayed user input", () => ({ businessInputs: { userInput: "Substituted display" } })],
+	["a blank Bot name", () => ({ bot: { name: " " } })],
+];
+for (const [label, change] of invalidFacts) test(`chief rejects ${label} before asking approval`, async () => {
 	const routes: string[] = [];
 	const testScene = scene(async request => {
 		routes.push(new URL(request.url).pathname);
 		const body = await request.json();
-		return Response.json({ previewId: "changed-input", facts: { request: { ...body, input: "Unapproved replacement" }, bot: {}, task: {}, cwd: "E:/work", name: "Example", materials: [], prompt: "Unapproved replacement" } });
+		return Response.json({ previewId: "invalid-preview", facts: { ...previewFacts(body), ...change(body) } });
 	});
 	try {
 		let confirmations = 0;
@@ -52,6 +66,35 @@ test("chief rejects a preview for different business input before asking approva
 		expect(result).toMatchObject({ isError: true, details: { body: { error: { kind: "protocol" } } } });
 		expect(confirmations).toBe(0);
 		expect(routes).toEqual(["/api/chief/delegations/preview"]);
+	} finally { testScene.close(); }
+});
+
+test("chief displays complete nested values without executing terminal controls", async () => {
+	const userInput = "\n  Keep this indentation\r\nSecond line\x1b[2J\rstill here\n\n";
+	const testScene = scene(async request => {
+		const body = await request.json();
+		return Response.json({ previewId: "literal-preview", facts: {
+			...previewFacts(body), map: {},
+			businessInputs: { userInput: body.input, parameters: {
+				settings: { values: [false, "false", 0, "0", null, "null", "", [], {}, [true], { "odd\x9bkey\n": "kept" }] },
+				instructions: "Line one\n  Line two\tindented",
+			} },
+		} });
+	});
+	try {
+		const prompts: string[] = [];
+		await testScene.call({ botId: "worker", zoneId: "work/explicit", managerTaskId: "manager", input: userInput, materials: [] },
+			async ({ message }) => { prompts.push(message); return false; });
+		expect(prompts).toHaveLength(1);
+		const [prompt] = prompts;
+		expect(prompt).toContain([
+			"userInput: |", "  ", "    Keep this indentation", "  Second line\\u001b[2J\\u000dstill here", "  ", "  ",
+			"parameters:", "  settings:", "    values:", "      - false", '      - "false"', "      - 0", '      - "0"',
+			"      - null", '      - "null"', '      - ""', "      - []", "      - {}", "      -", "        - true",
+			"      -", '        "odd\\u009bkey\\n": "kept"',
+			"  instructions: |", "    Line one", "      Line two\\u0009indented",
+		].join("\n"));
+		expect(prompt).not.toMatch(/[\x00-\x09\x0b-\x1f\x7f-\x9f]/);
 	} finally { testScene.close(); }
 });
 
@@ -67,25 +110,32 @@ for (const kind of ["task", "map"] as const) test(`${kind} approval pins all inp
 		const body = await request.json();
 		if (new URL(request.url).pathname.endsWith("/preview")) {
 			previews.push(body);
-			return Response.json({ previewId: `literal-preview-${previews.length}`, facts: { request: body, bot: {}, task: {}, cwd: "E:/original", name: "Original Chat", materials: [{ id: "source", zoneId: "work/source", path: "E:/original/source.txt" }], prompt: "Original business input", ...(kind === "map" ? { map: { zoneBindings: { "work/node": "E:/node" } } } : {}) } });
+			return Response.json({ previewId: `literal-preview-${previews.length}`, facts: {
+				...previewFacts(body), cwd: "E:/original",
+				businessInputs: { userInput: body.input, materials: body.materials },
+				...(kind === "map" ? { map: { zoneBindings: { "work/node": "E:/node" } } } : {}),
+			} });
 		}
 		sent.push(body); return Response.json(kind === "map" ? { id: "literal-run", run: { nodes: {} } } : { id: "literal-start", stage: "starting" }, { status: kind === "map" ? 201 : 202 });
 	});
 	const params = { botId: "original-bot", zoneId: "work/original", input: "Original business input", materials: [{ id: "source", zoneId: "work/source", path: "source.txt" }], ...(kind === "map" ? { managerTaskId: "original-manager" } : {}) };
 	try {
-		const pending = testScene.call(params, async request => { shown.resolve(request); return approval.promise; });
-		const preview = await shown.promise;
+		const pending = Promise.resolve(testScene.call(params, async request => { shown.resolve(request); return approval.promise; }));
+		const preview = await Promise.race([shown.promise, pending.then(() => { throw new Error("expected native confirmation"); })]);
 		expect(previews).toEqual([{ botId: "original-bot", zoneId: "work/original", input: "Original business input", materials: [{ id: "source", zoneId: "work/source", path: "source.txt" }], ...(kind === "map" ? { managerTaskId: "original-manager" } : {}), chatId: "chief-registered-chat" }]);
 		expect(sent).toEqual([]);
-		expect(preview.message).toContain("E:/original/source.txt");
+		expect(preview.message).toContain('path: "source.txt"');
 		params.botId = "replacement-bot"; params.zoneId = "work/replacement"; params.input = "Replacement business";
 		params.materials[0]!.path = "replacement.txt";
 		if (kind === "map") params.managerTaskId = "replacement-manager";
 		approval.resolve(true); await pending;
 		expect(sent).toEqual([{ previewId: "literal-preview-1", chatId: "chief-registered-chat" }]);
-		let freshConfirmations = 0;
-		await testScene.call(params, async request => { freshConfirmations++; expect(request.message).toContain("replacement-bot"); expect(request.message).toContain("Replacement business"); return false; });
-		expect(freshConfirmations).toBe(1);
+		const prompts: string[] = [];
+		const declined = await testScene.call(params, async ({ message }) => { prompts.push(message); return false; });
+		expect(declined.details).toMatchObject({ body: { sent: false } });
+		expect(prompts).toEqual([expect.stringContaining("work/replacement")]);
+		expect(prompts[0]).toContain('userInput: "Replacement business"');
+		expect(prompts[0]).toContain('path: "replacement.txt"');
 		expect(previews).toHaveLength(2);
 		expect(sent).toHaveLength(1);
 	} finally { approval.resolve(false); testScene.close(); }
@@ -101,8 +151,10 @@ test("chief previews and pins the requested output IDs for Task and Map", async 
 		requests.push(body);
 		if (new URL(request.url).pathname.endsWith("/preview")) return Response.json({
 			previewId: "output-preview", facts: {
+				...previewFacts(body),
 				request: substitute ? { ...body, outputRule: [{ id: "unexpected-result" }] } : body,
-				bot: {}, task: {}, map: {}, cwd: "E:/work", name: "Literal Chat", materials: [], prompt: "Literal input",
+				...(body.managerTaskId ? { map: {} } : {}),
+				businessInputs: { userInput: body.input, outputRule: body.outputRule },
 			},
 		});
 		return Response.json({ id: "queued-task", stage: "starting" }, { status: 202 });
@@ -118,7 +170,7 @@ test("chief previews and pins the requested output IDs for Task and Map", async 
 		const changed = await testScene.call(params, confirm);
 		expect(changed).toMatchObject({ isError: true, details: { body: { error: { kind: "protocol" } } } });
 		expect(prompts).toHaveLength(2);
-		for (const prompt of prompts) expect(prompt).toContain('"id": "requested-result"');
+		for (const prompt of prompts) expect(prompt).toContain('outputRule:\n  -\n    id: "requested-result"');
 		expect(requests).toEqual([
 			{ botId: "worker", zoneId: "work/explicit", input: "Literal input", materials: [], outputRule: [{ id: "requested-result" }], chatId: "chief-registered-chat" },
 			{ previewId: "output-preview", chatId: "chief-registered-chat" },
@@ -132,7 +184,7 @@ test("disconnect revokes already-open delegation approval without replay under a
 	const sent: string[] = [];
 	const sceneUnderTest = scene(async request => {
 		sent.push(new URL(request.url).pathname);
-		return Response.json({ previewId: "old-preview", facts: { request: await request.json(), bot: {}, task: {}, cwd: "E:/owned", name: "Owned Chat", materials: [], prompt: "Work" } });
+		return Response.json({ previewId: "old-preview", facts: previewFacts(await request.json()) });
 	});
 	const shown = Promise.withResolvers<Parameters<NonNullable<ToolExecutionDelivery["confirm"]>>[0]>();
 	const approval = Promise.withResolvers<boolean>();
@@ -159,7 +211,7 @@ test("disconnect revokes already-open delegation approval without replay under a
 test("chief keeps a successful HTTP response with no startup receipt uncertain", async () => {
 	const testScene = scene(async request => {
 		const body = await request.json();
-		if (new URL(request.url).pathname.endsWith("/preview")) return Response.json({ previewId: "literal-preview", facts: { request: body, bot: {}, task: {}, cwd: "E:/work", name: "Literal Chat", materials: [], prompt: "Literal input" } });
+		if (new URL(request.url).pathname.endsWith("/preview")) return Response.json({ previewId: "literal-preview", facts: previewFacts(body) });
 		return Response.json({ sent: false });
 	});
 	try {

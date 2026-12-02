@@ -80,7 +80,9 @@ python scripts/accept-chief-recovery.py --herdr-bot-worktree "$HERDR_BOT_WT" --t
 
 `botId` 逐字使用目录中 Bot 的 `id`，不从名称或 Map 文件名拼接；查询 Map 定义时逐字使用 `map_file`（保留 `.json`），派发前先成功读取实际 Task／Map 执行定义。`zoneId` 是已登记的稳定 ID；Map 时它只指定 manager 目录，内部节点仍使用自己的 zone。`materials` 必须显式给出（无材料为 `[]`），每项严格为 `{id,zoneId,path}`；材料路径在其登记 zone 内解析，Map 材料 ID 对应 `map_input_rule.files`；管理者可以先启动，缺少的必需材料在派发前准备齐全。Map 必须明确提供 manager 类型 `managerTaskId`，Task 禁止该字段。可选 `output_rule: [{id}]` 指定本次所需文件，不是 Bot 的文字摘要；省略表示无文件要求，Map 只可选择自己声明的公开输出。工具在预览中以 `outputRule` 传输并核对该要求，后端随委派持久保存。工具拒绝身份、previewId、批准 boolean、endpoint 和其他额外字段，不能用模型参数伪造用户批准。
 
-工具以公共活动原生 Session 发 `POST /api/chief/delegations/preview`，加入当前接入的 `chatId`；后端返回 `{previewId,facts}`。工具核对 facts.request 与冻结的本次请求一致，完整展示后端解析的 Bot、Task、Map/manager、zoneBindings、材料与实际输入，以及即将提交的 `{previewId,chatId}` JSON。完整事实不从模型摘要重构。仅当前原生批准才发 `POST /api/chief/delegations`，提交单次预览 ID，不允许批准后再指定替代业务参数。后端消费预览并重核当前 chief 资格、定义、目标、zone 和材料语义；变更返回 `delegation-preview-stale`，不自动重新预览或把旧批准转授新工作。用户重新要求后，重新核对受影响参数并取得新确认。
+工具先向后端请求预览，并核对预览绑定的 Session 和业务参数。原生确认框只显示 Bot 名称、类型、执行位置（Map 显示管理者的位置）和本次业务输入。业务输入使用实际字段名，并保留多行文字、嵌套对象和数组。参数文件显示实际内容；普通材料显示提交时的原始路径，不显示文件内容。确认框不显示定义、内部身份或 HTTP 请求。
+
+只有本次原生批准才向 `POST /api/chief/delegations` 提交单次预览 ID，批准后不能替换业务参数。后端消费预览并重新核对当前 chief 资格、定义、目标、位置和材料。若出现影响本次委派的变化，后端返回 `delegation-preview-stale`。工具不自动重新预览或沿用旧批准。用户重新要求后，核对受影响的参数并取得新的确认。
 
 批准等待复用共同 `reportConfirmationTimeoutMs`（部署默认 20000ms），独立于 `requestTimeoutMs`；每次调用都重新确认。聊天同意、业务批准、能力创建批准均不替代本次原生批准。拒绝、关闭、取消、超时、无 UI、交互异常或 Session 结束不提交；迟到批准无效。预览请求不启动 Chat/Run；不提交的预览不得人工直接发 HTTP 复用。
 
@@ -414,13 +416,14 @@ Chief 原生协议与兼容回归：
 
 ```text
 bun test tests/harness-dock/chief-role.test.ts
-bun test tests/workflow-chat/chief-delegation.test.ts tests/harness-dock/chief-delegation.test.ts
+bun test tests/workflow-chat/chief-delegation.test.ts
+bun test tests/harness-dock/chief-delegation.test.ts tests/harness-dock/chief-map-unavailable.test.ts
 bun test tests/harness-dock/native-chief-report.test.ts tests/harness-dock/native-chief-resend.test.ts tests/harness-dock/native-chief-reception.test.ts tests/harness-dock/chief-read-report.test.ts
 bun test tests/workflow-chat/chief-report-recovery.test.ts tests/harness-dock/native-chief-receipt-backend.test.ts
 bun test tests/harness-dock/node-report-contract.test.ts tests/harness-dock/nested-role-completion.test.ts
 ```
 
-受控 native dock 覆盖原生加载、确认、结构化参数和回执、按实际文件地址读取、本地接收与去重；绑定安全壳的 dock 另核对其对应版本的后端持久接收和故障表现。两者都不是新版配对产品的端到端证据，也不证明真实模型职责或实际业务验收。跨仓范围、匹配安全壳及具名证据设置见 [Chief report compatibility acceptance](../../docs/agents/testing.md#chief-report-compatibility-acceptance)。
+受控 native dock 覆盖原生加载、确认、结构化参数和回执、按实际文件地址读取、本地接收与去重。委派 dock 核对已安装 OMP 和 Pi 通过 RPC 发出的原生确认文本及批准后的提交，不测试终端排版。绑定安全壳的 dock 另核对其对应版本的后端持久接收和故障表现。两者都不是新版配对产品的端到端证据，也不证明真实模型职责或实际业务验收。跨仓范围、匹配安全壳及具名证据设置见 [Chief report compatibility acceptance](../../docs/agents/testing.md#chief-report-compatibility-acceptance)。
 
 真实后端 dock 需要同级 herdr-bot checkout（或测试环境 `HERDR_BOT_REPO`），并先在该 checkout 构建：
 
