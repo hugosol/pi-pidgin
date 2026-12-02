@@ -21,7 +21,7 @@ import { type FeedbackInput, selectFeedback } from "../../extensions/connect-bot
 import { REPO_ROOT } from "../harness-dock/baseline";
 
 /** What one trigger says: a text at a severity, or nothing at all. */
-type Answer = { readonly level: "info" | "error"; readonly message: string } | undefined;
+type Answer = { readonly level: "info" | "warning" | "error"; readonly message: string } | undefined;
 
 /** One row of the frozen table, with the letter the behavior baseline gives it. */
 interface Row {
@@ -76,9 +76,15 @@ const ROWS: readonly Row[] = [
 	},
 	{
 		letter: "G",
-		label: "a session being left for another identity",
-		input: { trigger: "session-end", reason: "transferred", enabledBefore: true },
-		says: { level: "info", message: "会话已切换，已断开面板；重新 /connect-bot 可重连" },
+		label: "the backend revoked the current Chat connection",
+		input: { trigger: "connection-revoked" },
+		says: { level: "error", message: "herdr-bot 接入已失效；如需新建 Chat，请重新运行 /connect-bot" },
+	},
+	{
+		letter: "L",
+		label: "the backend could not persist the native record",
+		input: { trigger: "native-history-failed" },
+		says: { level: "warning", message: "herdr-bot 未保存新原生会话记录；Chat 仍已接入，请检查面板存储" },
 	},
 	{
 		letter: "H",
@@ -119,11 +125,6 @@ const SILENCES: ReadonlyArray<readonly [string, FeedbackInput]> = [
 		{ trigger: "off", enabledBefore: false, panelAnswered: true },
 	],
 	["a failure the segment has already accounted for", { trigger: "push-failure", action: "silent" }],
-	["a disposal: the process is going away, not the connection alone", { trigger: "session-end", reason: "disposed", enabledBefore: true }],
-	[
-		"a transfer of a session that was never connected",
-		{ trigger: "session-end", reason: "transferred", enabledBefore: false },
-	],
 	["a refusal of a session that does have a UI", { trigger: "no-ui", hasUI: true }],
 ];
 

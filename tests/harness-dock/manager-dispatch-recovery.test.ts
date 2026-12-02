@@ -4,28 +4,32 @@ import { join } from "node:path";
 import { managerScenario } from "../workflow-chat/support/manager-scenario";
 
 // S1/P10/P12: actual loaded manager + backend. The controlled external CLI returns
-// one native identity: A succeeds, C is dependency-rejected, B starts but identity
-// collides with A. A wrapper flattening the batch or discarding effects fails here.
-test("P12 dispatch preserves success rejection and started-but-failed target in one batch", async () => {
+// one native identity: A and B receive different Chats; C is dependency-rejected.
+// A wrapper flattening the batch or discarding effects fails here.
+test("P12 dispatch preserves distinct Chat admissions and prerequisite refusal in one batch", async () => {
 	const scene = await managerScenario();
 	try {
 		scene.backend.behavior("batch-native-A", scene.backend.root.path);
 		const batch = await scene.dock.call({ action: "dispatch", nodes: ["A", "C", "B"] });
-		expect(batch.results.map((item: { status: string }) => item.status)).toEqual(["running", "rejected", "failed"]);
+		expect(batch.results.map((item: { status: string }) => item.status)).toEqual(["running", "rejected", "running"]);
 		expect(batch.results[0].nodeId).toBe("A");
-		expect(batch.snapshot.nodes.A.execution.chat.sessionId).toBe("batch-native-A");
 		expect(batch.results[0].effects).toMatchObject({ agentStarted: true, inputSubmitted: true, associationSaved: true });
 		expect(batch.results[1].reasons.join(" ")).toContain("A");
 		expect(batch.results[1].reasons.join(" ")).toContain("B");
-		expect(batch.results[2]).toMatchObject({ nodeId: "B", failure: { stage: "identity" }, effects: { agentStarted: true, inputSubmitted: false, associationSaved: false, sessionId: "batch-native-A" } });
-		expect(batch.snapshot.nodes.B.failure).toEqual(batch.results[2].failure);
-		expect(batch.snapshot.nodes.B.execution.chat).toBeNull();
+		expect(batch.results[2]).toMatchObject({ nodeId: "B", effects: { agentStarted: true, inputSubmitted: true, associationSaved: true } });
+		const firstChat = batch.snapshot.nodes.A.execution.chat.chatId;
+		const secondChat = batch.snapshot.nodes.B.execution.chat.chatId;
+		expect(firstChat).not.toBe(secondChat);
+		const history = await fetch(`${scene.backend.endpoint}/api/chats/history`).then(response => response.json());
+		for (const chatId of [firstChat, secondChat]) {
+			expect(history.sessions.find((entry: { chatId: string }) => entry.chatId === chatId)?.records).toContainEqual(expect.objectContaining({ sessionId: "batch-native-A" }));
+		}
 		expect((await scene.detail()).run).toEqual(batch.snapshot);
 		const before = readFileSync(join(scene.backend.root.path, "calls.jsonl"), "utf8");
 		// Independent OMP/backend processes use real clocks; fake timers cannot expose hidden requests.
 		await Bun.sleep(150);
 		expect(readFileSync(join(scene.backend.root.path, "calls.jsonl"), "utf8")).toBe(before);
-		expect(scene.calls).toEqual([{ path: "/api/workflow/manager/dispatch", body: { sessionId: scene.managerId, nodes: ["A", "C", "B"] } }]);
+		expect(scene.calls).toEqual([{ path: "/api/workflow/manager/dispatch", body: { chatId: scene.backend.chatId(scene.managerId), nodes: ["A", "C", "B"] } }]);
 	} finally { await scene.close(); }
 }, 300_000);
 
@@ -44,7 +48,7 @@ test("P14 recover requires human confirmation and resumes original execution whi
 		const before = readFileSync(join(scene.backend.root.path, "calls.jsonl"), "utf8");
 		const input = { action: "recover", nodeId: "A", confirmed: false, reason: "尚未人工核实修复" };
 		expect(await scene.dock.call(input)).toMatchObject({ code: "recovery-confirmation-required", changed: false });
-		expect(scene.calls[scene.calls.length - 1]).toEqual({ path: "/api/workflow/manager/recover", body: { sessionId: scene.managerId, nodeId: "A", confirmed: false, reason: input.reason } });
+		expect(scene.calls[scene.calls.length - 1]).toEqual({ path: "/api/workflow/manager/recover", body: { chatId: scene.backend.chatId(scene.managerId), nodeId: "A", confirmed: false, reason: input.reason } });
 		expect((await scene.detail()).run).toEqual(failed);
 		expect(await scene.dock.call({ ...input, confirmed: true, reason: "  " })).toMatchObject({ code: "recovery-confirmation-required" });
 		const count = scene.calls.length;
@@ -58,7 +62,7 @@ test("P14 recover requires human confirmation and resumes original execution whi
 		expect((await scene.detail()).run).toEqual(recovered.snapshot);
 		expect(readFileSync(artifact, "utf8")).toBe("original effects stay");
 		expect(readFileSync(join(scene.backend.root.path, "calls.jsonl"), "utf8")).toBe(before);
-		expect(scene.calls[scene.calls.length - 1].body).toEqual({ sessionId: scene.managerId, nodeId: "A", confirmed: true, reason });
+		expect(scene.calls[scene.calls.length - 1].body).toEqual({ chatId: scene.backend.chatId(scene.managerId), nodeId: "A", confirmed: true, reason });
 	} finally { await scene.close(); }
 }, 300_000);
 
@@ -77,7 +81,7 @@ test("P12 P14 retry requires confirmation and running Run and retains new and ol
 		const before = readFileSync(join(scene.backend.root.path, "calls.jsonl"), "utf8");
 		const input = { action: "retry", nodeId: "A", confirmed: false, reason: "尚未核实原 Chat 和部分输出" };
 		expect(await scene.dock.call(input)).toMatchObject({ code: "retry-confirmation-required", changed: false });
-		expect(scene.calls[scene.calls.length - 1].body).toEqual({ sessionId: scene.managerId, nodeId: "A", confirmed: false, reason: input.reason });
+		expect(scene.calls[scene.calls.length - 1].body).toEqual({ chatId: scene.backend.chatId(scene.managerId), nodeId: "A", confirmed: false, reason: input.reason });
 		expect((await scene.detail()).run).toEqual(failed);
 		expect(await scene.dock.call({ ...input, confirmed: true, reason: "  " })).toMatchObject({ code: "retry-confirmation-required" });
 		const count = scene.calls.length;
@@ -95,15 +99,15 @@ test("P12 P14 retry requires confirmation and running Run and retains new and ol
 		expect(retried.result).toMatchObject({ nodeId: "A", status: "running", effects: { agentStarted: true, inputSubmitted: true, associationSaved: true } });
 		const next = retried.snapshot.nodes.A.execution;
 		expect(next.id).not.toBe(original.id);
-		expect(next.chat.sessionId).toBe("retry-independent-A");
+		expect(next.chat.chatId).toBe(scene.backend.chatId("retry-independent-A"));
 		expect(retried.snapshot.nodes.A.previousExecutions[0].execution).toEqual(original);
-		expect(scene.calls[scene.calls.length - 1].body).toEqual({ sessionId: scene.managerId, nodeId: "A", confirmed: true, reason });
+		expect(scene.calls[scene.calls.length - 1].body).toEqual({ chatId: scene.backend.chatId(scene.managerId), nodeId: "A", confirmed: true, reason });
 		expect(readFileSync(artifact, "utf8")).toBe("never rolled back");
 		await scene.dock.call({ action: "fail", nodeId: "A", reason: "新执行也失败，保留现场" });
 		scene.backend.behavior("retry-started-submit-failed", scene.backend.root.path, true);
 		const rejected = await scene.dock.call({ action: "retry", nodeId: "A", confirmed: true, reason: "人工核实两个旧执行；同意第三次独立执行" });
 		expect(rejected.result).toMatchObject({ nodeId: "A", status: "failed", failure: { stage: "submit" }, effects: { agentStarted: true, associationSaved: true, inputAttempted: true, inputSubmitted: false, sessionId: "retry-started-submit-failed" } });
-		expect(rejected.snapshot.nodes.A.execution.chat.sessionId).toBe("retry-started-submit-failed");
+		expect(rejected.snapshot.nodes.A.execution.chat.chatId).toBe(scene.backend.chatId("retry-started-submit-failed"));
 		expect(rejected.snapshot.nodes.A.execution.id).not.toBe(next.id);
 		expect(rejected.snapshot.nodes.A.previousExecutions.map((entry: { execution: unknown }) => entry.execution)).toEqual([original, next]);
 		expect(rejected.snapshot.nodes.A.failure).toEqual(rejected.result.failure);

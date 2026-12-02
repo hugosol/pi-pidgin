@@ -8,8 +8,8 @@ test("P15 node auto report sends explicit handoff parameters plus native Session
 	const calls: { path: string; method: string; json: unknown }[] = [];
 	const report = {
 		id: "report-backend-73", type: "report", at: 1790000000731, runId: "run-19", nodeId: "A",
-		executionId: "execution-41", from: { sessionId: "backend-source", tabId: 82 },
-		to: { sessionId: "manager-native", tabId: 83 }, body: "E:/artifacts/alpha.txt；UTF-8；只读草稿，不可用于生产。",
+		executionId: "execution-41", from: { chatId: "backend-source-chat", tabId: 82 },
+		to: { chatId: "manager-chat", tabId: 83 }, body: "E:/artifacts/alpha.txt；UTF-8；只读草稿，不可用于生产。",
 	};
 	const response = { saved: true, report, notification: { status: "submitted", reason: "input-submission-confirmed" }, diagnostic: { status: "written" }, guidance: "报告已保存；通知结果见 notification。" };
 	const server = Bun.serve({ port: 0, hostname: "127.0.0.1", async fetch(request) {
@@ -24,7 +24,7 @@ test("P15 node auto report sends explicit handoff parameters plus native Session
 		if (!state.data || typeof state.data !== "object" || !("sessionId" in state.data) || typeof state.data.sessionId !== "string") throw new Error("OMP did not report native identity");
 		const sessionId = state.data.sessionId;
 		expect(sessionId.length).toBeGreaterThan(0);
-		expect(calls[0]).toEqual({ path: "/api/workflow/node/report", method: "POST", json: { sessionId, body: report.body, canComplete: true } });
+		expect(calls[0]).toEqual({ path: "/api/workflow/node/report", method: "POST", json: { chatId: `fixture-chat-${sessionId}`, body: report.body, canComplete: true } });
 		const first = dock.capture.requests()[0]?.json as { tools: { function: { name: string; parameters: { type: string; properties: object; required: string[] } } }[] };
 		const tool = first.tools.find(tool => tool.function.name === "report")!;
 		// OMP's own global tracing metadata is not a role business parameter and is stripped by OMP.

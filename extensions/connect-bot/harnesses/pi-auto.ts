@@ -1,4 +1,6 @@
 import { connectBotPi } from "./pi-assembly";
 import { AUTOMATIC_STARTUP_POLICY } from "./startup-modes";
 
-export default connectBotPi(AUTOMATIC_STARTUP_POLICY);
+export function automaticConnectBotPi(entrypoint: string) {
+	return connectBotPi(AUTOMATIC_STARTUP_POLICY, entrypoint);
+}

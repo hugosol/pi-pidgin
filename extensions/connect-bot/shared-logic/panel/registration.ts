@@ -1,40 +1,19 @@
-/**
- * The panel session registration module: one owner's whole register lifecycle in one place.
- *
- * The extension's connection is two things that must move together: the declared `enabled` value
- * the framework renders, and the record the effects read to decide what to send. Both are created
- * by a successful register and dropped by every stop, but the register is a network round-trip
- * that the operator can interrupt: an `off` may arrive while the request is on the wire, an owner
- * may end before the receipt does, and a second `/connect-bot` may arrive while the first attempt
- * is still unanswered. Which attempt may still create effects is therefore a property of the
- * attempt and its owner's current life, not of the presence of a record.
- *
- * This module owns that judgment. Its interface is three intents — activate, deactivate and the
- * owner's end — and everything behind them is the implementation: the attempt in flight, the
- * attempts waiting behind it, the disconnecting window in which a new activation is refused, and
- * the point at which a receipt stops being allowed to write State, start a heartbeat or speak to
- * the operator.
- *
- * The effects themselves stay where they were: the heartbeat, the outbound queue and the failure
- * budget remain their own modules, and a successful attempt is what hands them a record to read.
- * This module is harness-independent — it names no native session event, timer or transport
- * and reaches the panel only through the wire client's injected seam.
- */
 import { reportDiagnostic } from "../../../../framework/interface/general/diagnostics";
 import type { FeedbackTransport } from "../../../../framework/interface/feedback";
 import type { CanAcceptInput } from "../../../../framework/interface/command";
 import type { SessionEventDelivery } from "../../../../framework/interface/session";
 import type { OwnerCapabilityHandle } from "../../../../framework/interface/state";
 import type { CommandDelivery } from "../../../../framework/interface/command";
-import { pushEvent, readRegisterOutcome, type PushEnvelope } from "./client";
+import { chatCredentials, currentChatConnection, openChatConnection, type ChatCredentials } from "../../../chat-connection";
+import { eventRejection, pushEvent, readRegisterOutcome } from "./client";
 import { connectBotConfig } from "./config";
 import { disarmLocally } from "./disarm";
-import { initialHealth, pushResultObserver, resetHealth } from "./failure-budget";
+import { initialHealth, pushResultObserver } from "./failure-budget";
 import { publishFeedback } from "../feedback";
 import { startHeartbeat } from "./heartbeat";
 import type { ManagedTimers } from "../managed-timer";
 import { Outbox, OutboxFlusher } from "./outbox";
-import { botSessions, type SessionFacts, stopLocalEffects } from "../session/session";
+import { botSessions, type BotSession, type SessionFacts, stopLocalEffects } from "../session/session";
 import { reportState } from "../session/state-machine";
 
 /**
@@ -43,49 +22,29 @@ import { reportState } from "../session/state-machine";
  * an empty value.
  */
 function registerData(facts: SessionFacts): Record<string, unknown> {
-	const data: Record<string, unknown> = { cwd: facts.cwd, agentType: facts.agentType };
+	const data: Record<string, unknown> = { cwd: facts.cwd, agentType: facts.agentType, pid: process.pid };
+	if (facts.sessionFile) data.sessionFile = facts.sessionFile;
 	if (facts.sessionName !== undefined && facts.sessionName.length > 0) data.sessionName = facts.sessionName;
 	if (facts.model !== undefined && facts.model.length > 0) data.model = facts.model;
 	return data;
 }
 
-/**
- * One register attempt: the facts and effects of one `/connect-bot`, owned by the life that
- * started it.
- *
- * `valid` is this attempt's whole authorization to act. It starts true, and the invalidating
- * event — a stop, or the end of the owner this attempt belongs to — turns it false; a receipt
- * that settles afterwards finds an invalid attempt and writes nothing. A later activation of the
- * same owner is a new attempt, so no returned owner can revive an attempt the boundary already
- * invalidated.
- */
+/** Native facts may move while the request is pending. Off and disposal invalidate the attempt. */
 interface PanelRegistrationAttempt {
-	readonly ownerKey: string;
-	readonly facts: SessionFacts;
-	readonly timers: ManagedTimers;
-	readonly canAcceptInput: () => boolean | undefined;
-	/** The owner-scoped capability this attempt writes and speaks through once its receipt lands. */
-	readonly capability: OwnerCapabilityHandle;
+	ownerKey: string;
+	facts: SessionFacts;
+	timers: ManagedTimers;
+	canAcceptInput: () => boolean | undefined;
+	capability: OwnerCapabilityHandle;
+	readonly launch?: LaunchAdmission;
 	valid: boolean;
 }
 
-/**
- * The registrations of one owner: the attempt being processed, the attempts waiting behind it,
- * and the disconnecting window that refuses new activations until an unregister settles.
- *
- * A non-zero `disconnecting` is the token of the unregister in flight. The token is what lets a
- * late continuation clear only its own window: an owner boundary abandons the window by zeroing
- * it, so an old unregister can never unblock a newer one.
- */
-interface OwnerRegistrations {
-	readonly queue: PanelRegistrationAttempt[];
-	current: PanelRegistrationAttempt | undefined;
-	processing: boolean;
-	disconnecting: number;
-}
-
 /** The delivery facts an activation owns, whether a command or the startup policy began it. */
+export type LaunchAdmission = { readonly launchId: string; readonly targetId: string };
+
 export interface ActivationDelivery {
+	readonly launch?: LaunchAdmission;
 	/** The unified extension feedback channel of the invocation or startup delivery. */
 	readonly feedback: FeedbackTransport;
 	/** The owner-scoped capability the attempt retains for the effects that outlive it. */
@@ -94,276 +53,159 @@ export interface ActivationDelivery {
 	readonly canAcceptInput: CanAcceptInput;
 }
 
-/**
- * Per-owner panel registration lifecycle for one binding.
- *
- * One instance serves every owner of the binding: the command path activates and deactivates
- * owners through it, and the semantic session-end path reports the owner's end through it, so
- * both see the same attempts and the same disconnecting windows.
- */
+/** One pending admission per binding. A native owner transfer moves the admission and its effects. */
 export class PanelRegistrations {
-	readonly #owners = new Map<string, OwnerRegistrations>();
+	#attempt: PanelRegistrationAttempt | undefined;
+	#disconnecting = false;
+	#transferring: string | undefined;
 
-	/**
-	 * Requests one owner's registration.
-	 *
-	 * An activation during another activation's round-trip is queued, not merged: both commands
-	 * are real, and the panel answers them in the order the operator issued them. An activation
-	 * while this owner is disconnecting is refused without being queued — the unregister the
-	 * operator asked for is already on the wire, and the operator can run the command again once
-	 * it settles.
-	 */
+	get transferring(): boolean { return this.#transferring !== undefined; }
+
 	activate(delivery: ActivationDelivery, ownerKey: string, facts: SessionFacts, timers: ManagedTimers): void {
-		const owner = this.#owner(ownerKey);
-		if (owner.disconnecting !== 0) {
+		if (currentChatConnection() !== undefined) return;
+		if (this.#disconnecting || this.#attempt?.valid === false) {
 			publishFeedback(delivery.feedback, { trigger: "disconnecting" });
 			return;
 		}
-
-		owner.queue.push({
-			ownerKey,
-			facts,
-			timers,
-			canAcceptInput: delivery.canAcceptInput,
-			capability: delivery.capability,
-			valid: true,
-		});
-		void this.#pump(owner).catch(() => {
-			reportDiagnostic(`[connect-bot] Registration processing failed`);
-		});
+		if (this.#attempt !== undefined) return;
+		const attempt: PanelRegistrationAttempt = {
+			ownerKey, facts, timers, canAcceptInput: delivery.canAcceptInput, capability: delivery.capability,
+			...(delivery.launch ? { launch: delivery.launch } : {}), valid: true,
+		};
+		this.#attempt = attempt;
+		void this.#register(attempt).catch(() => {
+			reportDiagnostic(`[connect-bot] Registration completion failed`);
+		}).finally(() => { if (this.#attempt === attempt) this.#attempt = undefined; });
 	}
 
-	/**
-	 * Requests one owner's stop.
-	 *
-	 * Every attempt of this owner — the one in flight and the ones waiting — is invalidated before
-	 * anything else, so a register receipt that lands afterwards cannot recreate what this stop
-	 * removed. A connected owner is stopped locally first, then the existing row is removed
-	 * best-effort, and the owner stays in the disconnecting window until that request settles.
-	 */
 	deactivate(delivery: CommandDelivery, ownerKey: string): void {
-		const pending = this.#owners.get(ownerKey);
-		if (pending !== undefined) this.#invalidate(pending);
-
-		const enabledBefore = delivery.state.read();
+		if (this.#attempt?.ownerKey === ownerKey) this.#attempt.valid = false;
 		const record = botSessions.get(ownerKey);
-		if (!enabledBefore || record === undefined) {
-			// Not connected: there is nothing to drop and nothing to remove, and this command
-			// leaves the session exactly as it found it, including in what the operator is told.
-			publishFeedback(delivery.feedback, { trigger: "off", enabledBefore, panelAnswered: false });
-			return;
-		}
-
-		const owner = this.#owner(ownerKey);
-		const token = ++owner.disconnecting;
-		const sessionId = record.sessionId;
+		if (record === undefined) return;
+		this.#disconnecting = true;
 		try {
 			disarmLocally(delivery.capability.state, ownerKey);
-		} catch {
-			if (owner.disconnecting === token) owner.disconnecting = 0;
-			reportDiagnostic(`[connect-bot] Unregister preparation failed`);
-			return;
+		} finally {
+			void releaseRow(record.connection).finally(() => { this.#disconnecting = false; }).then(panelAnswered => {
+				publishFeedback(delivery.capability.feedback, { trigger: "off", enabledBefore: true, panelAnswered });
+			}).catch(() => reportDiagnostic(`[connect-bot] Unregister completion failed`));
 		}
-		void this.#unregister(delivery.capability.feedback, owner, sessionId, token).catch(() => {
-			reportDiagnostic(`[connect-bot] Unregister completion failed`);
-		});
 	}
 
-	/**
-	 * Applies one owner's end.
-	 *
-	 * Every attempt of the owner is invalidated, so a register that was still on the wire when the
-	 * boundary arrived can never arm a session the boundary already left. The local effects stop
-	 * synchronously, and the operator is told during the dispatch, where the delivery's own
-	 * feedback channel is still live.
-	 */
 	ownerEnded(delivery: SessionEventDelivery): void {
-		if (delivery.event.kind !== "session_end") return;
-		if (delivery.owner.kind !== "owner") return;
-
+		if (delivery.event.kind !== "session_end" || delivery.owner.kind !== "owner" || delivery.session.kind !== "main") return;
 		const ownerKey = delivery.owner.key;
-		const owner = this.#owners.get(ownerKey);
-		if (owner !== undefined) {
-			this.#invalidate(owner);
-			// The boundary abandons any disconnecting window: the unregister it was waiting for no
-			// longer speaks for a live version of this owner.
-			owner.disconnecting = 0;
-		}
-
-		const connection = botSessions.get(ownerKey);
-		stopLocalEffects(ownerKey);
-		publishFeedback(delivery.feedback, {
-			trigger: "session-end",
-			reason: delivery.event.reason,
-			enabledBefore: connection !== undefined,
-		});
-
-		if (delivery.event.reason !== "transferred" || connection === undefined) return;
-		void releaseRow(connection.sessionId).catch(() => {
-			reportDiagnostic(`[connect-bot] Ended session row release failed`);
-		});
-	}
-
-	/** One owner's registrations, created on first use so a never-seen owner has no entry. */
-	#owner(ownerKey: string): OwnerRegistrations {
-		let owner = this.#owners.get(ownerKey);
-		if (owner === undefined) {
-			owner = { queue: [], current: undefined, processing: false, disconnecting: 0 };
-			this.#owners.set(ownerKey, owner);
-		}
-		return owner;
-	}
-
-	/** Invalidates every attempt this owner has outstanding, in flight or waiting. */
-	#invalidate(owner: OwnerRegistrations): void {
-		if (owner.current !== undefined) owner.current.valid = false;
-		for (const attempt of owner.queue) attempt.valid = false;
-		owner.queue.length = 0;
-	}
-
-	/**
-	 * Runs one owner's attempts in order, one at a time.
-	 *
-	 * The loop is re-entrant-safe: an activation arriving while the current attempt awaits is
-	 * queued, and this same loop picks it up when the current one settles — unless an
-	 * invalidation emptied the queue first.
-	 */
-	async #pump(owner: OwnerRegistrations): Promise<void> {
-		if (owner.processing) return;
-		owner.processing = true;
-		try {
-			for (let attempt = owner.queue.shift(); attempt !== undefined; attempt = owner.queue.shift()) {
-				if (!attempt.valid) continue;
-				owner.current = attempt;
-				try {
-					await this.#register(attempt);
-				} catch {
-					// Completion includes state and feedback callbacks, not just the HTTP request.
-					// Diagnose outside feedback so a broken transport cannot strand the queue.
-					reportDiagnostic(`[connect-bot] Registration completion failed`);
-				} finally {
-					owner.current = undefined;
-				}
-			}
-		} finally {
-			owner.processing = false;
-		}
-	}
-
-	/**
-	 * One attempt's register round-trip.
-	 *
-	 * The receipt is read only while the attempt is still valid, so an invalidated attempt is
-	 * discarded whatever the panel answered. A valid receipt writes the declared value, creates or
-	 * updates the owner's record and starts its effects; a missing receipt leaves the owner
-	 * unarmed. Both write and feedback go through the attempt's owner-scoped capability, so the
-	 * framework's own owner life is a second gate behind this module's judgment.
-	 */
-	async #register(attempt: PanelRegistrationAttempt): Promise<void> {
-		const envelope: PushEnvelope = {
-			sessionId: attempt.facts.sessionId,
-			kind: "register",
-			data: registerData(attempt.facts),
-		};
-		// The configured budget of every request this extension makes; the file is its only source.
-		const { endpoint, requestTimeoutMs } = connectBotConfig();
-		const outcome = await pushEvent(endpoint, envelope, requestTimeoutMs).catch(() => undefined);
-		if (!attempt.valid) return;
-
-		const receipt = outcome === undefined ? undefined : readRegisterOutcome(outcome);
-		if (receipt === undefined) {
-			// Nothing was armed — and a re-arm that failed leaves this session unarmed too.
-			disarmLocally(attempt.capability.state, attempt.ownerKey);
-			publishFeedback(attempt.capability.feedback, { trigger: "arm", register: undefined });
+		if (delivery.event.reason === "transferred") {
+			if (botSessions.get(ownerKey) || this.#attempt?.ownerKey === ownerKey || this.#disconnecting) this.#transferring = ownerKey;
 			return;
 		}
-
-		// The declared value first, so the marker the framework publishes can never lag the state
-		// this extension reports; then the record the heartbeat and the outbound queue read; then
-		// what the operator is told happened.
-		attempt.capability.state.write(true);
-		// What the panel is told about this session from the next beat on: the harness's idle fact,
-		// read once — a session that arms while the agent is working reports 工作中 rather than a
-		// 空闲 it never was.
-		const state = attempt.canAcceptInput() === true ? "idle" : "working";
-		const armed = botSessions.get(attempt.ownerKey);
-		if (armed === undefined) {
-			// The owner's outbound queue: one flusher, the same configured request budget every other
-			// request this extension makes waits, and every settled push accounted to the failure
-			// budget of this owner's own record.
-			const outbox = new OutboxFlusher(
-				new Outbox(),
-				queued => pushEvent(endpoint, queued, requestTimeoutMs),
-				pushResultObserver(attempt.ownerKey),
-			);
-			botSessions.record(attempt.ownerKey, {
-				sessionId: attempt.facts.sessionId,
-				capability: attempt.capability,
-				state,
-				outbox,
-				health: initialHealth(),
-				heartbeat: startHeartbeat(attempt.timers, attempt.ownerKey),
-			});
-		} else {
-			// The same connection asked again: the one heartbeat and the one queue stay as they are,
-			// and what the panel just answered for is written into the record they read. What was
-			// queued before this register is dropped — it described the connection the panel has
-			// just re-answered — and the failure budget starts over.
-			armed.sessionId = attempt.facts.sessionId;
-			armed.capability = attempt.capability;
-			armed.state = state;
-			resetHealth(armed.health);
-			armed.outbox.clear();
-		}
-		reportState(attempt.ownerKey, state, "register");
-		publishFeedback(attempt.capability.feedback, { trigger: "arm", register: receipt });
+		if (this.#attempt?.ownerKey === ownerKey) this.#attempt.valid = false;
+		stopLocalEffects(ownerKey);
 	}
 
-	/**
-	 * Removes one row after an explicit stop, best-effort and outside any queue.
-	 *
-	 * Any HTTP answer means the panel was reachable; a request that never completed leaves the row
-	 * to the panel's own expiry and is never retried. The owner stays in the disconnecting window
-	 * until this settles.
-	 */
-	async #unregister(
-		feedback: FeedbackTransport,
-		owner: OwnerRegistrations,
-		sessionId: string,
-		token: number,
-	): Promise<void> {
-		let panelAnswered = false;
-		try {
-			const envelope: PushEnvelope = { sessionId, kind: "unregister" };
-			const { endpoint, requestTimeoutMs } = connectBotConfig();
-			try {
-				await pushEvent(endpoint, envelope, requestTimeoutMs);
-				panelAnswered = true;
-			} catch {
-				// Best-effort: the panel's expiry takes a row the request could not remove.
-			}
-		} finally {
-			if (owner.disconnecting === token) owner.disconnecting = 0;
+	ownerStarted(delivery: SessionEventDelivery, facts: SessionFacts, canAcceptInput: CanAcceptInput, timers?: ManagedTimers): void {
+		if (delivery.owner.kind !== "owner" || delivery.session.kind !== "main" || this.#transferring === undefined) return;
+		const oldKey = this.#transferring;
+		this.#transferring = undefined;
+		const newKey = delivery.owner.key;
+		const attempt = this.#attempt;
+		if (attempt?.ownerKey === oldKey) {
+			attempt.ownerKey = newKey;
+			attempt.facts = facts;
+			attempt.capability = delivery.capability;
+			attempt.canAcceptInput = canAcceptInput;
+			if (timers !== undefined) attempt.timers = timers;
 		}
-		publishFeedback(feedback, { trigger: "off", enabledBefore: true, panelAnswered });
+		const record = botSessions.get(oldKey);
+		if (record === undefined) return;
+		record.ownerKey = newKey;
+		record.capability = delivery.capability;
+		if (timers !== undefined) {
+			record.heartbeat?.();
+			record.heartbeat = startHeartbeat(timers, record);
+		}
+		delivery.capability.state.write(true);
+		this.#publishSession(record, facts);
+		const idle = canAcceptInput();
+		const state = idle === true ? "idle" : idle === false ? "working" : record.state;
+		if (state !== record.state) {
+			record.state = state;
+			reportState(record.ownerKey, state);
+		}
+	}
+
+	/** Read a cancelled admission's receipt only to release its backend row. */
+	async #register(attempt: PanelRegistrationAttempt): Promise<void> {
+		const initialFacts = attempt.facts;
+		const data = registerData(initialFacts);
+		if (attempt.launch) data.launch = attempt.launch;
+		const { endpoint, requestTimeoutMs } = connectBotConfig();
+		const outcome = await pushEvent(endpoint, { sessionId: initialFacts.sessionId, kind: "register", data }, requestTimeoutMs).catch(() => undefined);
+		const receipt = outcome && readRegisterOutcome(outcome);
+		if (receipt === undefined) {
+			this.#attempt = undefined;
+			if (attempt.valid) publishFeedback(attempt.capability.feedback, { trigger: "arm", register: undefined });
+			return;
+		}
+		const { chatId, token, ...feedback } = receipt;
+		const credentials = chatCredentials(chatId, token);
+		if (!attempt.valid || currentChatConnection() !== undefined) {
+			await releaseRow(credentials);
+			return;
+		}
+		let acceptsInput: boolean | undefined;
+		try {
+			acceptsInput = attempt.canAcceptInput();
+		} catch (error) {
+			await releaseRow(credentials);
+			throw error;
+		}
+		const state = acceptsInput === true ? "idle" : "working";
+		const authority = openChatConnection(credentials);
+		const record: BotSession = {
+			ownerKey: attempt.ownerKey, sessionId: initialFacts.sessionId,
+			capability: attempt.capability, state,
+			connection: authority.connection, closeConnection: authority.close,
+			health: initialHealth(), outbox: new OutboxFlusher(
+				new Outbox(),
+				async queued => {
+					const result = await pushEvent(endpoint, queued, requestTimeoutMs, authority.connection);
+					if (queued.kind !== "session" || result.status !== 409 || eventRejection(result) !== "chat-offline" || authority.connection.signal.aborted) return result;
+					const recovered = await pushEvent(endpoint, { kind: "heartbeat", chatId, data: { value: record.state } }, requestTimeoutMs, authority.connection);
+					if (!recovered.ok || authority.connection.signal.aborted) return recovered;
+					return pushEvent(endpoint, queued, requestTimeoutMs, authority.connection);
+				},
+				pushResultObserver(() => record),
+			),
+		};
+		botSessions.record(record);
+		try {
+			record.heartbeat = startHeartbeat(attempt.timers, record);
+			attempt.capability.state.write(true);
+			this.#publishSession(record, attempt.facts);
+			reportState(record.ownerKey, state);
+		} catch (error) {
+			stopLocalEffects(record.ownerKey);
+			await releaseRow(credentials);
+			throw error;
+		}
+		this.#attempt = undefined;
+		publishFeedback(attempt.capability.feedback, { trigger: "arm", register: feedback });
+	}
+
+	#publishSession(record: BotSession, facts: SessionFacts): void {
+		if (record.sessionId === facts.sessionId) return;
+		record.sessionId = facts.sessionId;
+		record.outbox.enqueue({ kind: "session", chatId: record.connection.chatId, data: { ...registerData(facts), sessionId: facts.sessionId } });
 	}
 }
 
-/**
- * Asks the panel to remove the row one ended session left, within the extension's own configured
- * request budget.
- *
- * Its answer is nobody's business here: the connection it described is gone either way, so a
- * reject, a timeout and a reachable panel are the same outcome — the row disappears now, or the
- * panel's own expiry takes it. The request is not queued and never counted: the queue it would
- * have joined belonged to the connection that just ended.
- */
-async function releaseRow(sessionId: string): Promise<void> {
-	const envelope: PushEnvelope = { sessionId, kind: "unregister" };
+async function releaseRow(connection: ChatCredentials): Promise<boolean> {
 	const { endpoint, requestTimeoutMs } = connectBotConfig();
 	try {
-		await pushEvent(endpoint, envelope, requestTimeoutMs);
+		await pushEvent(endpoint, { chatId: connection.chatId, kind: "unregister" }, requestTimeoutMs, connection);
+		return true;
 	} catch {
-		// Best-effort: a panel that does not answer leaves the row to its own expiry.
+		return false;
 	}
 }

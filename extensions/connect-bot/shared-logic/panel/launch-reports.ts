@@ -2,8 +2,9 @@ import type { SessionEventDelivery } from "../../../../framework/interface/sessi
 import { pushEvent } from "./client";
 import { connectBotConfig } from "./config";
 import type { SessionFacts } from "../session/session";
+import type { LaunchAdmission } from "./registration";
 
-const CLAIMS: unique symbol = Symbol.for("my-agent-toolkit.connect-bot.launch-claims");
+const CLAIMS: unique symbol = Symbol.for("pi-pidgin.connect-bot.launch-claims");
 
 interface ProcessClaims {
 	[CLAIMS]?: Set<string>;
@@ -23,22 +24,29 @@ type NativeLaunchFacts = Pick<SessionFacts, "agentType" | "sessionId" | "cwd"> &
 /** One managed invocation can claim its initial owner, never an in-process replacement. */
 export class LaunchReports {
 	#active: LaunchOwner | undefined;
+	#admission: LaunchAdmission | undefined;
+
+	takeAdmission(): LaunchAdmission | undefined {
+		const admission = this.#admission;
+		this.#admission = undefined;
+		return admission;
+	}
 
 	started(delivery: SessionEventDelivery, readNative: () => NativeLaunchFacts | undefined): void {
+		if (delivery.event.kind !== "session_start" || delivery.event.reason !== "initial") return;
 		const launchId = process.env.HERDR_BOT_LAUNCH_ID;
 		const targetId = process.env.HERDR_BOT_LAUNCH_TARGET_ID;
 		if (!launchId || !targetId || delivery.owner.kind !== "owner" || delivery.session.kind !== "main") return;
 		const scope = globalThis as ProcessClaims;
 		const claims = scope[CLAIMS] ??= new Set();
 		if (claims.has(launchId)) return;
+		claims.add(launchId);
 		const native = readNative();
 		if (native === undefined) return;
 		const { sessionId, agentType, sessionFile, cwd } = native;
 		if (sessionId !== delivery.session.sessionId || !sessionId || !cwd) return;
 
-		// The claim survives native extension reloads; a replacement binding must not adopt
-		// this process's launch association, even if it happens to reopen the original ID.
-		claims.add(launchId);
+		this.#admission = { launchId, targetId };
 		const owner: LaunchOwner = {
 			ownerKey: delivery.owner.key, sessionId,
 			data: { launchId, targetId, agentType, pid: process.pid, cwd, ...(sessionFile ? { sessionFile } : {}) },

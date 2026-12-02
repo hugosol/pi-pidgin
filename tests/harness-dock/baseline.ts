@@ -51,13 +51,6 @@ export interface BaselineRecord {
 		readonly revisionAtRecord: string;
 		readonly lockfile: LockfileRecord;
 	};
-	readonly oracle: {
-		readonly repository: string;
-		readonly path: string;
-		readonly revision: string;
-		readonly role?: string;
-		readonly lockfile: LockfileRecord;
-	};
 	readonly environment: {
 		readonly platform: string;
 		readonly arch: string;

@@ -1,15 +1,15 @@
 import { setInterval, clearInterval } from "node:timers";
 import { piAdapter, type PiExtensionApi, type PiExtensionContext } from "../../../adapters/pi";
-import { defineImplementation, type StartupDelivery } from "../../../framework/interface";
+import { defineImplementation } from "../../../framework/interface";
 import type { DirectedCommandImplementation } from "../../../framework/interface/command";
 import { CONNECT_BOT } from "../definition";
-import { createConnectBotCommand } from "../shared-logic/command/command";
+import { createConnectBotCommand, type ConnectBotActivation } from "../shared-logic/command/command";
 import type { ManagedTimers } from "../shared-logic/managed-timer";
-import { PanelRegistrations } from "../shared-logic/panel/registration";
+import { PanelRegistrations, type LaunchAdmission } from "../shared-logic/panel/registration";
 import { LaunchReports } from "../shared-logic/panel/launch-reports";
 import type { SessionFacts } from "../shared-logic/session/session";
 import { applyRoundEdge } from "../shared-logic/session/state-machine";
-import { EXTENSION_REPOSITORY_ROOT } from "./startup-modes";
+import { EXTENSION_REPOSITORY_ROOT, connectBotStartupMode } from "./startup-modes";
 
 /** Pi's native context also publishes the working directory and model display name. */
 type ConnectBotPiContext = PiExtensionContext & {
@@ -22,6 +22,7 @@ function sessionFactsOf(ctx: ConnectBotPiContext): SessionFacts {
 	return {
 		agentType: "pi",
 		sessionId: ctx.sessionManager.getSessionId(),
+		sessionFile: ctx.sessionManager.getSessionFile?.(),
 		cwd: ctx.cwd,
 		model: ctx.model?.name,
 		sessionName: ctx.sessionManager.getSessionName(),
@@ -58,46 +59,48 @@ function observeSessionContext(pi: PiExtensionApi) {
 	};
 }
 
+// Pi constructs a new extension runtime for native new/resume/fork. Hand off only
+// on the matching native transfer, not on reload or process disposal.
+const TRANSFER: unique symbol = Symbol.for("pi-pidgin.connect-bot.pi-transfer");
+const processScope = globalThis as typeof globalThis & { [TRANSFER]?: PanelRegistrations };
+
 /** Both discovery modes share this assembly; only their startup policy differs. */
-export function connectBotPi(startupPolicy: string): (pi: PiExtensionApi) => void {
+export function connectBotPi(startupPolicy: string, entrypoint?: string): (pi: PiExtensionApi) => void {
 	return pi => {
+		const mode = connectBotStartupMode(entrypoint);
+		if (mode === "skip") return;
 		const observed = observeSessionContext(pi);
-		// Pi has no context-owned timer API. This binding owns unref'd Node timers, with
-		// ordinary owner-end/off cancellation supplied by the shared registration lifecycle.
-		const timers = new Set<NodeJS.Timeout>();
 		const managedTimers: ManagedTimers = {
 			every: (intervalMs, callback) => {
-				const timer = setInterval(callback, intervalMs);
-				timer.unref();
-				timers.add(timer);
-				return () => {
-					clearInterval(timer);
-					timers.delete(timer);
-				};
+				const timer = setInterval(callback, intervalMs).unref();
+				return () => clearInterval(timer);
 			},
 		};
 		const implementation = defineImplementation<{
 			readonly registrations: PanelRegistrations;
 			readonly launch: LaunchReports;
 			readonly command: DirectedCommandImplementation;
-			readonly enable: (delivery: StartupDelivery) => void;
+			readonly enable: (delivery: ConnectBotActivation, admission: LaunchAdmission | undefined) => void;
 		}>({
 			create: () => {
-				const registrations = new PanelRegistrations();
+				const registrations = processScope[TRANSFER] ?? new PanelRegistrations();
+				delete processScope[TRANSFER];
+				const launch = new LaunchReports();
 				const command = createConnectBotCommand({
 					sessionFacts: () => sessionFactsOf(observed.current()),
 					managedTimers: () => managedTimers,
 				}, registrations);
 				return {
 					registrations,
-					launch: new LaunchReports(),
+					launch,
 					command: command.command,
-					enable: delivery => {
+					enable: (delivery, admission) => {
 						const ctx = observed.current();
 						command.enable(delivery, {
 							sessionFacts: sessionFactsOf(ctx),
 							managedTimers,
 							canAcceptInput: () => ctx.isIdle() && !ctx.hasPendingMessages(),
+							launch: admission,
 						});
 					},
 				};
@@ -105,18 +108,22 @@ export function connectBotPi(startupPolicy: string): (pi: PiExtensionApi) => voi
 			subscriptions: [{
 				scope: "owner",
 				events: {
-					session_start: (state, delivery) => state.launch.started(delivery, () => {
+					session_start: (state, delivery) => {
 						const ctx = observed.current();
-						if (ctx.mode !== "tui") return undefined;
-						return {
-							agentType: "pi", cwd: ctx.cwd,
-							sessionId: ctx.sessionManager.getSessionId(), sessionFile: ctx.sessionManager.getSessionFile?.(),
-						};
-					}),
+						const facts = sessionFactsOf(ctx);
+						state.registrations.ownerStarted(delivery, facts, () => ctx.isIdle() && !ctx.hasPendingMessages());
+						if (processScope[TRANSFER] === state.registrations) delete processScope[TRANSFER];
+						state.launch.started(delivery, () => ctx.mode === "tui" ? facts : undefined);
+						if (mode === "managed") {
+							const admission = state.launch.takeAdmission();
+							if (admission) state.enable(delivery, admission);
+						}
+					},
 					session_ready: (state, delivery) => state.launch.ready(delivery),
 					session_end: (state, delivery) => {
 						state.launch.ended(delivery);
 						state.registrations.ownerEnded(delivery);
+						if (state.registrations.transferring) processScope[TRANSFER] = state.registrations;
 					},
 					round_start: (_state, delivery) => applyRoundEdge(delivery.owner, "round_start"),
 					round_end: (_state, delivery) => applyRoundEdge(delivery.owner, "round_end"),
@@ -128,16 +135,15 @@ export function connectBotPi(startupPolicy: string): (pi: PiExtensionApi) => voi
 					unrecognized: (state, argument, delivery) => state.command.unrecognized?.(argument, delivery),
 				},
 			},
-			startup: (state, delivery) => state.enable(delivery),
-			cleanup: () => {
-				for (const timer of timers) clearInterval(timer);
-				timers.clear();
+			startup: (state, delivery) => {
+				if (mode === "normal") state.enable(delivery, state.launch.takeAdmission());
 			},
+
 		});
 		// connect-bot observes and controls only its owner; it declares no child integration.
 		piAdapter(CONNECT_BOT, {
 			configBaseDir: EXTENSION_REPOSITORY_ROOT,
-			startupPolicy,
+			...(mode === "normal" ? { startupPolicy } : {}),
 			implementation,
 		})(observed.api);
 	};

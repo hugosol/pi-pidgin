@@ -23,6 +23,6 @@ test("P17 collect preserves five literal reasons, snapshots and body-free pendin
 	try {
 		for (const facts of replies) expect(await dock.collect()).toEqual(facts);
 		const nativeId = await dock.nativeId();
-		expect(calls).toEqual(replies.map(() => ({ path: "/api/workflow/manager/collect", body: { sessionId: nativeId } })));
+		expect(calls).toEqual(replies.map(() => ({ path: "/api/workflow/manager/collect", body: { chatId: `fixture-chat-${nativeId}` } })));
 	} finally { await dock.close(); server.stop(true); }
 }, 300_000);

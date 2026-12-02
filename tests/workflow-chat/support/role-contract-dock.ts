@@ -5,6 +5,7 @@ import { PiSession, resolvePiCli, startPiRun } from "../../harness-dock/pi-sessi
 import type { CaptureServer } from "../../harness-dock/capture-server";
 import type { RunRoot } from "../../harness-dock/run-root";
 import { promptDock } from "./prompt-dock";
+import { deployRoleAdmission } from "./native-chat-fixture";
 
 export interface RoleContractDock {
 	readonly root: RunRoot;
@@ -65,7 +66,7 @@ export async function roleContractDock(host: "omp" | "pi", endpoint: string, con
 		writeFileSync(join(deployment, "extensions/workflow-chat/config.yaml"),
 			`endpoint: ${endpoint}\nrequestTimeoutMs: ${requestTimeoutMs}\nreportConfirmationTimeoutMs: ${confirmationTimeoutMs ?? 20000}\napproveConfirmationTimeoutMs: ${confirmationTimeoutMs ?? 60000}\ncollectTimeoutMs: 5460000\n`);
 		session = await PiSession.start({ cli: run.cli, runRoot: run.root,
-			entrypoint: (role === "dual" ? ["manager", "node"] : [role]).map(name => join(deployment, `entrypoints/pi-auto/${name === "chief-report" ? name : `${name}-chat`}.ts`)), selector: run.selector,
+			entrypoint: [deployRoleAdmission(deployment, endpoint), ...(role === "dual" ? ["manager", "node"] : [role]).map(name => join(deployment, `entrypoints/pi-auto/${name === "chief-report" ? name : `${name}-chat`}.ts`))], selector: run.selector,
 			env: { HOME: run.root.path, USERPROFILE: run.root.path, APPDATA: run.root.path, LOCALAPPDATA: run.root.path,
 				XDG_CONFIG_HOME: run.root.path, XDG_DATA_HOME: run.root.path, XDG_STATE_HOME: run.root.path, XDG_CACHE_HOME: run.root.path } });
 		let mark = 0;

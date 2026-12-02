@@ -7,15 +7,14 @@
  * Both refusals are observed here through the same extension the loader drives, so the gate is
  * exercised where the delivery's facts actually come from.
  */
-import { describe, expect, test } from "bun:test";
-import {
-	type PanelRequest,
-	setPanelRequestForTest,
-} from "../../extensions/connect-bot/shared-logic/panel/client";
+import { afterEach, describe, expect, test } from "bun:test";
 import type { HttpRequestOptions } from "../../framework/interface/general/http";
 import { botSessions } from "../../extensions/connect-bot/shared-logic/session/session";
 import connectBot from "../../extensions/connect-bot/harnesses/omp";
 import { type OmpDouble, ompDouble } from "./support/omp-double";
+import { cleanupPanelTest, type PanelRequest, setPanelRequestForTest } from "./support/panel-protocol";
+
+afterEach(cleanupPanelTest);
 
 /** The refusal a session without a UI gets, verbatim. */
 const NO_UI_REFUSAL = "当前模式无 UI，不支持接入面板";
@@ -31,7 +30,7 @@ function bound(): { readonly double: OmpDouble; readonly attempts: Attempt[] } {
 	const attempts: Attempt[] = [];
 	const request: PanelRequest = async (url, init = {}) => {
 		attempts.push({ url, init });
-		return ({ ok: true as const, response: new Response(JSON.stringify({ outcome: "registered", onlineCount: 1 }), { status: 200 }) });
+		return ({ ok: true as const, response: new Response(JSON.stringify({ outcome: "registered", onlineCount: 1, chatId: "guard-chat", token: "guard-test-token", historySaved: true }), { status: 200 }) });
 	};
 	const double = ompDouble();
 	connectBot(double.api);

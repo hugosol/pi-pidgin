@@ -23,7 +23,7 @@ test("manager finish submits public files once and status reads back the origina
 	} });
 	const dock = await managerDock(`http://127.0.0.1:${server.port}`);
 	try {
-		const sessionId = await dock.nativeId();
+		const chatId = `fixture-chat-${await dock.nativeId()}`;
 		expect(await dock.call({ action: "finish" }, true)).toEqual(JSON.stringify(refusal));
 		expect(await dock.call({ action: "finish", map_output: { files: [{ id: "summary", path: "E:/results/actual-q3.md" }] } })).toEqual(receipt);
 		expect(await dock.call({ action: "status" })).toEqual(receipt);
@@ -34,9 +34,9 @@ test("manager finish submits public files once and status reads back the origina
 			{ action: "finish", map_output: { files: [], runId: "forged" } },
 		]) expect(await dock.call(invalid, true)).toMatch(/Validation failed|parameters|不接受/);
 		expect(calls).toEqual([
-			{ path: "/api/workflow/manager/finish", body: { sessionId } },
-			{ path: "/api/workflow/manager/finish", body: { sessionId, mapOutput: { files: [{ id: "summary", path: "E:/results/actual-q3.md" }] } } },
-			{ path: "/api/workflow/manager/status", body: { sessionId } },
+			{ path: "/api/workflow/manager/finish", body: { chatId } },
+			{ path: "/api/workflow/manager/finish", body: { chatId, mapOutput: { files: [{ id: "summary", path: "E:/results/actual-q3.md" }] } } },
+			{ path: "/api/workflow/manager/status", body: { chatId } },
 		]);
 	} finally { await dock.close(); server.stop(true); }
 }, 300_000);
@@ -53,16 +53,16 @@ test("P10 basic actions send only applicable literal fields and reject identity 
 	} });
 	const dock = await managerDock(`http://127.0.0.1:${server.port}`);
 	try {
-		const sessionId = await dock.nativeId();
+		const chatId = `fixture-chat-${await dock.nativeId()}`;
 		const examples = [
-			{ input: { action: "status" }, wire: { sessionId } },
-			{ input: { action: "prepare_inputs", fileInputs: [{ id: "source", path: "E:/source.txt" }], confirmed: false, reason: "待补齐范围" }, wire: { sessionId, fileInputs: [{ id: "source", path: "E:/source.txt" }], confirmed: false, reason: "待补齐范围" } },
-			{ input: { action: "prepare_inputs", fileInputs: [], confirmed: true, reason: "已审阅全部文本输入，无文件要求" }, wire: { sessionId, fileInputs: [], confirmed: true, reason: "已审阅全部文本输入，无文件要求" } },
-			{ input: { action: "complete", nodeId: "A", reason: "E:/alpha.txt 已可交接" }, wire: { sessionId, nodeId: "A", reason: "E:/alpha.txt 已可交接" } },
-			{ input: { action: "fail", nodeId: "B", reason: "已核实缺少源文件" }, wire: { sessionId, nodeId: "B", reason: "已核实缺少源文件" } },
-			{ input: { action: "pause" }, wire: { sessionId } },
-			{ input: { action: "resume" }, wire: { sessionId } },
-			{ input: { action: "finish" }, wire: { sessionId } },
+			{ input: { action: "status" }, wire: { chatId } },
+			{ input: { action: "prepare_inputs", fileInputs: [{ id: "source", path: "E:/source.txt" }], confirmed: false, reason: "待补齐范围" }, wire: { chatId, fileInputs: [{ id: "source", path: "E:/source.txt" }], confirmed: false, reason: "待补齐范围" } },
+			{ input: { action: "prepare_inputs", fileInputs: [], confirmed: true, reason: "已审阅全部文本输入，无文件要求" }, wire: { chatId, fileInputs: [], confirmed: true, reason: "已审阅全部文本输入，无文件要求" } },
+			{ input: { action: "complete", nodeId: "A", reason: "E:/alpha.txt 已可交接" }, wire: { chatId, nodeId: "A", reason: "E:/alpha.txt 已可交接" } },
+			{ input: { action: "fail", nodeId: "B", reason: "已核实缺少源文件" }, wire: { chatId, nodeId: "B", reason: "已核实缺少源文件" } },
+			{ input: { action: "pause" }, wire: { chatId } },
+			{ input: { action: "resume" }, wire: { chatId } },
+			{ input: { action: "finish" }, wire: { chatId } },
 		];
 		for (const { input, wire } of examples) {
 			expect(await dock.call(input)).toEqual(response);

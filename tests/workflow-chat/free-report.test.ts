@@ -23,10 +23,10 @@ test("node report sends progress failure questions and handoff without approval 
 		}
 		expect(confirmations).toBe(0);
 		expect(calls).toEqual([
-			{ sessionId: "business-native-session", body: "progress", canComplete: false },
-			{ sessionId: "business-native-session", body: "failure", canComplete: false },
-			{ sessionId: "business-native-session", body: "question", canComplete: false },
-			{ sessionId: "business-native-session", body: "handoff", canComplete: true },
+			{ chatId: roles.chatId, body: "progress", canComplete: false },
+			{ chatId: roles.chatId, body: "failure", canComplete: false },
+			{ chatId: roles.chatId, body: "question", canComplete: false },
+			{ chatId: roles.chatId, body: "handoff", canComplete: true },
 		]);
 	} finally { roles.close(); server.stop(true); }
 });

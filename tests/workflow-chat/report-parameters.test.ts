@@ -23,7 +23,7 @@ test("report forwards explicit handoff declarations and rejects malformed model 
 		const first = firstFrames[firstFrames.length - 1]!;
 		expect(first.isError).not.toBe(true);
 		expect(lastRoleResult(dock).body).toEqual(saved);
-		expect(calls).toEqual([{ body: params.body, canComplete: false, outputs: [{ id: "draft", path: "E:/external/draft.txt" }], sessionId }]);
+		expect(calls).toEqual([{ body: params.body, canComplete: false, outputs: [{ id: "draft", path: "E:/external/draft.txt" }], chatId: `fixture-chat-${sessionId}` }]);
 		for (const invalid of [
 			{ body: "missing declaration" }, { body: "wrong boolean", can_complete: "false" },
 			{ body: "wrong boolean", can_complete: null }, { body: "wrong boolean", can_complete: 0 },
@@ -38,6 +38,7 @@ test("report forwards explicit handoff declarations and rejects malformed model 
 			{ body: "bad outputs", can_complete: false, outputs: "null" },
 			{ body: "bad outputs", can_complete: false, outputs: "" },
 			{ body: "bad path type", can_complete: false, outputs: { draft: 17 } },
+			{ ...params, chatId: "forged" }, { ...params, chatId: null },
 			{ ...params, sessionId: "forged" }, { ...params, sessionId: null }, { ...params, runId: "forged" },
 			{ ...params, executionId: "forged" }, { ...params, nodeId: "forged" },
 			{ ...params, from: {} }, { ...params, to: {} },
@@ -53,6 +54,6 @@ test("report forwards explicit handoff declarations and rejects malformed model 
 		}
 		// No file output and empty body remain legal; true is not inferred from body text.
 		expect((await roleCall(dock, "report", { body: "", can_complete: true })).body).toEqual(saved);
-		expect(calls[1]).toEqual({ body: "", canComplete: true, sessionId });
+		expect(calls[1]).toEqual({ body: "", canComplete: true, chatId: `fixture-chat-${sessionId}` });
 	} finally { await dock.close(); server.stop(true); }
 }, 300_000);

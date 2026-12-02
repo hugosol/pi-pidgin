@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { defineExtension } from "../../framework/interface";
+import { chatCredentials, openChatConnection } from "../../extensions/chat-connection";
 import { WorkflowRequests } from "../../extensions/workflow-chat/common/requests";
 import { CHIEF_REPORT_TOOL, CHIEF_RESEND_REPORT_TOOL } from "../../extensions/workflow-chat/common/chief-report";
 import { CHIEF_TOOLS } from "../../extensions/workflow-chat/chief-chat/shared-logic/tools";
@@ -21,7 +22,8 @@ function scene(peer: (request: Request) => Promise<Response>) {
 	const sessionId = "sender-native-18";
 	port.deliverSession({ kind: "owner", key: "recovery-test" }, { session: { sessionId, kind: "main", unavailable: [] } });
 	requests.start(sessionId);
-	return { requests, sessionId, close() { requests!.close(); server.stop(true); } };
+	const authority = openChatConnection(chatCredentials("sender-chat-18", "sender-test-token"));
+	return { requests, sessionId, close() { authority.close(); requests!.close(); server.stop(true); } };
 }
 
 // S3: the approved body keeps textual deliverables independent of named files.
@@ -39,7 +41,7 @@ test("chief report previews and submits structured Task files and fileless Map o
 		const map = { background: "Check the invoice", execution: "Invoice Map", summary: "No file exchange", deliverables: [], pendingDecisions: [] };
 		const cases = [task, { ...map, result: "failure" }, { ...map, result: "blocked" }, { ...map, result: "success" }];
 		for (const [index, body] of cases.entries()) {
-			const wire = { body, sessionId: "sender-native-18" };
+			const wire = { body, chatId: "sender-chat-18" };
 			const result = await CHIEF_REPORT_TOOL.execute({ requests: s.requests }, { body }, {
 				sessionId: s.sessionId, callId: `chief-output-${index}`, confirm: async preview => {
 					expect(preview.message).toContain(JSON.stringify(wire, null, 2));
@@ -75,10 +77,10 @@ test("manual resend previews the immutable original and sends only its ID after 
 		const pending = tool!.execute({ requests: s.requests }, { id: report.id }, { sessionId: s.sessionId, callId: "resend", confirm: async preview => { shown.resolve(preview); return approval.promise; } });
 		const preview = await shown.promise;
 		expect(preview.message).toContain(JSON.stringify(report, null, 2));
-		expect(calls).toEqual([{ method: "GET", path: "/api/chief/reports/original%2Freport-18" }]);
+		expect(calls).toEqual([{ method: "GET", path: "/api/agent/chief/reports/original%2Freport-18" }]);
 		approval.resolve(true);
 		expect(await pending).toMatchObject({ details: { body: { saved: true, report, received: true } } });
-		expect(calls).toEqual([{ method: "GET", path: "/api/chief/reports/original%2Freport-18" }, { method: "POST", path: "/api/chief/reports/original%2Freport-18/resend", body: { sessionId: "sender-native-18" } }]);
+		expect(calls).toEqual([{ method: "GET", path: "/api/agent/chief/reports/original%2Freport-18" }, { method: "POST", path: "/api/chief/reports/original%2Freport-18/resend", body: { chatId: "sender-chat-18" } }]);
 	} finally { approval.resolve(false); s.close(); }
 });
 
@@ -159,7 +161,7 @@ test("resend preserves the backend refusal for an unassociated sender after appr
 	});
 	try {
 		expect(await CHIEF_RESEND_REPORT_TOOL.execute({ requests: s.requests }, { id: report.id }, { sessionId: s.sessionId, callId: "unassociated", confirm: async () => true })).toMatchObject({ isError: true, details: { httpStatus: 403, body: { code: "chief-report-unassociated" } } });
-		expect(calls).toEqual(["GET /api/chief/reports/original%2Freport-18", "POST /api/chief/reports/original%2Freport-18/resend"]);
+		expect(calls).toEqual(["GET /api/agent/chief/reports/original%2Freport-18", "POST /api/chief/reports/original%2Freport-18/resend"]);
 	} finally { s.close(); }
 });
 
@@ -186,6 +188,6 @@ test("manual view uses current chief authorization and preserves revocation refu
 	try {
 		const tool = CHIEF_TOOLS.find(tool => tool.name === "chief_read_report")!;
 		expect(await tool.execute({ requests: s.requests }, { id: report.id }, { sessionId: s.sessionId, callId: "view" })).toMatchObject({ isError: true, details: { httpStatus: 409, body: { code: "chief-not-current" } } });
-		expect(calls).toEqual([{ method: "POST", path: "/api/chief/reports/original%2Freport-18/view", body: { sessionId: "sender-native-18" } }]);
+		expect(calls).toEqual([{ method: "POST", path: "/api/chief/reports/original%2Freport-18/view", body: { chatId: "sender-chat-18" } }]);
 	} finally { s.close(); }
 });

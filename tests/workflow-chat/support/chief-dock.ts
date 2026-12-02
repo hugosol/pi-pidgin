@@ -7,6 +7,7 @@ import { DOCK_CAPTURE_BASE_URL_ENV, DOCK_MODEL_SELECTOR } from "../../harness-do
 import { PiSession, resolvePiCli, writePiModels } from "../../harness-dock/pi-session";
 import { createRunRoot } from "../../harness-dock/run-root";
 import { ControlledSession } from "../../harness-dock/session";
+import { deployRoleAdmission } from "./native-chat-fixture";
 
 export interface ChiefLookupResult {
 	readonly content: { text: string }[];
@@ -40,19 +41,20 @@ export async function chiefDock(host: "omp" | "pi", endpoint: string): Promise<C
 		}
 		cpSync(join(REPO_ROOT, "node_modules/yaml"), join(deployment, "node_modules/yaml"), { recursive: true, dereference: true });
 		writeFileSync(join(deployment, "extensions/workflow-chat/config.yaml"), `endpoint: ${endpoint}\nrequestTimeoutMs: 3000\nreportConfirmationTimeoutMs: 20000\napproveConfirmationTimeoutMs: 60000\ncollectTimeoutMs: 6000\n`);
+		const admission = deployRoleAdmission(deployment, endpoint);
 		// Isolate all conventional host directories as well as native session storage.
 		const home = join(root.path, "home"); mkdirSync(home);
 		const env = { HOME: home, USERPROFILE: home, APPDATA: home, LOCALAPPDATA: home,
 			XDG_CONFIG_HOME: home, XDG_DATA_HOME: home, XDG_STATE_HOME: home, XDG_CACHE_HOME: home };
 		if (host === "omp") {
 			session = await ControlledSession.start({ harness: await resolveInstalledOmp(), runRoot: root,
-				extensions: [join(REPO_ROOT, "tests/harness-dock/fixtures/extension-root/provider.ts"), join(deployment, "entrypoints/omp-auto/chief-chat.ts")],
+				extensions: [join(REPO_ROOT, "tests/harness-dock/fixtures/extension-root/provider.ts"), admission, join(deployment, "entrypoints/omp-auto/chief-chat.ts")],
 				model: DOCK_MODEL_SELECTOR, env: { ...env, [DOCK_CAPTURE_BASE_URL_ENV]: capture.baseUrl } });
 		} else {
 			writePiModels(root.agentDir, { "chief-fixture": { baseUrl: capture.baseUrl, api: "openai-completions", apiKey: "controlled-not-a-secret",
 				models: [{ id: "fixture", name: "Controlled protocol fixture", reasoning: false, input: ["text"], contextWindow: 32000, maxTokens: 1024,
 					cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }] } });
-			session = await PiSession.start({ cli: resolvePiCli(), runRoot: root, entrypoint: join(deployment, "entrypoints/pi-auto/chief-chat.ts"), selector: "chief-fixture/fixture", env });
+			session = await PiSession.start({ cli: resolvePiCli(), runRoot: root, entrypoint: [admission, join(deployment, "entrypoints/pi-auto/chief-chat.ts")], selector: "chief-fixture/fixture", env });
 		}
 		const running = session;
 		return { capture,

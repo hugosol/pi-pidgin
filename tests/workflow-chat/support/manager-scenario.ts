@@ -18,7 +18,7 @@ export async function managerScenario(budgets: { requestTimeoutMs?: number; coll
 		await backend.post("/api/zones", { id: "test/manager", path: backend.root.path });
 		const tasks: Record<string, string> = {};
 		for (const role of ["manager", "node"]) {
-			const result = await backend.post("/api/tasks", { name: `state-${role}`, taskType: role === "node" ? "normal" : "manager", agent: "omp", chatName: "{chat.id}", model: "gpt-6.1-sol", thinking: "high", skill: "teach", prompt: `FIXED-${role}` });
+			const result = await backend.post("/api/tasks", { name: `state-${role}`, taskType: role === "node" ? "normal" : "manager", agent: "omp", chatName: "{chat.no}", model: "gpt-6.1-sol", thinking: "high", skill: "teach", prompt: `FIXED-${role}` });
 			tasks[role] = result.tasks.find((task: { name: string }) => task.name === `state-${role}`).id;
 		}
 		writeFileSync(join(backend.root.path, "bots/worker.json"), JSON.stringify({ id: "worker", name: "worker", when: "", plan_guide: "", node_guide: "", task_id: tasks.node }));
@@ -29,18 +29,18 @@ export async function managerScenario(budgets: { requestTimeoutMs?: number; coll
 		} }));
 		backend.behavior(managerId, backend.root.path);
 		const started = await backend.post("/api/scheduler/maps/fan-in.json/runs", { managerTaskId: tasks.manager, zone: "test/manager", userInput: "Independent A B C handoff acceptance" });
-		await backend.post("/api/workflow/manager/prepare_inputs", { sessionId: managerId, fileInputs: [], confirmed: true, reason: "已审阅本场景文本输入，无文件要求" });
+		await backend.agentPost("/api/workflow/manager/prepare_inputs", managerId, { fileInputs: [], confirmed: true, reason: "已审阅本场景文本输入，无文件要求" });
 		return { backend, dock, transport, calls, managerId, handoff, runId: started.id,
 			async dispatch(nodeId: string) {
 				backend.behavior(`node-native-${nodeId}`, backend.root.path);
-				return backend.post("/api/workflow/manager/dispatch", { sessionId: managerId, nodes: [nodeId] });
+				return backend.agentPost("/api/workflow/manager/dispatch", managerId, { nodes: [nodeId] });
 			},
 			async approve(sessionId: string, executionId: string) {
-				return backend.post("/api/workflow/node/approve", { sessionId, executionId, source: "auto" });
+				return backend.agentPost("/api/workflow/node/approve", sessionId, { executionId, source: "auto" });
 			},
 			async report(sessionId: string, body: string, can_complete: boolean, outputs?: { id: string; path: string }[]) {
 				backend.behavior(sessionId, backend.root.path, true);
-				return backend.post("/api/workflow/node/report", { sessionId, body, canComplete: can_complete, ...(outputs ? { outputs } : {}) });
+				return backend.agentPost("/api/workflow/node/report", sessionId, { body, canComplete: can_complete, ...(outputs ? { outputs } : {}) });
 			},
 			async detail() { return fetch(`${backend.endpoint}/api/workflow/runs/${started.id}`).then(response => response.json()); },
 			async close() { try { await dock!.close(); } finally { await transport.close(); await backend.close(); } },

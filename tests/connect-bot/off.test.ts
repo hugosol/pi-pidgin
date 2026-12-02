@@ -20,7 +20,10 @@ import {
 	type PanelRequest,
 	EVENTS_PATH,
 	setPanelRequestForTest,
-} from "../../extensions/connect-bot/shared-logic/panel/client";
+	envelopeOf,
+	registered,
+	cleanupPanelTest,
+} from "./support/panel-protocol";
 import type { HttpRequestOptions, HttpRequestResult } from "../../framework/interface/general/http";
 import { connectBotConfig } from "../../extensions/connect-bot/shared-logic/panel/config";
 import { botSessions } from "../../extensions/connect-bot/shared-logic/session/session";
@@ -59,38 +62,7 @@ interface Request {
 const panelAnswer = (status: number, body: unknown): HttpRequestResult =>
 	({ ok: true as const, response: new Response(JSON.stringify(body), { status }) });
 
-/** The registered receipt a reachable panel answers a `register` with. */
-const registered = (onlineCount: number) => ({ outcome: "registered", onlineCount });
 
-/**
- * The envelope fields a test reads off the wire: the two strings the contract's envelope always
- * carries, and the body, which stays `unknown` because it is what a test compares against a
- * literal.
- */
-interface WireEnvelope {
-	readonly sessionId: string;
-	readonly kind: string;
-	readonly data?: unknown;
-}
-
-/** Reads one sent request body as the `{sessionId, kind, data?}` envelope the contract fixes. */
-function envelopeOf(request: Request): WireEnvelope {
-	const parsed: unknown = JSON.parse(request.init.body ?? "");
-	if (parsed === null || typeof parsed !== "object") {
-		throw new Error("connect-bot sent a body that is not an object");
-	}
-	if (!("sessionId" in parsed) || typeof parsed.sessionId !== "string") {
-		throw new Error("the envelope carries no session id");
-	}
-	if (!("kind" in parsed) || typeof parsed.kind !== "string") {
-		throw new Error("the envelope carries no kind");
-	}
-	return {
-		sessionId: parsed.sessionId,
-		kind: parsed.kind,
-		data: "data" in parsed ? parsed.data : undefined,
-	};
-}
 
 /** Records every request and answers it from the panel the test scripted, by the envelope's kind. */
 function panel(answer: (kind: string) => HttpRequestResult | Promise<HttpRequestResult>): {
@@ -155,6 +127,8 @@ function armingPanel(
 	});
 }
 
+afterEach(cleanupPanelTest);
+
 /** Fake timers are per-file state: a failure case must not leave them installed for the next. */
 afterEach(() => {
 	jest.useRealTimers();
@@ -197,10 +171,10 @@ describe("`off` drops the local switch first and removes the panel row best-effo
 		// the extension's own configured best-effort budget.
 		expect(requests[2]?.url).toBe(`${ENDPOINT}${EVENTS_PATH}`);
 		expect(requests[2]?.init.method).toBe("POST");
-		expect(requests[2]?.init.headers).toEqual({ "content-type": "application/json" });
+		expect(requests[2]?.init.headers).toEqual({ "content-type": "application/json", "x-herdr-chat-id": "test-chat", authorization: "Bearer test-token" });
 		expect(requests[2]?.init.proxy).toBe(false);
 		expect(requests[2]?.init.timeoutMs).toBe(connectBotConfig().requestTimeoutMs);
-		expect(requests[2]?.init.body).toBe(JSON.stringify({ sessionId, kind: "unregister" }));
+		expect(requests[2]?.init.body).toBe(JSON.stringify({ chatId: "test-chat", kind: "unregister" }));
 
 		releaseUnregister();
 		await announced;

@@ -9,20 +9,20 @@
 chief 是跨需求的澄清与能力选择角色，不是 Run manager 或业务执行者。两个固定 auto 入口独立于 Suite：
 
 ```text
-omp -e /absolute/my-agent-toolkit/entrypoints/omp-auto/chief-chat.ts
-pi -e /absolute/my-agent-toolkit/entrypoints/pi-auto/chief-chat.ts
+omp -e /absolute/pi-pidgin/entrypoints/omp-auto/chief-chat.ts
+pi -e /absolute/pi-pidgin/entrypoints/pi-auto/chief-chat.ts
 ```
 
-与其他角色一样部署本仓库的 framework、adapters、workflow-chat、entrypoints 和 YAML 依赖；使用下文同一个稳定 `config.yaml`，不读取当前业务 cwd 的配置。共享声明／实现位于 `chief-chat/`，宿主文件仅选择公共 adapter、配置根和自动启动策略。首次指引以 `chief-chat:tools` 写入原生历史；它说明先澄清、优先按 Bot.when 寻找能力、不亲自执行业务。指引被消费不等于真实模型遵从职责。
+与其他角色一样部署本仓库的 framework、adapters、connect-bot、workflow-chat、`extensions/chat-connection.ts`、entrypoints 和 YAML 依赖；使用下文同一个稳定 `config.yaml`，不读取当前业务 cwd 的配置。共享声明／实现位于 `chief-chat/`，宿主文件仅选择公共 adapter、配置根和自动启动策略。首次指引以 `chief-chat:tools` 写入原生历史；它说明先澄清、优先按 Bot.when 寻找能力、不亲自执行业务。指引被消费不等于真实模型遵从职责。
 
 只读工具 `chief_definitions` 只读取已交付的 herdr-bot 公开定义接口，原样返回后端 JSON 和 HTTP 状态，不缓存或伪造命中：
 
-| 输入 | 既有读取接口 |
+| 输入 | agent 读取接口 |
 | --- | --- |
-| `{"kind":"bots"}` | `GET /api/scheduler/bots`（包含 when 与执行目标，仍需检查定义问题） |
-| `{"kind":"tasks"}` / `{"kind":"tasks","id":"task-id"}` | `GET /api/tasks` / `GET /api/tasks/{id}` |
-| `{"kind":"maps"}` / `{"kind":"maps","id":"flow.json"}` | `GET /api/scheduler/maps` / `GET /api/scheduler/maps/{name}` |
-| `{"kind":"zones"}` | `GET /api/zones` |
+| `{"kind":"bots"}` | `GET /api/agent/scheduler/bots`（包含 when 与执行目标，仍需检查定义问题） |
+| `{"kind":"tasks"}` / `{"kind":"tasks","id":"task-id"}` | `GET /api/agent/tasks` / `GET /api/agent/tasks/{id}` |
+| `{"kind":"maps"}` / `{"kind":"maps","id":"flow.json"}` | `GET /api/agent/scheduler/maps` / `GET /api/agent/scheduler/maps/{name}` |
+| `{"kind":"zones"}` | `GET /api/agent/zones` |
 
 `id` 只用于 Task 或 Map 详情，Map 使用定义文件名；工具不接受路径、endpoint、身份或额外字段，不向 GET 添加 Session 请求体。只读调用仍绑定活动原生 Session 的取消生命周期与 `requestTimeoutMs`。读取失败保留真实错误，不返回空列表冒充成功、不自动重试。
 
@@ -40,7 +40,7 @@ pi -e /absolute/my-agent-toolkit/entrypoints/pi-auto/chief-chat.ts
 
 ### 可靠接收与呈现中断
 
-两个 chief 原生入口在 `input` admission 识别后端 `Chief report\nReport: ID` 通知，在任何模型请求前以实际活动 Session 调用 `POST /api/chief/reports/{id}/receive`。通知正文不授予资格；后端实时核验当前 chief 并持久保存接收事实。仅有效的 `received:true,process:true`、对应完整原报告与包含 `reportId/sessionId/claimId/at` 的持久接收记录可进入模型；首次处理的接收 Session 必须是本原生 Session。使用后端权威正文而非通知正文。`process:false` 的重复输入由原生层吸收，只提示已接收，不再次触发模型或询问。拒绝、存储/传输/解析失败或不完整确认同样不进模型，保持不确定事实，不重试。原生 admission 请求受部署 HTTP 预算与 20 秒上限中较小者约束，先于 OMP 的 30 秒 handler 截止；不是新的轮询或重投策略。
+两个 chief 原生入口在 `input` admission 识别后端 `Chief report\nReport: ID` 通知，在任何模型请求前以实际活动 Session 调用 `POST /api/chief/reports/{id}/receive`。通知正文不授予资格；后端实时核验当前 chief 并持久保存接收事实。仅有效的 `received:true,process:true`、对应完整原报告与包含 `reportId/chatId/claimId/at` 的持久接收记录可进入模型；首次处理的接收 Chat 必须是当前接入的 Chat，且原生 Session 仍然有效。使用后端权威正文而非通知正文。`process:false` 的重复输入由原生层吸收，只提示已接收，不再次触发模型或询问。拒绝、存储/传输/解析失败或不完整确认同样不进模型，保持不确定事实，不重试。原生 admission 请求受部署 HTTP 预算与 20 秒上限中较小者约束，先于 OMP 的 30 秒 handler 截止；不是新的轮询或重投策略。
 
 只有就绪／等待／暂停指示、尚无业务需求时，chief 简短回应并等待，不因新会话或角色加载查询 Bot／zone、扫描报告或启动工具。
 
@@ -48,7 +48,7 @@ pi -e /absolute/my-agent-toolkit/entrypoints/pi-auto/chief-chat.ts
 
 ## chief 报告发送
 
-独立执行者通过固定 `entrypoints/omp-auto/chief-report.ts` 或 `entrypoints/pi-auto/chief-report.ts` 加载 `chief_report`；直接 Map manager 在原 manager-chat 中加载同一个 common 静态工具与 Session 绑定原生确认。chief-report 不冒充 node 角色，不与 manager-chat 同载；内部 node-chat 不加载 chief 工具，合法 nested manager 仍同载 manager+node。后端固定扩展登记须在实际 chief 委派的独立 Chat 启动及恢复时装配对应宿主 chief-report 入口，不因加载入口新建委派或重播业务输入；普通独立 Task 不因此获得委派关联。跨仓装配验收独立于本仓原生工具协议。工具仅向 `POST /api/chief/reports` 提交 `{sessionId,body}`，Session 取实际原生身份，后端以真实委派关联授权；工具可见、相同 Task 或模型不授予资格。不提供接收者／归属参数，内部节点仍用原 `report` 向自己的 manager 报告，嵌套 finish/can_complete 门禁不变。
+独立执行者通过固定 `entrypoints/omp-auto/chief-report.ts` 或 `entrypoints/pi-auto/chief-report.ts` 加载 `chief_report`；直接 Map manager 在原 manager-chat 中加载同一个 common 静态工具与 Session 绑定原生确认。chief-report 不冒充 node 角色，不与 manager-chat 同载；内部 node-chat 不加载 chief 工具，合法 nested manager 仍同载 manager+node。后端固定扩展登记须在实际 chief 委派的独立 Chat 启动及恢复时装配对应宿主 chief-report 入口，不因加载入口新建委派或重播业务输入；普通独立 Task 不因此获得委派关联。跨仓装配验收独立于本仓原生工具协议。工具仅向 `POST /api/chief/reports` 提交 `{chatId,body}`，请求层取本次有效 Chat 接入，后端以真实委派关联授权；工具可见、相同 Task 或模型不授予资格。不提供接收者／归属参数，内部节点仍用原 `report` 向自己的 manager 报告，嵌套 finish/can_complete 门禁不变。
 
 `body` 保留非空 `background`、`execution`、`summary`，`result: "success"|"failure"|"blocked"`，以及文字 `deliverables: string[]` 与 `pendingDecisions: string[]`（无项明确 `[]`）。Task 通过可选 `outputs: [{id,path}]` 提交实际文件绝对地址，成功文件交付必须满足本次委派的输出要求；失败或受阻可如实报告实际部分文件，也可以不附文件。Map 正式文件由后端从已完成 Run 取得本次要求的公开子集，不重复提交地址，不缩减 Map 自身必交项。未完成的 Map 可以无文件报告失败或受阻；不为发报告强行 `finish`，也不对所有 success 设置统一 `finish` 门禁。
 
@@ -57,7 +57,7 @@ manager-chat 与独立 chief-report 共享同一报告指引、工具和动态�
 分别解释 `saved`、原 `report`、`notification` 与不确定事实：明确的保存失败保留后端拒绝，无有效保存回执先核实实际结果。`saved:true` 后的通知失败不撤销报告，不重做业务、不重复提交或自动补投。`submitted` 仅为 Herdr 接受输入，不是可靠接收、呈现、已读或验收。通知 `uncertain` 或请求传输／解析失败不证明外部效果未发生或回滚。
 
 
-只有用户在原发送方 Chat 明确要求重发时，调用 `chief_resend_report {"id":"原报告ID"}`（独立 chief-report 与直接 manager 共用）。工具先 `GET /api/chief/reports/{id}` 核对并预览完整原 ID/原内容，再原生确认本次 `POST /api/chief/reports/{id}/resend`；请求仅加入实际 Session，不接受 body、身份或批准参数。拒绝、关闭、取消、超时、不可用、Session 结束不重发；原生迟到批准无效。未发送本次重发不抹去已读回的原保存事实，返回 `saved:true,report,sent:false`，不是撤销原报告。后端沿真实持久委派关联授权恢复的发送方；同 Task 的其他 Chat 不获资格。改内容使用 `chief_report` 的新确认和新报告身份。已接收时后端只反馈原接收事实，不再通知；`received:true` 不是呈现完成、用户已读或业务验收。不确定结果不解释成外部效果回滚，也不自动重新确认或发送。
+只有用户在原发送方 Chat 明确要求重发时，调用 `chief_resend_report {"id":"原报告ID"}`（独立 chief-report 与直接 manager 共用）。工具先 `GET /api/agent/chief/reports/{id}` 核对并预览完整原 ID/原内容，再原生确认本次 `POST /api/chief/reports/{id}/resend`；请求仅加入实际 Session，不接受 body、身份或批准参数。拒绝、关闭、取消、超时、不可用、Session 结束不重发；原生迟到批准无效。未发送本次重发不抹去已读回的原保存事实，返回 `saved:true,report,sent:false`，不是撤销原报告。后端沿真实持久委派关联授权恢复的发送方；同 Task 的其他 Chat 不获资格。改内容使用 `chief_report` 的新确认和新报告身份。已接收时后端只反馈原接收事实，不再通知；`received:true` 不是呈现完成、用户已读或业务验收。不确定结果不解释成外部效果回滚，也不自动重新确认或发送。
 
 发送、重发和接收的复核命令见[验证入口](#验证入口与已验证范围)。跨仓兼容与安全后端要求见 [Chief report compatibility acceptance](../../docs/agents/testing.md#chief-report-compatibility-acceptance)。人工恢复、崩溃后查阅、重启去重和旧 chief 失权须另用配对 herdr-bot 的真实模型专项：
 
@@ -80,7 +80,7 @@ python scripts/accept-chief-recovery.py --herdr-bot-worktree "$HERDR_BOT_WT" --t
 
 `botId` 逐字使用目录中 Bot 的 `id`，不从名称或 Map 文件名拼接；查询 Map 定义时逐字使用 `map_file`（保留 `.json`），派发前先成功读取实际 Task／Map 执行定义。`zoneId` 是已登记的稳定 ID；Map 时它只指定 manager 目录，内部节点仍使用自己的 zone。`materials` 必须显式给出（无材料为 `[]`），每项严格为 `{id,zoneId,path}`；材料路径在其登记 zone 内解析，Map 材料 ID 对应 `map_input_rule.files`；管理者可以先启动，缺少的必需材料在派发前准备齐全。Map 必须明确提供 manager 类型 `managerTaskId`，Task 禁止该字段。可选 `output_rule: [{id}]` 指定本次所需文件，不是 Bot 的文字摘要；省略表示无文件要求，Map 只可选择自己声明的公开输出。工具在预览中以 `outputRule` 传输并核对该要求，后端随委派持久保存。工具拒绝身份、previewId、批准 boolean、endpoint 和其他额外字段，不能用模型参数伪造用户批准。
 
-工具以公共活动原生 Session 发 `POST /api/chief/delegations/preview`，加入真实 `sessionId`；后端返回 `{previewId,facts}`。工具核对 facts.request 与冻结的本次请求一致，完整展示后端解析的 Bot、Task、Map/manager、zoneBindings、材料与实际输入，以及即将提交的 `{previewId,sessionId}` JSON。完整事实不从模型摘要重构。仅当前原生批准才发 `POST /api/chief/delegations`，提交单次预览 ID，不允许批准后再指定替代业务参数。后端消费预览并重核当前 chief 资格、定义、目标、zone 和材料语义；变更返回 `delegation-preview-stale`，不自动重新预览或把旧批准转授新工作。用户重新要求后，重新核对受影响参数并取得新确认。
+工具以公共活动原生 Session 发 `POST /api/chief/delegations/preview`，加入当前接入的 `chatId`；后端返回 `{previewId,facts}`。工具核对 facts.request 与冻结的本次请求一致，完整展示后端解析的 Bot、Task、Map/manager、zoneBindings、材料与实际输入，以及即将提交的 `{previewId,chatId}` JSON。完整事实不从模型摘要重构。仅当前原生批准才发 `POST /api/chief/delegations`，提交单次预览 ID，不允许批准后再指定替代业务参数。后端消费预览并重核当前 chief 资格、定义、目标、zone 和材料语义；变更返回 `delegation-preview-stale`，不自动重新预览或把旧批准转授新工作。用户重新要求后，重新核对受影响参数并取得新确认。
 
 批准等待复用共同 `reportConfirmationTimeoutMs`（部署默认 20000ms），独立于 `requestTimeoutMs`；每次调用都重新确认。聊天同意、业务批准、能力创建批准均不替代本次原生批准。拒绝、关闭、取消、超时、无 UI、交互异常或 Session 结束不提交；迟到批准无效。预览请求不启动 Chat/Run；不提交的预览不得人工直接发 HTTP 复用。
 
@@ -104,10 +104,10 @@ Task 的 HTTP 202/`stage:starting` 仅表示启动请求已接受；Map 的 HTTP
 herdr-bot 的 manager/node 类型 Task 应按各自宿主固定选择对应自动入口；同一 Run 可由 OMP/Pi Task 自然组合，不另设混合模式。部署者应把后端 Task 选项目录中的角色入口指向其实际绝对路径。普通单角色的独立加载示例：
 
 ```text
-omp -e /absolute/my-agent-toolkit/entrypoints/omp-auto/manager-chat.ts
-omp -e /absolute/my-agent-toolkit/entrypoints/omp-auto/node-chat.ts
-pi -e /absolute/my-agent-toolkit/entrypoints/pi-auto/manager-chat.ts
-pi -e /absolute/my-agent-toolkit/entrypoints/pi-auto/node-chat.ts
+omp -e /absolute/pi-pidgin/entrypoints/omp-auto/manager-chat.ts
+omp -e /absolute/pi-pidgin/entrypoints/omp-auto/node-chat.ts
+pi -e /absolute/pi-pidgin/entrypoints/pi-auto/manager-chat.ts
+pi -e /absolute/pi-pidgin/entrypoints/pi-auto/node-chat.ts
 ```
 
 入口加载后按公共启动策略自动启用；首次启用轮次由公共 Prompt 注入对应角色的完整工具指引，普通后续轮次不额外重复注入。不要同时加载另一份同 ID 扩展。无需加载或启用 connect-bot，不建立面板登记连接。**加载成功不等于已关联到 Run**：身份必须先由后端的合法派发流程关联；直接启动的任意会话会收到后端无关联拒绝，客户端不绕过该规则。
@@ -117,8 +117,8 @@ pi -e /absolute/my-agent-toolkit/entrypoints/pi-auto/node-chat.ts
 合法嵌套 manager 同时使用对应宿主的两个正常入口（不是新 wrapper 或角色参数）：
 
 ```text
-omp -e /absolute/my-agent-toolkit/entrypoints/omp-auto/manager-chat.ts -e /absolute/my-agent-toolkit/entrypoints/omp-auto/node-chat.ts
-pi -e /absolute/my-agent-toolkit/entrypoints/pi-auto/manager-chat.ts -e /absolute/my-agent-toolkit/entrypoints/pi-auto/node-chat.ts
+omp -e /absolute/pi-pidgin/entrypoints/omp-auto/manager-chat.ts -e /absolute/pi-pidgin/entrypoints/omp-auto/node-chat.ts
+pi -e /absolute/pi-pidgin/entrypoints/pi-auto/manager-chat.ts -e /absolute/pi-pidgin/entrypoints/pi-auto/node-chat.ts
 ```
 
 `run`／`collect` 定位内部 Run，`report` 定位外层对应父 execution。所有调用只提供各工具现有的业务参数；公共原生 Session observation 提供同一真实身份，后端以明确关联决定授权和层级。工具存在不证明关联合法，不能添加 session、Run、execution、from/to 或接收者字段绕过拒绝。普通单角色继续只加载自己的入口。
@@ -168,7 +168,7 @@ extensions/workflow-chat/
         └── pi-auto.ts
 ```
 
-- `common/` 是角色共同复用的实现：`config.ts` 维护共同配置声明，`requests.ts` 通过公共 Session/HTTP 处理真实身份、请求预算、取消与响应解析。`get(sessionId, route, signal)` 使用同一活动 Session 的取消与结果解释，但不发送 JSON 请求体或内容类型。其 `postConfirmed(sessionId, route, params, {title,message}, signal, confirm)` 固定包含原生身份的完整 JSON 载荷，展示后只发送这份载荷；`confirm` 必须来自公共工具 delivery，不能用业务 boolean 或聊天同意替代。拒绝的本地 `notSent` 标记与 HTTP 结果分开，批准期间 Session 结束则不发送。`report-result.ts` 的 `workflowReportResult` 共同解释保存/通知结果：明确 `saved=false` 为错误，已保存而通知失败不撤销保存，非法回执保持不确定。common 不承载 manager 动作或 node 的参数/报告策略规则，不依赖角色目录、私有 framework 或原生 harness SDK。
+- `common/` 是角色共同复用的实现：`config.ts` 维护共同配置声明，`requests.ts` 为 HTTP 请求加入 Chat 接入凭据，沿用公共原生 Session 的预算与取消语义。`get(sessionId, route, signal)` 使用同一活动 Session 的取消与结果解释，但不发送 JSON 请求体或内容类型。其 `postConfirmed(sessionId, route, params, {title,message}, signal, confirm)` 固定包含 `chatId` 的完整 JSON 载荷，token 不进入预览，展示后只发送这份载荷；`confirm` 必须来自公共工具 delivery，不能用业务 boolean 或聊天同意替代。拒绝的本地 `notSent` 标记与 HTTP 结果分开，批准期间 Session 结束则不发送。`report-result.ts` 的 `workflowReportResult` 共同解释保存/通知结果：明确 `saved=false` 为错误，已保存而通知失败不撤销保存，非法回执保持不确定。common 不承载 manager 动作或 node 的参数/报告策略规则，不依赖角色目录、私有 framework 或原生 harness SDK。
 - 各角色的 `definition.ts` 持有自身声明与注入策略，复用共同配置声明；首次指引正文与加载入口归 `shared-logic/prompts/`。`shared-logic/tools/` 集中工具名、label、工具和参数 description、共同参数结构及执行接入，消费 [Tool interface](../../framework/interface/tool.ts)，不维护两份宿主参数定义。
 - `shared-logic/implementation.ts` 通过公共 `defineImplementation` 的静态 `tools` 槽声明工具，与会话订阅共用业务状态和清理生命周期。manager 的动作参数、路由选择与 collect，node 的 report 参数与请求仍由各自业务 module 处理；`common/tool-result.ts` 只负责共享业务结果到公共工具结果的映射。业务依赖 `common/` 和 framework interface，不依赖原生 harness SDK。
 - 各角色的 `harnesses/omp.ts` 与 `harnesses/pi-auto.ts` 仅选择公共 adapter、共享声明与实现、配置根和启动策略。原生工具注册、参数映射及实际执行身份归顶层 `adapters/`；扩展不再提供原生注册或 TypeBox 声明。两宿主的角色订阅都限定 `owner`：普通角色各用自身主会话，嵌套 manager 主会话合法同载两实例，不向普通子代理传播管理权或角色入口。
@@ -227,7 +227,7 @@ collectTimeoutMs: 5460000
 {"action":"prepare_inputs","fileInputs":[{"id":"source","path":"E:/work/source.txt"}],"confirmed":true,"reason":"已按 Map 输入要求审阅现有文本和文件内容"}
 ```
 
-工具使用 `POST /api/workflow/manager/prepare_inputs`，仅自动加入公共 `sessionId`；模型必须提交 `fileInputs`、boolean `confirmed`、字符串 `reason`，严格拒绝额外字段（包括绑定条目内）。`fileInputs` **完整替换** `mapInput.files`：遗漏旧 ID 删除旧绑定，`[]` 清空；不改写 `mapInput.runInput`。false 可保存有效的部分绑定，即使仍缺必需文件，且始终使 `inputsReady=false`；true 需非空 reason、全部必需文件可读，并由 agent 如实声明语义审阅完成。后端不实现逐流程内容校验；任何 supplied 绑定仍须合法、已声明、无重复且可读。
+工具使用 `POST /api/workflow/manager/prepare_inputs`，请求层仅自动加入 `chatId`；模型必须提交 `fileInputs`、boolean `confirmed`、字符串 `reason`，严格拒绝额外字段（包括绑定条目内）。`fileInputs` **完整替换** `mapInput.files`：遗漏旧 ID 删除旧绑定，`[]` 清空；不改写 `mapInput.runInput`。false 可保存有效的部分绑定，即使仍缺必需文件，且始终使 `inputsReady=false`；true 需非空 reason、全部必需文件可读，并由 agent 如实声明语义审阅完成。后端不实现逐流程内容校验；任何 supplied 绑定仍须合法、已声明、无重复且可读。
 
 检查错误、`changed`、`stateCommitted`、`historyError` 和 `snapshot.inputsReady` 后才能派发；普通成功可用 `changed:true` 加就绪快照确认，不要求存在仅可能在部分失败时提供的 `stateCommitted`。错误/历史错误须保留处理，不当作干净成功；不确定先 status，不自动重提。dispatch/retry 在未就绪时被后端拒绝，所有必需输入须在任何业务节点启动前齐备。已执行不锁定后续输入编辑，但不会修改已冻结 execution 输入。本门槛只针对输入；Run 公开成果通过 `finish` 提交，业务成果检查仍由节点承担。
 
@@ -251,7 +251,7 @@ OMP 的 manager-chat 将符合后端固定 `Workflow report`／`Run:`／`node:`�
 
 ## run 基础状态动作
 
-manager 的 `run` 工具以 `action` 选择显式动作。传输为 `POST /api/workflow/manager/<action>`，工具移除 `action` 路由选择字段并由公共 Session 加入真实原生 `sessionId`，不接受模型自报身份。当前基础动作的独立字面样例：
+manager 的 `run` 工具以 `action` 选择显式动作。传输为 `POST /api/workflow/manager/<action>`，工具移除 `action` 路由选择字段并由请求层加入接入的 `chatId`，不接受模型自报身份。当前基础动作的独立字面样例：
 
 ```json
 {"action":"status"}
@@ -280,7 +280,7 @@ OMP 使用等价的 singleton object type union 避免宿主把显式可选 null
 
 ## collect 长等待与报告待办
 
-manager 的 `collect` 没有业务参数，调用样例为 `{}`。实际传输是 `POST /api/workflow/manager/collect`，仅自动加入公共 Session 的原生 `sessionId`；模型不得填写 Run、node、执行或接收者。它使用独立的 `collectTimeoutMs` **完整请求预算**（包括等待与正文读取），不复用 `requestTimeoutMs`。后端默认 5400 秒 = 5400000 毫秒，建议客户端 5460000 毫秒，比默认期限多 60000 毫秒；这不是自动同步配置或所有网络等待成功的保证。修改后端期限时，部署者须自行核对客户端预算。
+manager 的 `collect` 没有业务参数，调用样例为 `{}`。实际传输是 `POST /api/workflow/manager/collect`，请求层仅自动加入 `chatId`；模型不得填写 Run、node、执行或接收者。它使用独立的 `collectTimeoutMs` **完整请求预算**（包括等待与正文读取），不复用 `requestTimeoutMs`。后端默认 5400 秒 = 5400000 毫秒，建议客户端 5460000 毫秒，比默认期限多 60000 毫秒；这不是自动同步配置或所有网络等待成功的保证。修改后端期限时，部署者须自行核对客户端预算。
 
 | `reason` | 含义与处理 |
 | --- | --- |
@@ -292,7 +292,7 @@ manager 的 `collect` 没有业务参数，调用样例为 `{}`。实际传输�
 
 结果保留后端 `snapshot`、`ready`、`blocked`、`canFinish` 和 `pendingReports`，**不包含 `reports` 或报告正文**。仍有 running node 且没有新通知时，即使有 ready node 也可能等待；扩展不轮询或自动重试业务 collect，也不强制提前返回。
 
-请直接调用原生 `collect {}`。等待期间，工具向 `POST /api/workflow/manager/script-output` 发送同一公共 `{sessionId}`，立即读取一次，然后成功后约每 500 ms 刷新当前 Run 同层 TypeScript 节点各自最近五个逻辑行（包括未换行片段），按执行隔离，不递归子 Run，不消费通知。原生工具结果区显示节点执行状态以及距最后输出的时间，长行截断或单行横览，不折行；不使用 widget。正常结束时尽可能取得最后一帧，只在工具 `details.scriptOutput` 保留，状态与时间冻结，模型仍只收到原业务 `content`。取消或任一采样失败立即停止并标注，不取消脚本、不自动重连；新的 collect 从服务端当前尾部重新读取。原有失败诊断仍走原 Run/报告通道。
+请直接调用原生 `collect {}`。等待期间，工具向 `POST /api/workflow/manager/script-output` 发送同一接入的 `{chatId}`，立即读取一次，然后成功后约每 500 ms 刷新当前 Run 同层 TypeScript 节点各自最近五个逻辑行（包括未换行片段），按执行隔离，不递归子 Run，不消费通知。原生工具结果区显示节点执行状态以及距最后输出的时间，长行截断或单行横览，不折行；不使用 widget。正常结束时尽可能取得最后一帧，只在工具 `details.scriptOutput` 保留，状态与时间冻结，模型仍只收到原业务 `content`。取消或任一采样失败立即停止并标注，不取消脚本、不自动重连；新的 collect 从服务端当前尾部重新读取。原有失败诊断仍走原 Run/报告通道。
 
 OMP 使用原生 ANSI/TSP 的同一直接调用；Pi 将 collect 注册为只供模型直接调用，即使 Suite 为 `only` 也不把该工具藏入 codemode。宿主内置的 codemode/eval 不为显式嵌套调用提供 collect 输出行，不通过 wrapper 调用，也不回退到 widget。
 
@@ -341,7 +341,7 @@ Map node 的 `input` 保留本次委托。文件 `input_rule` 可引用固定文
 
 详细成果由业务工具或程序生成并留在文件中；body 只保留结论、阻塞、失败、部分效果、限制及必要干预，不要求重复完整成果、输出地址或框架已知身份。省略 outputs 或未提及某 ID 保留本 execution 已登记输出；同 ID 更新地址，新增 ID 按登记顺序追加，重试的新 execution 不继承。重复 ID 或冻结声明外的 ID 整份拒绝，不部分保存。Task 节点登记不是生成、复制或业务验收；地址是本次实际绝对路径。子 Map 不用报告登记地址：中途报告 `can_complete:false` 可不附文件，正式交接只从已完成子 Run 的 `mapOutput.files` 取得父层所需同名文件，不接受报告覆盖地址。
 
-使用公共 Session 观测取得原生 sessionId，传输为 `POST /api/workflow/node/report` 的 JSON `{sessionId, body, canComplete, outputs?}`；模型字段 `can_complete` 映射为既有 HTTP camelCase `canComplete`，后端报告记录和结果也使用 `canComplete`。不让模型填写 Run、node、执行、来源或接收者，不用 Owner key、名称或 cwd 猜身份。OMP 自身可能在模型工具 schema 中加入全局追踪字段 `i`；这是宿主元数据，不是角色业务字段，OMP 在执行前移除它。
+使用当前 Chat 接入，传输为 `POST /api/workflow/node/report` 的 JSON `{chatId, body, canComplete, outputs?}`；模型字段 `can_complete` 映射为既有 HTTP camelCase `canComplete`，后端报告记录和结果也使用 `canComplete`。不让模型填写 Run、node、执行、来源或接收者，不用 Owner key、名称或 cwd 猜身份。OMP 自身可能在模型工具 schema 中加入全局追踪字段 `i`；这是宿主元数据，不是角色业务字段，OMP 在执行前移除它。
 
 后端唯一决定并生成报告 `id`、毫秒时间 `at`、`type=report`、`runId`、`nodeId`、`executionId`、`from`、`to`，扩展原样返回，不在本地改写归属。新请求缺 can_complete、字符串 "false"、错误 body/outputs 类型或额外身份字段均拒绝，不做类型转换、补 true 或删字段后执行。body 保留既有字符串限制，包括空字符串合法；后端校验绝对路径与调用归属。历史报告缺新增字段仍可读取，但不能据此放行新请求或首次完成。部署须配套更新 toolkit 与 herdr-bot；没有旧形状新请求兼容放行。
 
@@ -362,9 +362,9 @@ Map node 的 `input` 保留本次委托。文件 `input_rule` 可引用固定文
 
 两宿主提供无参数 `approve {}`，模型不提交身份、报告引用、说明、产物或摘要。正常成果先 approve 再 report；进度、问题和失败可先报告，report 不查询批准模式、不打开发送确认，也不改变批准事实。
 
-工具使用公共 Session 请求 `POST /api/workflow/node/context {sessionId}`，读取后端真实角色对应 execution 冻结的 `executionId`、boolean `autoApproved`、`approved` 和 `approvalSource`。查询或协议错误原样保留，不推定自动、不从当前 Map 或提示词猜模式。工具在等待之前绑定该 execution，之后不重新解析身份目标。
+工具使用公共 Session 请求 `POST /api/workflow/node/context {chatId}`，读取后端真实角色对应 execution 冻结的 `executionId`、boolean `autoApproved`、`approved` 和 `approvalSource`。查询或协议错误原样保留，不推定自动、不从当前 Map 或提示词猜模式。工具在等待之前绑定该 execution，之后不重新解析身份目标。
 
-- `autoApproved=true`：直接 `POST /api/workflow/node/approve {sessionId,executionId,source:"auto"}`，不打开确认或触发等待提醒。
+- `autoApproved=true`：直接 `POST /api/workflow/node/approve {chatId,executionId,source:"auto"}`，不打开确认或触发等待提醒。
 - `autoApproved=false`：原生确认只问“当前会话的成果是否已达到预期，可以交接并推进后续流程？”，不要求说明或展示报告。确认实际呈现时触发 Herdr 原生等待状态提醒，不改变普通完成音。仅显式 Yes 才以 `source:"manual"` 提交原 execution。
 - 拒绝、取消、超时、会话结束或无 UI 返回未批准，不将执行标为 failed；可继续工作或 report，不自动重试。仅用户后续主动请求才重新确认。等待使用独立的 `approveConfirmationTimeoutMs`（默认 60000 毫秒），期间没有后端请求或 Run 锁。
 - 后端仍检查真实身份、执行新旧及冻结模式，retry 期间迟到的 Yes 不得批准新执行；原拒绝和持久化错误保留。成功回执须含原 `executionId`、`approved:true` 和匹配的 `approvalSource`；异常回执结果不确定，不声称成功或回滚。
@@ -383,7 +383,7 @@ Map node 的 `input` 保留本次委托。文件 `input_rule` 可引用固定文
 - 每个实际 Session 持有独立请求取消资源，工具 AbortSignal 和该 Session 结束信号传入公共 HTTP；工具中断、切走 Session 及进程正常结束都会终止仍在接收正文的 collect。取消覆盖完整交换，不在收到 HTTP 响应头时解绑；不能把本地返回取消等同于后端回滚。
 - 正常后端到期是成功正文的 `reason: "timeout"`。主动取消为 `error.kind: "cancelled"`，客户端完整预算耗尽为 `"timeout"`，连接/正文断流为 `"transport"`，完整收到但 JSON 非法为 `"parse"`；错误不附加推测快照。HTTP 200 响应头不是成功凭证；不完整分块或 Content-Length 正文均是传输失败，不是假成功或正常到期。
 - 多个终止事件竞争时保留公共 HTTP 已采用的原因，不规定“取消始终胜出”等全局优先级。工具结果含相应错误 message；Session 已被切换时，omp 可能丢弃原 Session 的工具结果，不能为它补造成功/取消快照。重新打开原 Session 后显式收取/查询保存事实。
-- 后端同机来源限制不是认证；sessionId 不是秘密，沿用同机进程可能冒用身份的信任模型，不新增 token 或远程信任承诺。
+- agent 请求依赖 connect-bot 当前在线接入。请求层从扩展内部读取 `chatId` 和 token，使用 `x-herdr-chat-id` 与 `Authorization: Bearer <token>`，POST 正文使用 `chatId`；GET 不发送 JSON 正文。后端校验接入后再判定角色、委派和执行资格。token 不进入模型、工具参数、确认预览、历史或 UI。同机限制仍保留，token 不保证抵御恶意同机进程。
 
 ## 验证入口与已验证范围
 

@@ -25,8 +25,9 @@
 import type { OwnerCapabilityHandle } from "../../../../framework/interface/state";
 import { disarmLocally } from "./disarm";
 import { publishFeedback } from "../feedback";
-import type { PushResultObserver, SettledPush } from "./outbox";
-import { botSessions } from "../session/session";
+import type { PushResultObserver } from "./outbox";
+import { eventRejection } from "./client";
+import type { BotSession } from "../session/session";
 
 /** Consecutive failures that end a connection: three beats, ≈30s of silence from the panel. */
 export const MAX_CONSECUTIVE_FAILURES = 3;
@@ -95,13 +96,22 @@ export function recordFailure(health: ConnectionHealth): FailureAction {
  * are inert once the owner's session ends, so a callback that outlives its session cannot
  * recreate what the boundary took away.
  */
-export function pushResultObserver(ownerKey: string): PushResultObserver {
+export function pushResultObserver(readSession: () => BotSession): PushResultObserver {
 	return outcome => {
-		const session = botSessions.get(ownerKey);
-		if (session === undefined) return;
-		// Any HTTP answer counts as reaching the panel, whatever its status: only a request that
-		// never completed, or a non-2xx answer, is a failure.
-		if (outcome !== undefined && outcome.ok) {
+		const session = readSession();
+		if (session.connection.signal.aborted) return;
+		const code = outcome && eventRejection(outcome);
+		if (code === "chat-offline") return;
+		if (code === "invalid-chat-credentials") {
+			disarmLocally(session.capability.state, session.ownerKey);
+			publishFeedback(session.capability.feedback, { trigger: "connection-revoked" });
+			return;
+		}
+		if (code === "history-save-failed") {
+			publishFeedback(session.capability.feedback, { trigger: "native-history-failed" });
+			return;
+		}
+		if (outcome?.ok) {
 			resetHealth(session.health);
 			return;
 		}
@@ -110,7 +120,7 @@ export function pushResultObserver(ownerKey: string): PushResultObserver {
 		// outage announced once, the exhausted budget announcing the end of the connection, or
 		// nothing at all — is decided in one place (`./feedback`).
 		if (action === "notify-disarm") {
-			autoDisarm(ownerKey, session.capability);
+			autoDisarm(session.ownerKey, session.capability);
 		} else {
 			publishFeedback(session.capability.feedback, { trigger: "push-failure", action });
 		}

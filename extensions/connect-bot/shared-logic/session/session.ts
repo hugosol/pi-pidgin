@@ -1,18 +1,5 @@
-/**
- * The extension's own session data: the facts its wire protocol needs, and the one record it
- * keeps per armed owner.
- *
- * None of this is framework State. The framework holds exactly one declared value for
- * connect-bot — `enabled` — while the real session id a later unregister must name, the
- * capability the arm delivery handed out for the effects that outlive it, the budget that counts
- * this connection's failing pushes, and every fact the register body carries are the extension's
- * own working data, keyed by the owner key the framework resolved. A rule about an effect
- * therefore never has to be expressed as a second authoritative value.
- *
- * The facts themselves are read natively by the extension's harness assembly and injected here
- * as plain data: this module names no harness and reaches no native API.
- */
 import type { OwnerCapabilityHandle } from "../../../../framework/interface/state";
+import type { ChatConnection } from "../../../chat-connection";
 import type { AgentState } from "./agent-state";
 import type { ConnectionHealth } from "../panel/failure-budget";
 import type { TimerCancel } from "../managed-timer";
@@ -28,8 +15,8 @@ import type { OutboxFlusher } from "../panel/outbox";
 export interface SessionFacts {
 	/** The native harness assembling this extension; never inferred from session metadata. */
 	readonly agentType: "pi" | "omp";
-	/** The real session id the panel keys this session by. */
 	readonly sessionId: string;
+	readonly sessionFile?: string | undefined;
 	/** The session's working directory. */
 	readonly cwd: string;
 	/** The model's display name, or `undefined` when the session reports none. */
@@ -38,22 +25,12 @@ export interface SessionFacts {
 	readonly sessionName?: string | undefined;
 }
 
-/**
- * The record of one armed owner: what the extension keeps for the effects it drives for that
- * session.
- *
- * It is created when the owner arms and belongs to the extension — the framework's cell for the
- * owner is retired at the session boundary, while what a later effect must still know about the
- * row it left behind is the extension's own business.
- *
- * It is also the one thing a re-arm keeps: asking the panel again leaves the owner's heartbeat and
- * its outbound queue exactly where they are (a second timer would double every beat) and only
- * updates what the record now holds, which is why the facts a re-arm can change are the mutable
- * members below and the two effects are not.
- */
+/** One Chat admission, with the owner-scoped capability of its current native Session. */
 export interface BotSession {
-	/** The real session id this owner registered with; the id a later unregister names. */
+	ownerKey: string;
 	sessionId: string;
+	readonly connection: ChatConnection;
+	readonly closeConnection: () => void;
 	/**
 	 * The owner-scoped capability the arm delivery handed out, kept for the effects that run
 	 * outside a delivery (a heartbeat, an outbound flusher). It writes the declared value and
@@ -78,7 +55,7 @@ export interface BotSession {
 	 */
 	readonly health: ConnectionHealth;
 	/** Cancels exactly this owner's heartbeat timer, and no other. */
-	readonly heartbeat: TimerCancel;
+	heartbeat?: TimerCancel;
 }
 
 /**
@@ -89,32 +66,25 @@ export interface BotSession {
  * invented for it.
  */
 class BotSessionStore {
-	readonly #records = new Map<string, BotSession>();
+	#current: BotSession | undefined;
 
-	/** Records one armed owner, replacing any record the same owner already had. */
-	record(ownerKey: string, session: BotSession): void {
-		this.#records.set(ownerKey, session);
-	}
+	get current(): BotSession | undefined { return this.#current; }
 
-	/** The record of one owner, or `undefined` when that owner never armed. */
+	record(session: BotSession): void { this.#current = session; }
+
 	get(ownerKey: string): BotSession | undefined {
-		return this.#records.get(ownerKey);
+		return this.#current?.ownerKey === ownerKey ? this.#current : undefined;
 	}
 
-	/**
-	 * Drops the record of one owner: the owner is no longer armed, so the effects that read a
-	 * record to decide what to send have nothing to act on.
-	 *
-	 * Dropping a record no owner has is a no-op, which is what lets a disarm run on a session
-	 * that never armed without inventing a record to remove.
-	 */
 	clear(ownerKey: string): void {
-		this.#records.delete(ownerKey);
+		if (this.#current?.ownerKey === ownerKey) this.#current = undefined;
 	}
 }
 
 /** The one store of this extension in this process. */
-export const botSessions = new BotSessionStore();
+const STORE: unique symbol = Symbol.for("pi-pidgin.connect-bot.effect-record");
+const processScope = globalThis as typeof globalThis & { [STORE]?: BotSessionStore };
+export const botSessions = (processScope[STORE] ??= new BotSessionStore());
 
 /**
  * Stop every local effect this extension is running for one owner, synchronously.
@@ -132,7 +102,8 @@ export const botSessions = new BotSessionStore();
 export function stopLocalEffects(ownerKey: string): void {
 	const session = botSessions.get(ownerKey);
 	if (session === undefined) return;
-	session.heartbeat();
-	session.outbox.stop();
 	botSessions.clear(ownerKey);
+	session.closeConnection();
+	session.heartbeat?.();
+	session.outbox.stop();
 }

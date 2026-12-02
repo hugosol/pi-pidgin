@@ -18,9 +18,9 @@ for (const host of ["omp", "pi"] as const) test(`${host} receives before model p
 		calls.push({ path: route, body: await request.json() });
 		arrived.resolve(); await release.promise;
 		const body = calls[0]!.body;
-		if (!body || typeof body !== "object" || !("sessionId" in body) || typeof body.sessionId !== "string") throw new Error("Missing real native session identity");
+		if (!body || typeof body !== "object" || !("chatId" in body) || typeof body.chatId !== "string") throw new Error("Missing real native session identity");
 		return Response.json({ received: true, process: malformed || calls.length === 1,
-			receipt: malformed ? { reportId: report.id } : { reportId: report.id, sessionId: body.sessionId, claimId: "claim-18", at: 1700000000010 }, report });
+			receipt: malformed ? { reportId: report.id } : { reportId: report.id, chatId: body.chatId, claimId: "claim-18", at: 1700000000010 }, report });
 	} });
 	let dock: ChiefDock | undefined;
 	let pending: Promise<void> | undefined;
@@ -34,7 +34,7 @@ for (const host of ["omp", "pi"] as const) test(`${host} receives before model p
 		try { await Promise.race([arrived.promise, expired.promise]); }
 		finally { clearTimeout(deadline); }
 		expect(dock.capture.requests()).toHaveLength(0);
-		expect(calls).toEqual([{ path: "/api/chief/reports/report-native-18/receive", body: { sessionId: expect.any(String) } }]);
+		expect(calls).toEqual([{ path: "/api/chief/reports/report-native-18/receive", body: { chatId: expect.stringMatching(/^fixture-chat-/) } }]);
 		release.resolve(); await pending; pending = undefined;
 		expect(dock.capture.requests()).toHaveLength(1);
 		const presented = JSON.stringify(dock.capture.requests()[0]!.json);

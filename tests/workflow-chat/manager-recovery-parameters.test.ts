@@ -12,11 +12,11 @@ test("P10 reconcile_dispatch forwards three findings and rejects model Chat refe
 	} });
 	const dock = await managerDock(`http://127.0.0.1:${server.port}`);
 	try {
-		const sessionId = await dock.nativeId();
+		const chatId = `fixture-chat-${await dock.nativeId()}`;
 		for (const finding of ["uncertain", "not_created", "created"]) {
 			const input = { action: "reconcile_dispatch", nodeId: "A", finding, reason: `人工核实依据：${finding}，保留既有副作用` };
 			expect(await dock.call(input)).toEqual(response);
-			expect(calls[calls.length - 1]).toEqual({ path: "/api/workflow/manager/reconcile_dispatch", body: { sessionId, nodeId: "A", finding, reason: input.reason } });
+			expect(calls[calls.length - 1]).toEqual({ path: "/api/workflow/manager/reconcile_dispatch", body: { chatId, nodeId: "A", finding, reason: input.reason } });
 			const before = calls.length;
 			for (const extra of [{ sessionId: "forged" }, { runId: "forged" }, { executionId: "forged" }, { chat: { sessionId: "forged" } }, { chatRef: "forged" }, { confirmed: true }, { nodes: ["B"] }, { status: "running" }]) {
 				expect(await dock.call({ ...input, ...extra }, true)).toMatch(/Validation failed|parameters|不接受/);

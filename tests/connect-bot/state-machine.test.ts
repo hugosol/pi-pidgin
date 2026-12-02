@@ -21,7 +21,10 @@ import {
 	type PanelRequest,
 	EVENTS_PATH,
 	setPanelRequestForTest,
-} from "../../extensions/connect-bot/shared-logic/panel/client";
+	envelopeOf,
+	registered,
+	cleanupPanelTest,
+} from "./support/panel-protocol";
 import type { HttpRequestOptions, HttpRequestResult } from "../../framework/interface/general/http";
 import { connectBotConfig } from "../../extensions/connect-bot/shared-logic/panel/config";
 import { CONNECT_BOT } from "../../extensions/connect-bot/definition";
@@ -44,60 +47,15 @@ interface Request {
 const panelAnswer = (status: number, body: unknown): HttpRequestResult =>
 	({ ok: true as const, response: new Response(JSON.stringify(body), { status }) });
 
-/** The registered receipt a reachable panel answers a `register` with. */
-const registered = (onlineCount: number) => ({ outcome: "registered", onlineCount });
 
-/** The envelope fields a test reads off the wire, before anything is narrowed further. */
-interface WireEnvelope {
-	readonly sessionId: string;
-	readonly kind: string;
-	readonly data?: unknown;
+/** Exact state payloads in wire order. */
+function statePushes(requests: readonly Request[]): unknown[] {
+	return requests.map(envelopeOf).filter(event => event.kind === "state").map(event => event.data);
 }
 
-/** Reads one sent request body as the `{sessionId, kind, data?}` envelope the contract fixes. */
-function envelopeOf(request: Request): WireEnvelope {
-	const parsed: unknown = JSON.parse(request.init.body ?? "");
-	if (parsed === null || typeof parsed !== "object") {
-		throw new Error("connect-bot sent a body that is not an object");
-	}
-	if (!("sessionId" in parsed) || typeof parsed.sessionId !== "string") {
-		throw new Error("the envelope carries no session id");
-	}
-	if (!("kind" in parsed) || typeof parsed.kind !== "string") {
-		throw new Error("the envelope carries no kind");
-	}
-	return { sessionId: parsed.sessionId, kind: parsed.kind, data: "data" in parsed ? parsed.data : undefined };
-}
-
-/**
- * The `state` payload one sent request carried, read only after the shape the contract fixes has
- * been established: a payload that is not `{ value, reason }` fails here rather than comparing
- * `undefined` against an expected value.
- */
-function statePayloadOf(request: Request): { readonly value: string; readonly reason: string } {
-	const { data } = envelopeOf(request);
-	if (
-		data === null ||
-		typeof data !== "object" ||
-		!("value" in data) ||
-		typeof data.value !== "string" ||
-		!("reason" in data) ||
-		typeof data.reason !== "string"
-	) {
-		throw new Error("a state event did not carry the frozen { value, reason } payload");
-	}
-	return { value: data.value, reason: data.reason };
-}
-
-/** Every `state` event the extension sent, in wire order, as the panel renders them. */
-function statePushes(requests: readonly Request[]): Array<{ readonly value: string; readonly reason: string }> {
-	return requests.filter(request => envelopeOf(request).kind === "state").map(statePayloadOf);
-}
-
-/** The last `state` event the extension sent, which is the one a transition is observed through. */
-function lastState(requests: readonly Request[]): { readonly value: string; readonly reason: string } | undefined {
-	const pushes = statePushes(requests);
-	return pushes[pushes.length - 1];
+function lastState(requests: readonly Request[]): unknown {
+	const states = statePushes(requests);
+	return states[states.length - 1];
 }
 
 /** Records every request and answers each of them as soon as it arrives. */
@@ -140,12 +98,15 @@ async function armed(
 	const { requests, request } = panel();
 	const double = bound(request);
 	const ctx = double.context({ sessionId, cwd: "E:/work/state", idle });
+	double.startSession(ctx);
 	const announced = double.nextNotification();
 	double.run("connect-bot", "", ctx);
 	await announced;
 	await settleAll();
 	return { double, requests, ctx };
 }
+
+afterEach(cleanupPanelTest);
 
 /** Fake timers are per-file state: a failure case must not leave them installed for the next. */
 afterEach(() => {
@@ -166,34 +127,24 @@ describe("arming reports the state the idle fact answers (E12, P33, story 74)", 
 		// wait's real length is established in `request-timeout.test.ts`.
 		expect(requests[1]?.init.timeoutMs).toBe(connectBotConfig().requestTimeoutMs);
 		expect(JSON.parse(requests[1]?.init.body ?? "")).toEqual({
-			sessionId: "state-idle",
+			chatId: "test-chat",
 			kind: "state",
-			data: { value: "idle", reason: "register" },
+			data: { value: "idle" },
 		});
 	});
 
 	test("an arm while the agent is working reports 工作中 rather than a 空闲 it never was", async () => {
 		const { requests } = await armed("state-busy", false);
 
-		expect(statePushes(requests)).toEqual([{ value: "working", reason: "register" }]);
+		expect(statePushes(requests)).toEqual([{ value: "working" }]);
 	});
 
-	test("a re-arm reports once more even though the state did not move (story 75)", async () => {
+	test("repeat connect does not republish the initial state", async () => {
 		const { double, requests, ctx } = await armed("state-rearm", true);
-		expect(statePushes(requests)).toEqual([{ value: "idle", reason: "register" }]);
-
-		const announced = double.nextNotification();
 		double.run("connect-bot", "", ctx);
-		await announced;
 		await settleAll();
-
-		// The reconnect tells the panel the current value again: unconditional, so nothing about the
-		// report depends on the value having changed while the session was away.
-		expect(requests.map(request => envelopeOf(request).kind)).toEqual(["register", "state", "register", "state"]);
-		expect(statePushes(requests)).toEqual([
-			{ value: "idle", reason: "register" },
-			{ value: "idle", reason: "register" },
-		]);
+		expect(requests.map(request => envelopeOf(request).kind)).toEqual(["register", "state"]);
+		expect(statePushes(requests)).toEqual([{ value: "idle" }]);
 	});
 });
 
@@ -203,18 +154,18 @@ describe("the round edges move the state (E12, P33, story 74)", () => {
 
 		double.startRun(ctx);
 		await settleAll();
-		expect(lastState(requests)).toEqual({ value: "working", reason: "round_start" });
+		expect(lastState(requests)).toEqual({ value: "working" });
 
 		await double.settleRun(ctx);
 		await settleAll();
-		expect(lastState(requests)).toEqual({ value: "awaiting-input", reason: "round_end" });
+		expect(lastState(requests)).toEqual({ value: "awaiting-input" });
 
 		// The whole trace: the arm's own report, then one report per real transition — and nothing
 		// repeated for the transitions that never happened between them.
 		expect(statePushes(requests)).toEqual([
-			{ value: "idle", reason: "register" },
-			{ value: "working", reason: "round_start" },
-			{ value: "awaiting-input", reason: "round_end" },
+			{ value: "idle" },
+			{ value: "working" },
+			{ value: "awaiting-input" },
 		]);
 	});
 
@@ -225,7 +176,8 @@ describe("the round edges move the state (E12, P33, story 74)", () => {
 		steady.double.startRun(steady.ctx);
 		await settleAll();
 
-		expect(statePushes(steady.requests)).toEqual([{ value: "working", reason: "register" }]);
+		expect(statePushes(steady.requests)).toEqual([{ value: "working" }]);
+		steady.double.shutdown(steady.ctx);
 
 		// And the same value arriving twice in a row is one report: the settle that follows a
 		// reported end leaves 等待用户输入 where it already is.
@@ -236,9 +188,9 @@ describe("the round edges move the state (E12, P33, story 74)", () => {
 		await settleAll();
 
 		expect(statePushes(again.requests)).toEqual([
-			{ value: "idle", reason: "register" },
-			{ value: "working", reason: "round_start" },
-			{ value: "awaiting-input", reason: "round_end" },
+			{ value: "idle" },
+			{ value: "working" },
+			{ value: "awaiting-input" },
 		]);
 	});
 
@@ -251,12 +203,12 @@ describe("the round edges move the state (E12, P33, story 74)", () => {
 		// turn or a queued drain is a pause inside the round, not the operator's turn to speak.
 		await double.settleRun(ctx, { willContinue: true });
 		await settleAll();
-		expect(lastState(requests)).toEqual({ value: "working", reason: "round_start" });
+		expect(lastState(requests)).toEqual({ value: "working" });
 
 		// The real settle, once nothing is left to continue, is the round's end.
 		await double.settleRun(ctx);
 		await settleAll();
-		expect(lastState(requests)).toEqual({ value: "awaiting-input", reason: "round_end" });
+		expect(lastState(requests)).toEqual({ value: "awaiting-input" });
 	});
 
 	test("a settle that cannot establish quiescence leaves the value where it was", async () => {
@@ -271,8 +223,8 @@ describe("the round edges move the state (E12, P33, story 74)", () => {
 		await settleAll();
 
 		expect(statePushes(requests)).toEqual([
-			{ value: "idle", reason: "register" },
-			{ value: "working", reason: "round_start" },
+			{ value: "idle" },
+			{ value: "working" },
 		]);
 	});
 });
@@ -297,7 +249,7 @@ describe("the normalized quiescent settle used by terminal consumers (E12)", () 
 			await double.settleRun(ctx);
 			await settleAll();
 
-			expect(lastState(requests), label).toEqual({ value: "awaiting-input", reason: "round_end" });
+			expect(lastState(requests), label).toEqual({ value: "awaiting-input" });
 		});
 	}
 
@@ -306,7 +258,7 @@ describe("the normalized quiescent settle used by terminal consumers (E12)", () 
 		double.startRun(ctx);
 		await double.settleRun(ctx);
 		await settleAll();
-		expect(lastState(requests)).toEqual({ value: "awaiting-input", reason: "round_end" });
+		expect(lastState(requests)).toEqual({ value: "awaiting-input" });
 
 		// The subagent follows the armed session: its owner resolves to the very same owner key, so
 		// nothing but the framework's owner scope keeps its rounds from driving this record.
@@ -324,9 +276,9 @@ describe("the normalized quiescent settle used by terminal consumers (E12)", () 
 		await settleAll();
 
 		expect(statePushes(requests)).toEqual([
-			{ value: "idle", reason: "register" },
-			{ value: "working", reason: "round_start" },
-			{ value: "awaiting-input", reason: "round_end" },
+			{ value: "idle" },
+			{ value: "working" },
+			{ value: "awaiting-input" },
 		]);
 		expect(botSessions.get(ownerKey("state-main"))?.state).toBe("awaiting-input");
 	});
@@ -344,7 +296,7 @@ describe("the heartbeat carries the state and never moves it (E12, story 76)", (
 		const first = requests.filter(request => envelopeOf(request).kind === "heartbeat");
 		expect(first).toHaveLength(1);
 		expect(JSON.parse(first[0]?.init.body ?? "")).toEqual({
-			sessionId: "state-beat",
+			chatId: "test-chat",
 			kind: "heartbeat",
 			data: { value: "working" },
 		});
@@ -355,8 +307,8 @@ describe("the heartbeat carries the state and never moves it (E12, story 76)", (
 		await settleAll();
 		expect(requests.filter(request => envelopeOf(request).kind === "heartbeat")).toHaveLength(2);
 		expect(statePushes(requests)).toEqual([
-			{ value: "idle", reason: "register" },
-			{ value: "working", reason: "round_start" },
+			{ value: "idle" },
+			{ value: "working" },
 		]);
 		expect(botSessions.get(ownerKey("state-beat"))?.state).toBe("working");
 	});
@@ -378,6 +330,6 @@ describe("the tri-state lives in the extension's own record (P6)", () => {
 		// was persisted for it and why the tri-state survives with no declared cell behind it.
 		expect(botSessions.get(ownerKey("state-owner"))?.state).toBe("awaiting-input");
 		expect(double.appended).toEqual([]);
-		expect(statePushes(requests).map(push => push.value)).toEqual(["idle", "working", "awaiting-input"]);
+		expect(statePushes(requests)).toEqual([{ value: "idle" }, { value: "working" }, { value: "awaiting-input" }]);
 	});
 });

@@ -19,7 +19,10 @@ import type { OmpCommandContext } from "../../adapters/omp";
 import {
 	type PanelRequest,
 	setPanelRequestForTest,
-} from "../../extensions/connect-bot/shared-logic/panel/client";
+	envelopeOf,
+	registered,
+	cleanupPanelTest,
+} from "./support/panel-protocol";
 import type { HttpRequestOptions, HttpRequestResult } from "../../framework/interface/general/http";
 import { connectBotConfig } from "../../extensions/connect-bot/shared-logic/panel/config";
 import { botSessions } from "../../extensions/connect-bot/shared-logic/session/session";
@@ -30,8 +33,6 @@ import { type OmpDouble, ompDouble } from "./support/omp-double";
 const ownerKey = (sessionId: string) => `main:${sessionId}`;
 /** Arm success, verbatim, for one online session. */
 const CONNECTED = "已接入 herdr-bot 面板（当前 1 个在线会话）";
-/** The notice a session being left gets when another identity takes its place, verbatim. */
-const SWITCHED = "会话已切换，已断开面板；重新 /connect-bot 可重连";
 
 /** One outbound request the extension made, as the framework's call received it. */
 interface Request {
@@ -43,33 +44,7 @@ interface Request {
 const panelAnswer = (status: number, body: unknown): HttpRequestResult =>
 	({ ok: true as const, response: new Response(JSON.stringify(body), { status }) });
 
-/** The registered receipt a reachable panel answers a `register` with. */
-const registered = (onlineCount: number) => ({ outcome: "registered", onlineCount });
 
-/**
- * The envelope fields a test reads off the wire. The parsed body is narrowed field by field before
- * anything is read, so a mistyped field fails here rather than silently comparing `undefined`.
- */
-interface WireEnvelope {
-	readonly sessionId: string;
-	readonly kind: string;
-	readonly data?: unknown;
-}
-
-/** Reads one sent request body as the `{sessionId, kind, data?}` envelope the contract fixes. */
-function envelopeOf(request: Request): WireEnvelope {
-	const parsed: unknown = JSON.parse(request.init.body ?? "");
-	if (parsed === null || typeof parsed !== "object") {
-		throw new Error("connect-bot sent a body that is not an object");
-	}
-	if (!("sessionId" in parsed) || typeof parsed.sessionId !== "string") {
-		throw new Error("the envelope carries no session id");
-	}
-	if (!("kind" in parsed) || typeof parsed.kind !== "string") {
-		throw new Error("the envelope carries no kind");
-	}
-	return { sessionId: parsed.sessionId, kind: parsed.kind, data: "data" in parsed ? parsed.data : undefined };
-}
 
 /**
  * Records every request, answering the arm path's own two — the register, with its receipt, and the
@@ -128,13 +103,14 @@ async function arm(double: OmpDouble, sessionId: string): Promise<OmpCommandCont
 	return ctx;
 }
 
+afterEach(cleanupPanelTest);
+
 /** Fake timers are per-file state: a case must not leave them installed for the next. */
 afterEach(() => {
 	jest.useRealTimers();
 });
 
-// S2 / P19: start an idle but input-blocked native owner. Only its actual startup
-// evidence may qualify for this invocation; a second owner may still register normally.
+// A readiness request in flight still belongs to the originating native owner.
 test("launch evidence retires with the originating native owner without blocking ordinary registration", async () => {
 	jest.useFakeTimers();
 	const previousId = process.env.HERDR_BOT_LAUNCH_ID;
@@ -144,23 +120,13 @@ test("launch evidence retires with the originating native owner without blocking
 	const readyResponse = Promise.withResolvers<HttpRequestResult>();
 	const peer = panel(kind => kind === "launch_ready" ? readyResponse.promise : panelAnswer(200, {}));
 	const host = bound(peer.request);
-	let open = false;
 	const original = host.context({ sessionId: "native-origin", cwd: "E:/work/launch", idle: true });
 	const file = "E:/owned/sessions/native-origin.jsonl";
 	const active: OmpCommandContext = {
 		...original,
 		mode: "tui",
 		sessionManager: { ...original.sessionManager, ...{ getSessionFile: () => file } },
-		ui: {
-			...original.ui,
-			setWidget(key, content, options) {
-				if (typeof content === "function") {
-					(content as (tui: unknown) => unknown)({ getFocused: () => ({
-						disableSubmit: !open, onSubmit() {}, setCustomKeyHandler() {},
-					}) });
-				} else original.ui.setWidget(key, content, options);
-			},
-		},
+		ui: original.ui,
 	};
 	const replacement: OmpCommandContext = {
 		...host.context({ sessionId: "native-other", cwd: "E:/work/replacement", idle: true }),
@@ -175,8 +141,10 @@ test("launch evidence retires with the originating native owner without blocking
 			launchId: "dock-launch-first-owner", targetId: "dock-target-owned-pane", agentType: "omp", pid: process.pid,
 			sessionFile: "E:/owned/sessions/native-origin.jsonl", cwd: "E:/work/launch",
 		};
-		expect(events()).toEqual([{ sessionId: "native-origin", kind: "launch_identity", data: launchData }]);
-		open = true;
+		expect(events()).toEqual([
+			{ sessionId: "native-origin", kind: "launch_identity", data: launchData },
+			{ sessionId: "native-origin", kind: "launch_ready", data: launchData },
+		]);
 		jest.advanceTimersByTime(100);
 		await settleAll();
 		expect(events().slice(-1)[0]).toEqual({ sessionId: "native-origin", kind: "launch_ready", data: launchData });
@@ -191,9 +159,9 @@ test("launch evidence retires with the originating native owner without blocking
 		host.run("connect-bot", "", replacement);
 		await notified;
 		await settleAll();
-		expect(events().map(({ kind, sessionId }) => [kind, sessionId])).toEqual([
+		expect(events().map(({ kind, sessionId, chatId }) => [kind, sessionId ?? chatId])).toEqual([
 			["launch_identity", "native-origin"], ["launch_ready", "native-origin"], ["launch_ended", "native-origin"],
-			["register", "native-other"], ["state", "native-other"],
+			["register", "native-other"], ["state", "test-chat"],
 		]);
 		host.shutdown(replacement);
 		const reloaded = bound(peer.request);
@@ -207,12 +175,9 @@ test("launch evidence retires with the originating native owner without blocking
 		reloaded.shutdown(active);
 
 		process.env.HERDR_BOT_LAUNCH_ID = "dock-launch-terminates-before-ready";
-		open = false;
 		const terminating = bound(peer.request);
 		terminating.startSession(active);
-		jest.advanceTimersByTime(100);
 		terminating.shutdown(active);
-		open = true;
 		jest.advanceTimersByTime(100);
 		await settleAll();
 		const terminated = events().slice(-2);
@@ -226,12 +191,11 @@ test("launch evidence retires with the originating native owner without blocking
 		else process.env.HERDR_BOT_LAUNCH_ID = previousId;
 		if (previousTarget === undefined) delete process.env.HERDR_BOT_LAUNCH_TARGET_ID;
 		else process.env.HERDR_BOT_LAUNCH_TARGET_ID = previousTarget;
-		setPanelRequestForTest(null);
 	}
 });
 
 describe("another identity takes the session's place (E13, P34, P15)", () => {
-	test("everything local stops before the old row is even asked about", async () => {
+	test("native switch reports the new session under the same Chat", async () => {
 		let releaseUnregister!: () => void;
 		// What the extension's own state is at the moment the removal is on the wire — the one
 		// observation that separates "local first" from "stop it whenever the answer comes back".
@@ -260,32 +224,19 @@ describe("another identity takes the session's place (E13, P34, P15)", () => {
 		// happens inside that dispatch, so nothing has to be awaited to observe it.
 		double.switchSession(double.context({ sessionId: "switch-new", cwd: "E:/work/switch" }), "new");
 
-		// The beat is cancelled and the record — the effects' whole reason to act — is gone.
 		expect(double.timers[0]?.cancelled).toBe(true);
+		expect(double.timers[1]?.cancelled).toBe(false);
 		expect(botSessions.get(ownerKey("switch-old"))).toBeUndefined();
-		// The operator is told while the row is still being asked about: the notice is information,
-		// because the effect it reports — this session is no longer connected — has already happened.
-		expect(double.notifications).toEqual([CONNECTED, SWITCHED]);
-		expect(double.notificationLevels).toEqual(["info", "info"]);
-
-		// The row removed is the real session id the old record held — the identity the panel keys
-		// by, and the one the new session does not have — within the extension's configured request
-		// budget, and with no body of its own.
-		expect(requests.map(request => envelopeOf(request).kind)).toEqual(["register", "state", "unregister"]);
-		const removal = envelopeOf(requests[2]!);
-		expect(removal.sessionId).toBe("switch-old");
-		expect(removal.kind).toBe("unregister");
-		expect(removal.data).toBeUndefined();
-		expect(requests[2]?.init.body).toBe(JSON.stringify({ sessionId: "switch-old", kind: "unregister" }));
-		// The local half was already complete when the request went out: nothing this extension runs
-		// for that session outlived it, and no answer the panel might give can change that.
+		expect(double.notifications).toEqual([CONNECTED]);
+		expect(requests.map(request => envelopeOf(request).kind)).toEqual(["register", "state", "session"]);
+		expect(envelopeOf(requests[2]!)).toEqual({ kind: "session", chatId: "test-chat", data: { sessionId: "switch-new", cwd: "E:/work/switch", agentType: "omp", pid: process.pid } });
 		expect(atRemoval).toEqual({ record: undefined, beatCancelled: true });
 
 		releaseUnregister();
 		await settleAll();
 	});
 
-	test("the session that took its place stays unarmed: no record, no beat, no register", async () => {
+	test("the entered native session inherits the Chat marker and one heartbeat", async () => {
 		const { requests, request } = panel();
 		const double = bound(request);
 		await arm(double, "switch-left");
@@ -293,18 +244,14 @@ describe("another identity takes the session's place (E13, P34, P15)", () => {
 		double.switchSession(double.context({ sessionId: "switch-entered", cwd: "E:/work/switch" }), "new");
 		await settleAll();
 
-		// Nothing about the session that took over is this extension's: it did not arm itself, keep a
-		// record for itself, schedule a beat for itself or register with the panel.
-		expect(botSessions.get(ownerKey("switch-entered"))).toBeUndefined();
+		expect(botSessions.get(ownerKey("switch-entered"))?.connection.chatId).toBe("test-chat");
 		expect(botSessions.get(ownerKey("switch-left"))).toBeUndefined();
-		expect(double.timers.every(timer => timer.cancelled)).toBe(true);
-		expect(requests.filter(request => envelopeOf(request).sessionId === "switch-entered")).toEqual([]);
-		// The area the new session renders is its own: the marker this extension drew for the session
-		// it left is not standing in it.
-		expect(double.widgets[double.widgets.length - 1]?.lines).toBeUndefined();
+		expect(double.timers.filter(timer => !timer.cancelled)).toHaveLength(1);
+		expect(requests.map(request => envelopeOf(request).kind)).toEqual(["register", "state", "session"]);
+		expect(double.widgets[double.widgets.length - 1]?.lines).toEqual(["◐ connectBot"]);
 	});
 
-	test("an unregister the panel never answers aborts in its budget, is not retried and is not reported", async () => {
+	test("a native record timeout uses its budget without replacing the Chat", async () => {
 		jest.useFakeTimers();
 		const requests: Request[] = [];
 		const double = bound((url, init = {}) => {
@@ -322,7 +269,7 @@ describe("another identity takes the session's place (E13, P34, P15)", () => {
 		await arm(double, "switch-silent-old");
 
 		double.switchSession(double.context({ sessionId: "switch-silent-new", cwd: "E:/work/switch" }), "new");
-		expect(requests.map(request => envelopeOf(request).kind)).toEqual(["register", "state", "unregister"]);
+		expect(requests.map(request => envelopeOf(request).kind)).toEqual(["register", "state", "session"]);
 
 		// The request's own budget: the extension's configured value, advanced to rather than waited out.
 		jest.advanceTimersByTime(connectBotConfig().requestTimeoutMs);
@@ -331,8 +278,9 @@ describe("another identity takes the session's place (E13, P34, P15)", () => {
 		// The boundary's unregister declared the extension's own configured wait; the best-effort
 		// failure it ran out with is not the operator's business, and the request is not repeated.
 		expect(requests[2]?.init.timeoutMs).toBe(connectBotConfig().requestTimeoutMs);
-		expect(double.notifications).toEqual([CONNECTED, SWITCHED]);
-		expect(requests.map(request => envelopeOf(request).kind)).toEqual(["register", "state", "unregister"]);
+		expect(double.notifications).toHaveLength(2);
+		expect(botSessions.get(ownerKey("switch-silent-new"))?.connection.chatId).toBe("test-chat");
+		expect(requests.map(request => envelopeOf(request).kind)).toEqual(["register", "state", "session"]);
 	});
 
 	test("a beat and a capability that outlive the boundary write nothing back", async () => {
@@ -350,7 +298,7 @@ describe("another identity takes the session's place (E13, P34, P15)", () => {
 		// a cancelled timer's, or one already in flight — finds nothing to report.
 		beat.callback();
 		await settleAll();
-		expect(requests.map(request => envelopeOf(request).kind)).toEqual(["register", "state", "unregister"]);
+		expect(requests.map(request => envelopeOf(request).kind)).toEqual(["register", "state", "session"]);
 
 		// And the capability the arm kept for that owner is inert: the declared value is not written
 		// back into the retired cell, the area is not republished, and no notice speaks for a session
@@ -358,7 +306,7 @@ describe("another identity takes the session's place (E13, P34, P15)", () => {
 		capability.state.write(true);
 		capability.feedback.notify("error", "迟到的回调");
 		expect(double.widgets.length).toBe(widgetsAtTheBoundary);
-		expect(double.notifications).toEqual([CONNECTED, SWITCHED]);
+		expect(double.notifications).toEqual([CONNECTED]);
 	});
 
 	test("a session that is not its own owner never reaches this extension's cleanup", async () => {

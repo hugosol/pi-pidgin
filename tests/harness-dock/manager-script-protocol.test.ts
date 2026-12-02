@@ -31,12 +31,12 @@ for (const host of ["omp", "pi"] as const) {
 			expect(dispatch.body).toEqual(dispatched);
 			const dispatchMessages = providerMessages(dock.capture.requests()[dock.capture.requests().length - 1]!);
 			expect(dispatchMessages.some(message => message.role === "tool" && message.content.includes('"exec-create-1"'))).toBe(true);
-			const managerId = dock.calls[0]!.body.sessionId;
+			const managerId = dock.calls[0]!.body.chatId;
 			const report = {
 				id: "report-create-1", type: "report", at: 1794480000011,
 				runId: "run-script", nodeId: "create", executionId: "exec-create-1",
 				from: null, source: { kind: "typescript", script: "create-blank-bot.ts" },
-				to: { sessionId: managerId, workspaceId: "workspace-1", tabId: "tab-1", paneId: "pane-1", agentName: "manager" },
+				to: { chatId: managerId, workspaceId: "workspace-1", tabId: "tab-1", paneId: "pane-1", agentName: "manager" },
 				body: "创建、合法保存和完整读回成功；仅交付空白定义，目标业务未执行。",
 				canComplete: true, outputs: [],
 			};
@@ -57,13 +57,13 @@ for (const host of ["omp", "pi"] as const) {
 				&& message.content.includes('"from":null') && message.content.includes('"canComplete":true'))).toBe(true);
 			// No implicit complete, downstream dispatch, node context lookup or new receiver.
 			expect(dock.calls).toEqual([
-				{ path: "/api/workflow/manager/dispatch", body: { sessionId: managerId, nodes: ["create"] } },
-				{ path: "/api/workflow/manager/collect", body: { sessionId: managerId } },
+				{ path: "/api/workflow/manager/dispatch", body: { chatId: managerId, nodes: ["create"] } },
+				{ path: "/api/workflow/manager/collect", body: { chatId: managerId } },
 			]);
 			dock.answer({ changed: true, ready: ["next"], canFinish: false });
 			expect((await dock.call("run", { action: "complete", nodeId: "create", reason: "当前执行最新 true 报告允许交接；目标业务未执行" })).isError).toBe(false);
 			expect(dock.calls[dock.calls.length - 1]).toEqual({ path: "/api/workflow/manager/complete", body: {
-				sessionId: managerId, nodeId: "create", reason: "当前执行最新 true 报告允许交接；目标业务未执行",
+				chatId: managerId, nodeId: "create", reason: "当前执行最新 true 报告允许交接；目标业务未执行",
 			} });
 			expect(dock.calls).toHaveLength(3);
 		} finally { await dock.close(); }
@@ -92,11 +92,11 @@ for (const host of ["omp", "pi"] as const) {
 			};
 			dock.answer(failedWork);
 			expect((await dock.call("collect", {})).body).toEqual(failedWork);
-			const managerId = dock.calls[0]!.body.sessionId;
+			const managerId = dock.calls[0]!.body.chatId;
 			const report = { id: "report-save-failed", type: "report", at: 1794480000011,
 				runId: "run-script", nodeId: "save", executionId: "exec-save-old", from: null,
 				source: { kind: "typescript", script: "save-bot-guides.ts" },
-				to: { sessionId: managerId, workspaceId: "workspace-1", tabId: "tab-1", paneId: "pane-1", agentName: "manager" },
+				to: { chatId: managerId, workspaceId: "workspace-1", tabId: "tab-1", paneId: "pane-1", agentName: "manager" },
 				body: "saved 文件不可写；Bot 已保存并读回。未交付 saved；不回滚，不刷新 baseline，原 baseline 重跑仍可能 revision 冲突。",
 				canComplete: false, outputs: [],
 			};
@@ -136,13 +136,13 @@ for (const host of ["omp", "pi"] as const) {
 			dock.answer({ reason: "timeout", pendingReports: {}, snapshot: retried.snapshot });
 			expect((await dock.call("collect", {})).isError).toBe(false);
 			const expected = [
-				{ path: "/api/workflow/manager/collect", body: { sessionId: managerId } },
-				{ path: "/api/workflow/manager/fail", body: { sessionId: managerId, nodeId: "save", reason: failReason } },
-				{ path: "/api/workflow/manager/recover", body: { sessionId: managerId, nodeId: "save", confirmed: true, reason: "明确检查后端拒绝，不启动新工作" } },
-				{ path: "/api/workflow/manager/retry", body: { sessionId: managerId, nodeId: "save", confirmed: false, reason: "尚未确认" } },
-				{ path: "/api/workflow/manager/retry", body: { sessionId: managerId, nodeId: "save", confirmed: true, reason: retryReason } },
-				{ path: "/api/workflow/manager/complete", body: { sessionId: managerId, nodeId: "save", reason: "检查旧执行 true 不授予新执行资格" } },
-				{ path: "/api/workflow/manager/collect", body: { sessionId: managerId } },
+				{ path: "/api/workflow/manager/collect", body: { chatId: managerId } },
+				{ path: "/api/workflow/manager/fail", body: { chatId: managerId, nodeId: "save", reason: failReason } },
+				{ path: "/api/workflow/manager/recover", body: { chatId: managerId, nodeId: "save", confirmed: true, reason: "明确检查后端拒绝，不启动新工作" } },
+				{ path: "/api/workflow/manager/retry", body: { chatId: managerId, nodeId: "save", confirmed: false, reason: "尚未确认" } },
+				{ path: "/api/workflow/manager/retry", body: { chatId: managerId, nodeId: "save", confirmed: true, reason: retryReason } },
+				{ path: "/api/workflow/manager/complete", body: { chatId: managerId, nodeId: "save", reason: "检查旧执行 true 不授予新执行资格" } },
+				{ path: "/api/workflow/manager/collect", body: { chatId: managerId } },
 			];
 			expect(dock.calls).toEqual(expected);
 			for (const field of ["sessionId", "runId", "executionId", "recipient", "source"]) {

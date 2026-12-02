@@ -6,6 +6,7 @@ import { type CaptureServer, startCaptureServer } from "../../harness-dock/captu
 import { DOCK_CAPTURE_BASE_URL_ENV, DOCK_MODEL_SELECTOR } from "../../harness-dock/fixtures/extension-root/provider";
 import { type RunRoot, createRunRoot } from "../../harness-dock/run-root";
 import { ControlledSession, type PromptOutcome } from "../../harness-dock/session";
+import { deployRoleAdmission } from "./native-chat-fixture";
 
 export interface NodeDock {
 	readonly root: RunRoot;
@@ -43,7 +44,7 @@ export async function nodeDock(endpoint: string, params: { body: string; can_com
 		const harness = await resolveInstalledOmp();
 		session = await ControlledSession.start({
 			harness, runRoot: root,
-			extensions: [join(REPO_ROOT, "tests/harness-dock/fixtures/extension-root/provider.ts"), join(deployment, "entrypoints/omp-auto/node-chat.ts")],
+			extensions: [join(REPO_ROOT, "tests/harness-dock/fixtures/extension-root/provider.ts"), deployRoleAdmission(deployment, endpoint), join(deployment, "entrypoints/omp-auto/node-chat.ts")],
 			model: DOCK_MODEL_SELECTOR, env: { [DOCK_CAPTURE_BASE_URL_ENV]: capture.baseUrl },
 		});
 		return {

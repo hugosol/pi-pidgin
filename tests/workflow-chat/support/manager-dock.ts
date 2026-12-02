@@ -6,6 +6,7 @@ import { type CaptureServer, startCaptureServer } from "../../harness-dock/captu
 import { DOCK_CAPTURE_BASE_URL_ENV, DOCK_MODEL_SELECTOR } from "../../harness-dock/fixtures/extension-root/provider";
 import { type RunRoot, createRunRoot } from "../../harness-dock/run-root";
 import { ControlledSession, type PromptOutcome } from "../../harness-dock/session";
+import { deployRoleAdmission } from "./native-chat-fixture";
 
 export interface ManagerDock {
 	readonly root: RunRoot;
@@ -44,7 +45,7 @@ export async function managerDock(endpoint: string, budgets: { requestTimeoutMs?
 	try {
 		const harness = await resolveInstalledOmp();
 		const options = { harness, runRoot: root,
-			extensions: [join(REPO_ROOT, "tests/harness-dock/fixtures/extension-root/provider.ts"), join(deployment, "entrypoints/omp-auto/manager-chat.ts")],
+			extensions: [join(REPO_ROOT, "tests/harness-dock/fixtures/extension-root/provider.ts"), deployRoleAdmission(deployment, endpoint), join(deployment, "entrypoints/omp-auto/manager-chat.ts")],
 			model: DOCK_MODEL_SELECTOR, env: { [DOCK_CAPTURE_BASE_URL_ENV]: capture.baseUrl },
 		};
 		session = await ControlledSession.start(options);

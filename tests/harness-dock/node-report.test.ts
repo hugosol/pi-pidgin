@@ -20,7 +20,7 @@ test("P15/P16 actual node report is backend-attributed, saved and retrievable de
 		await backend.post("/api/zones", { id: "test/node", path: dock.root.workDir });
 		const tasks: Record<string, string> = {};
 		for (const role of ["manager", "node"]) {
-			const result = await backend.post("/api/tasks", { name: `dock-${role}`, taskType: role === "node" ? "normal" : "manager", agent: "omp", chatName: "{chat.id}", model: "gpt-6.1-sol", thinking: "high", skill: "teach", prompt: `FIXED-${role}` });
+			const result = await backend.post("/api/tasks", { name: `dock-${role}`, taskType: role === "node" ? "normal" : "manager", agent: "omp", chatName: "{chat.no}", model: "gpt-6.1-sol", thinking: "high", skill: "teach", prompt: `FIXED-${role}` });
 			const task = result.tasks.find((task: { name: string }) => task.name === `dock-${role}`);
 			if (!task) throw new Error(`Missing created ${role} Task`);
 			tasks[role] = task.id;
@@ -30,12 +30,12 @@ test("P15/P16 actual node report is backend-attributed, saved and retrievable de
 		const managerId = "interop-manager-not-an-owner-key";
 		backend.behavior(managerId, backend.root.path);
 		const started = await backend.post("/api/scheduler/maps/work.json/runs", { managerTaskId: tasks.manager, zone: "test/manager", userInput: "Independent backend report acceptance" });
-		await backend.post("/api/workflow/manager/prepare_inputs", { sessionId: managerId, fileInputs: [], confirmed: true, reason: "已审阅本场景文本输入，无文件要求" });
+		await backend.agentPost("/api/workflow/manager/prepare_inputs", managerId, { fileInputs: [], confirmed: true, reason: "已审阅本场景文本输入，无文件要求" });
 		backend.behavior(nativeId, dock.root.workDir);
-		const dispatched = await backend.post("/api/workflow/manager/dispatch", { sessionId: managerId, nodes: ["A"] });
+		const dispatched = await backend.agentPost("/api/workflow/manager/dispatch", managerId, { nodes: ["A"] });
 		expect(dispatched.results[0].status).toBe("running");
 		const execution = dispatched.snapshot.nodes.A.execution;
-		expect(execution.chat.sessionId).toBe(nativeId);
+		expect(execution.chat.chatId).toBe(backend.chatId(nativeId));
 		backend.behavior(nativeId, dock.root.workDir, true);
 		expect((await dock.session.prompt("独立提交节点交接正文一次；后续收尾尚未完成。")).status).toBe("completed");
 		const result = JSON.parse(toolText(dock));

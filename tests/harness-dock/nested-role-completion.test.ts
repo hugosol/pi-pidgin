@@ -32,9 +32,8 @@ for (const host of ["omp", "pi"] as const) for (const chiefDelegated of [false, 
 			return response.json();
 		};
 		const parentAction = async (expectedStatus: number) => {
-			const response = await fetch(`${backend.endpoint}/api/workflow/manager/complete`, {
-				method: "POST", headers: { "content-type": "application/json" },
-				body: JSON.stringify({ sessionId: "outer-manager", nodeId: "call", reason: "Accept latest actual report" }),
+			const response = await backend.agentResponse("/api/workflow/manager/complete", "outer-manager", {
+				nodeId: "call", reason: "Accept latest actual report",
 			});
 			expect(response.status).toBe(expectedStatus);
 			return response.json();
@@ -44,7 +43,7 @@ for (const host of ["omp", "pi"] as const) for (const chiefDelegated of [false, 
 		const tasks: Record<string, string> = {};
 		for (const role of ["manager", "worker"] as const) {
 			const created = await backend.post("/api/tasks", { name: role, taskType: role === "manager" ? "manager" : "normal",
-				agent: host, chatName: "{chat.id}", model: "gpt-6.1-sol", thinking: "high", skill: null, prompt: "Controlled mechanism input" });
+				agent: host, chatName: "{chat.no}", model: "gpt-6.1-sol", thinking: "high", skill: null, prompt: "Controlled mechanism input" });
 			tasks[role] = created.tasks.find((task: { name: string }) => task.name === role).id;
 		}
 		writeFileSync(join(backend.root.path, "bots/worker.json"), JSON.stringify({ id: "worker", name: "Worker", when: "", plan_guide: "", node_guide: "", task_id: tasks.worker }));
@@ -57,11 +56,11 @@ for (const host of ["omp", "pi"] as const) for (const chiefDelegated of [false, 
 			consumer: { title: "Consumer", bot_id: "worker", input: "CONSUME", zone: "test/inner", blocked_by: ["call"] },
 		} }));
 		const identify = (sessionId: string, cwd: string) => writeFileSync(join(backend.root.path, "behavior.json"), JSON.stringify({ native_session: { source: `herdr:${host}`, agent: host, kind: "id", value: sessionId }, native_cwd: cwd }));
-		const chiefCreated = await backend.post("/api/tasks", { name: "P18 chief", taskType: "chief", agent: host, chatName: "{chat.id}", model: "default", prompt: "" });
+		const chiefCreated = await backend.post("/api/tasks", { name: "P18 chief", taskType: "chief", agent: host, chatName: "{chat.no}", model: "default", prompt: "" });
 		const chiefTask = chiefCreated.tasks.find((task: { name: string }) => task.name === "P18 chief").id;
 		identify("P18-chief", backend.root.path);
 		const chiefPreview = await backend.post("/api/chats/preview", { zone: "test/outer", taskId: chiefTask });
-		const chiefStart = await backend.post("/api/chats", { zone: "test/outer", taskId: chiefTask, chatId: chiefPreview.chatId });
+		const chiefStart = await backend.post("/api/chats", { zone: "test/outer", taskId: chiefTask, chatNo: chiefPreview.chatNo });
 		const chiefDeadline = Date.now() + 20_000;
 		let chiefReady = false;
 		while (Date.now() < chiefDeadline) {
@@ -71,20 +70,19 @@ for (const host of ["omp", "pi"] as const) for (const chiefDelegated of [false, 
 			await Bun.sleep(25); // Separate backend process owns startup/publication.
 		}
 		expect(chiefReady).toBe(true);
-		await backend.post("/api/sessions/events", { sessionId: "P18-chief", kind: "register", data: { cwd: backend.root.path, agentType: host } });
 		identify("outer-manager", backend.root.path);
 		let outer;
 		if (chiefDelegated) {
 			await backend.post("/api/scheduler/bots/save", { id: "outer", revision: null, content: JSON.stringify({ name: "Outer", when: "", plan_guide: "", node_guide: "", map_file: "outer.json" }) });
-			const preview = await backend.post("/api/chief/delegations/preview", { sessionId: "P18-chief", botId: "outer", managerTaskId: tasks.manager, zoneId: "test/outer", input: "Nested native mechanism", materials: [] });
-			outer = await backend.post("/api/chief/delegations", { sessionId: "P18-chief", previewId: preview.previewId });
+			const preview = await backend.agentPost("/api/chief/delegations/preview", "P18-chief", { botId: "outer", managerTaskId: tasks.manager, zoneId: "test/outer", input: "Nested native mechanism", materials: [] });
+			outer = await backend.agentPost("/api/chief/delegations", "P18-chief", { previewId: preview.previewId });
 		} else outer = await backend.post("/api/scheduler/maps/outer.json/runs", { managerTaskId: tasks.manager, zone: "test/outer", userInput: "Nested native mechanism" });
-		await backend.post("/api/workflow/manager/prepare_inputs", { sessionId: "outer-manager", fileInputs: [], confirmed: true, reason: "已审阅外层文本输入，无文件要求" });
+		await backend.agentPost("/api/workflow/manager/prepare_inputs", "outer-manager", { fileInputs: [], confirmed: true, reason: "已审阅外层文本输入，无文件要求" });
 		identify(nativeId, dock.root.workDir);
-		const dispatched = await backend.post("/api/workflow/manager/dispatch", { sessionId: "outer-manager", nodes: ["call"] });
+		const dispatched = await backend.agentPost("/api/workflow/manager/dispatch", "outer-manager", { nodes: ["call"] });
 		const execution = dispatched.snapshot.nodes.call.execution;
 		const childId = execution.childRunId;
-		expect(execution.chat.sessionId).toBe(nativeId);
+		expect(execution.chat.chatId).toBe(backend.chatId(nativeId));
 		const status = await call("run", { action: "status" });
 		expect(status.body.snapshot.id).toBe(childId);
 		expect(status.body.snapshot.id).not.toBe(outer.id);
@@ -105,11 +103,11 @@ for (const host of ["omp", "pi"] as const) for (const chiefDelegated of [false, 
 		const internal = await call("run", { action: "dispatch", nodes: ["inside"] });
 		expect(internal.body.snapshot.id).toBe(childId);
 		expect(internal.body.snapshot.nodes.inside.status).toBe("running");
-		await backend.post("/api/workflow/node/approve", { sessionId: "internal-worker", executionId: internal.body.snapshot.nodes.inside.execution.id, source: "auto" });
-		await backend.post("/api/workflow/node/report", { sessionId: "internal-worker", body: "Internal done", canComplete: true });
+		await backend.agentPost("/api/workflow/node/approve", "internal-worker", { executionId: internal.body.snapshot.nodes.inside.execution.id, source: "auto" });
+		await backend.agentPost("/api/workflow/node/report", "internal-worker", { body: "Internal done", canComplete: true });
 		const collected = await call("collect", {});
 		const child = await detail(childId);
-		expect(child.reports[0]).toMatchObject({ from: { sessionId: "internal-worker" }, to: { sessionId: nativeId }, runId: childId });
+		expect(child.reports[0]).toMatchObject({ from: { chatId: backend.chatId("internal-worker") }, to: { chatId: backend.chatId(nativeId) }, runId: childId });
 		expect((await fetch(`${backend.endpoint}/api/chief/reports`).then(response => response.json())).reports).toEqual([]);
 		expect(collected.body).toMatchObject({ reason: "notification", pendingReports: { inside: child.reports[0].id } });
 		await call("run", { action: "complete", nodeId: "inside", reason: "Internal handoff accepted" });
@@ -125,7 +123,7 @@ for (const host of ["omp", "pi"] as const) for (const chiefDelegated of [false, 
 		expect(approved).toMatchObject({ isError: false, body: { executionId: execution.id, approved: true } });
 		const ready = await call("report", { body: "Finished handoff", can_complete: true, outputs: [{ id: "result", path: resultPath }] });
 		expect(ready.body).toMatchObject({ saved: true, report: { runId: outer.id, nodeId: "call", executionId: execution.id,
-			from: { sessionId: nativeId }, to: { sessionId: "outer-manager" }, canComplete: true, outputs: [{ id: "result", path: resultPath }] } });
+			from: { chatId: backend.chatId(nativeId) }, to: { chatId: backend.chatId("outer-manager") }, canComplete: true, outputs: [{ id: "result", path: resultPath }] } });
 		expect((await detail(outer.id)).run.nodes.call.status).toBe("running");
 		await call("report", { body: "Latest report withdraws readiness", can_complete: false });
 		expect(await parentAction(409)).toMatchObject({ code: "report-not-completable" });

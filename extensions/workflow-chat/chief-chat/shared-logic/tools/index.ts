@@ -20,10 +20,10 @@ export const CHIEF_TOOLS: readonly ToolDeclaration<ChiefToolState>[] = [{
 		const { kind, id } = values;
 		let route: string;
 		switch (kind) {
-			case "bots": route = "/api/scheduler/bots"; break;
-			case "tasks": route = "/api/tasks"; break;
-			case "maps": route = "/api/scheduler/maps"; break;
-			case "zones": route = "/api/zones"; break;
+			case "bots": route = "/api/agent/scheduler/bots"; break;
+			case "tasks": route = "/api/agent/tasks"; break;
+			case "maps": route = "/api/agent/scheduler/maps"; break;
+			case "zones": route = "/api/agent/zones"; break;
 			default: return invalid();
 		}
 		if ("id" in values) {

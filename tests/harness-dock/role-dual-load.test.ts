@@ -38,12 +38,12 @@ for (const host of ["omp", "pi"] as const) {
 			const data = state.data as { sessionId: string };
 			expect(typeof data.sessionId).toBe("string");
 			expect(dock.calls).toEqual([
-				{ path: "/api/workflow/manager/status", body: { sessionId: data.sessionId } },
-				{ path: "/api/workflow/manager/collect", body: { sessionId: data.sessionId } },
-				{ path: "/api/workflow/node/report", body: { sessionId: data.sessionId, body: "Still checking totals", canComplete: false } },
-				{ path: "/api/workflow/manager/finish", body: { sessionId: data.sessionId, mapOutput: { files: [{ id: "summary", path: file }, { id: "appendix", path: appendix }] } } },
-				{ path: "/api/workflow/node/report", body: { sessionId: data.sessionId, body: "Do not replace the file", canComplete: true, outputs: [{ id: "summary", path: "E:/other.txt" }] } },
-				{ path: "/api/workflow/node/report", body: { sessionId: data.sessionId, body: "Totals ready", canComplete: true } },
+				{ path: "/api/workflow/manager/status", body: { chatId: `fixture-chat-${data.sessionId}` } },
+				{ path: "/api/workflow/manager/collect", body: { chatId: `fixture-chat-${data.sessionId}` } },
+				{ path: "/api/workflow/node/report", body: { chatId: `fixture-chat-${data.sessionId}`, body: "Still checking totals", canComplete: false } },
+				{ path: "/api/workflow/manager/finish", body: { chatId: `fixture-chat-${data.sessionId}`, mapOutput: { files: [{ id: "summary", path: file }, { id: "appendix", path: appendix }] } } },
+				{ path: "/api/workflow/node/report", body: { chatId: `fixture-chat-${data.sessionId}`, body: "Do not replace the file", canComplete: true, outputs: [{ id: "summary", path: "E:/other.txt" }] } },
+				{ path: "/api/workflow/node/report", body: { chatId: `fixture-chat-${data.sessionId}`, body: "Totals ready", canComplete: true } },
 			]);
 			const first = dock.capture.requests()[0]!;
 			const request = first.json;
@@ -106,12 +106,12 @@ for (const host of ["omp", "pi"] as const) {
 			expect(rejected.isError).toBe(true);
 			expect(rejected.details).toEqual({ httpStatus: 409, body: failure });
 			const savedFile = await dock.sessionFile();
-			const id = dock.calls[0]!.body.sessionId;
+			const id = dock.calls[0]!.body.chatId;
 			dock.answer({ snapshot: { status: "completed" } });
 			expect((await dock.call("run", { action: "finish" })).isError).toBe(false);
 			dock.answer({ saved: true, report: { id: "after-inner-finish" }, notification: { ok: true } });
 			expect((await dock.call("report", { body: "After inner finish", can_complete: true })).isError).toBe(false);
-			expect(dock.calls[dock.calls.length - 1]!.body.sessionId).toBe(id);
+			expect(dock.calls[dock.calls.length - 1]!.body.chatId).toBe(id);
 			const aborted = dock.hold();
 			const waiting = dock.call("collect", {});
 			await aborted.started.promise;
@@ -134,7 +134,7 @@ for (const host of ["omp", "pi"] as const) {
 			expect((await dock.call("collect", {})).isError).toBe(false);
 			dock.answer({ saved: true, notification: { ok: true } });
 			expect((await dock.call("report", { body: "After native recovery", can_complete: false })).isError).toBe(false);
-			for (const call of dock.calls) expect(call.body.sessionId).toBe(id);
+			for (const call of dock.calls) expect(call.body.chatId).toBe(id);
 			const messages = providerMessages(dock.capture.requests()[dock.capture.requests().length - 1]!);
 			for (const role of ["manager", "node"] as const) {
 				const guide = roleGuidance(dock.capture.requests()[0]!, role);

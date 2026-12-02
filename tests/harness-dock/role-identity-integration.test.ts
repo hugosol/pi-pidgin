@@ -10,7 +10,7 @@ import { promptDock } from "../workflow-chat/support/prompt-dock";
 // Plausible violation: send main:<id>, display name or cwd; hide backend refusals;
 // load both roles or silently require connect-bot. Keep real OMP loader, role, Session,
 // HTTP and backend routes/storage; only model selection and external Herdr CLI are controlled.
-test("P1/P2/P6 independent automatic roles use native identity and preserve real backend association decisions", async () => {
+test("P1/P2/P6 roles require Chat admission and preserve native identity as evidence", async () => {
 	const backend = await workflowBackend();
 	const cleanup: (() => Promise<void>)[] = [() => backend.close()];
 	try {
@@ -52,8 +52,9 @@ test("P1/P2/P6 independent automatic roles use native identity and preserve real
 		}
 		const unassociatedManager = await call(manager, "run", { action: "status" });
 		const unassociatedNode = await call(node, "report", { body: "not associated yet", can_complete: false });
-		expect(unassociatedManager).toMatchObject({ isError: true, details: { httpStatus: 403 }, body: { code: "manager-unassociated", message: "当前原生身份没有唯一的管理者归属。" } });
-		expect(unassociatedNode).toMatchObject({ isError: true, details: { httpStatus: 403 }, body: { code: "node-unassociated", message: "当前原生身份没有唯一的当前节点执行归属。" } });
+		expect(unassociatedManager).toMatchObject({ isError: true, body: { error: { kind: "chat-unavailable" } } });
+		expect(unassociatedNode).toMatchObject({ isError: true, body: { error: { kind: "chat-unavailable" } } });
+		expect(transport.calls).toEqual([]);
 		for (const [dock, role, owned, absent] of [[manager, "manager", ["run", "collect"], ["report", "approve"]], [node, "node", ["report", "approve"], ["run", "collect"]]] as const) {
 			const request = dock.capture.requests()[0]!.json as { tools: { function: { name: string; parameters: unknown } }[] };
 			const names = request.tools.map(tool => tool.function.name);
@@ -68,7 +69,7 @@ test("P1/P2/P6 independent automatic roles use native identity and preserve real
 		await backend.post("/api/zones", { id: "test/node", path: node.root.workDir });
 		const tasks: Record<string, string> = {};
 		for (const role of ["manager", "node"]) {
-			const result = await backend.post("/api/tasks", { name: `identity-${role}`, taskType: role === "node" ? "normal" : "manager", agent: "omp", chatName: "{chat.id}", model: "default", thinking: "default", skill: null, prompt: `FIXED-${role}` });
+			const result = await backend.post("/api/tasks", { name: `identity-${role}`, taskType: role === "node" ? "normal" : "manager", agent: "omp", chatName: "{chat.no}", model: "default", thinking: "default", skill: null, prompt: `FIXED-${role}` });
 			tasks[role] = result.tasks.find((task: { name: string }) => task.name === `identity-${role}`).id;
 		}
 		writeFileSync(join(backend.root.path, "bots/identity-worker.json"), JSON.stringify({ id: "identity-worker", name: "worker", when: "", plan_guide: "", node_guide: "", task_id: tasks.node }));
@@ -81,13 +82,15 @@ test("P1/P2/P6 independent automatic roles use native identity and preserve real
 		const status = await call(manager, "run", { action: "status" });
 		expect(status.details.httpStatus).toBe(200);
 		expect(status.body.snapshot.id).toBe(started.id);
-		await backend.post("/api/workflow/manager/prepare_inputs", { sessionId: managerId, fileInputs: [], confirmed: true, reason: "已审阅本场景文本输入，无文件要求" });
+		const managerChat = backend.chatId(managerId);
+		await backend.agentPost("/api/workflow/manager/prepare_inputs", managerId, { fileInputs: [], confirmed: true, reason: "已审阅本场景文本输入，无文件要求" });
 		backend.behavior(nodeId, node.root.workDir);
 		const dispatch = await call(manager, "run", { action: "dispatch", nodes: ["A"] });
 		expect(dispatch.body.results[0].status).toBe("running");
 		backend.behavior(nodeId, node.root.workDir, true);
 		const report = await call(node, "report", { body: "E:/acceptance/native-alpha.txt; UTF-8; independent handoff", can_complete: true });
-		expect(report.body).toMatchObject({ saved: true, report: { runId: started.id, nodeId: "A", from: { sessionId: nodeId }, to: { sessionId: managerId } } });
+		const nodeChat = backend.chatId(nodeId);
+		expect(report.body).toMatchObject({ saved: true, report: { runId: started.id, nodeId: "A", from: { chatId: nodeChat }, to: { chatId: managerChat } } });
 		const collected = await call(manager, "collect", {});
 		expect(collected.body).toMatchObject({ reason: "notification", pendingReports: { A: report.body.report.id } });
 		// Healthy dispatch refuses duplicate native IDs. Seed ambiguity ONLY in this
@@ -112,27 +115,32 @@ test("P1/P2/P6 independent automatic roles use native identity and preserve real
 		writeFileSync(inventory, JSON.stringify(workspaces));
 		backend.behavior(nodeId, node.root.workDir);
 		const conflicting = await backend.post("/api/scheduler/maps/identity.json/runs", { managerTaskId: tasks.manager, zone: "test/node", userInput: "Conflicting role association" });
-		const crossRole = await call(node, "report", { body: "must not overwrite manager attribution", can_complete: false });
-		expect(crossRole).toMatchObject({ isError: true, details: { httpStatus: 403 }, body: { code: "node-role-invalid", message: "管理者身份没有唯一合法的父执行关联。" } });
+		const independent = await call(node, "report", { body: "the same native id cannot overwrite Chat attribution", can_complete: false });
+		expect(independent.body).toMatchObject({ saved: true, report: { from: { chatId: nodeChat }, to: { chatId: managerChat } } });
 		const secondPath = join(backend.root.path, "runs", conflicting.id, "run.json");
 		const second = JSON.parse(readFileSync(secondPath, "utf8"));
-		second.manager.sessionId = managerId;
+		expect(second.manager.chatId).not.toBe(nodeChat);
+		second.manager.chatId = nodeChat;
+		writeFileSync(secondPath, JSON.stringify(second));
+		const crossRole = await call(node, "report", { body: "corrupt same-Chat role association", can_complete: false });
+		expect(crossRole).toMatchObject({ isError: true, details: { httpStatus: 403 }, body: { code: "node-role-invalid" } });
+		second.manager.chatId = managerChat;
 		writeFileSync(secondPath, JSON.stringify(second));
 		const ambiguous = await call(manager, "run", { action: "status" });
 		expect(ambiguous).toMatchObject({ isError: true, details: { httpStatus: 403 }, body: { code: "manager-ambiguous", message: "原生身份关联不唯一。" } });
 		for (const request of transport.calls) {
-			const id = request.path.includes("/manager/") ? managerId : nodeId;
-			expect(request.body.sessionId).toBe(id);
-			expect(Object.keys(request.body).sort()).toEqual(request.path.endsWith("/report") ? ["body", "canComplete", "sessionId"] : request.path.endsWith("/dispatch") ? ["nodes", "sessionId"] : ["sessionId"]);
+			const id = request.path.includes("/manager/") ? managerChat : nodeChat;
+			expect(request.body.chatId).toBe(id);
+			expect(Object.keys(request.body).sort()).toEqual(request.path.endsWith("/report") ? ["body", "canComplete", "chatId"] : request.path.endsWith("/dispatch") ? ["chatId", "nodes"] : ["chatId"]);
 		}
 		// P2 observes every role path, including accidental registration or heartbeat.
 		// Script polling has an independent lifetime; its exact count is not a business action.
 		const outputCalls = transport.calls.filter(call => call.path === "/api/workflow/manager/script-output");
 		expect(outputCalls.length).toBeGreaterThan(0);
-		expect(outputCalls.every(call => call.body.sessionId === managerId)).toBe(true);
+		expect(outputCalls.every(call => call.body.chatId === managerChat)).toBe(true);
 		expect(transport.calls.filter(call => call.path !== "/api/workflow/manager/script-output").map(call => call.path)).toEqual([
-			"/api/workflow/manager/status", "/api/workflow/node/report", "/api/workflow/manager/status", "/api/workflow/manager/dispatch",
-			"/api/workflow/node/report", "/api/workflow/manager/collect", "/api/workflow/node/report", "/api/workflow/node/report", "/api/workflow/manager/status",
+			"/api/workflow/manager/status", "/api/workflow/manager/dispatch",
+			"/api/workflow/node/report", "/api/workflow/manager/collect", "/api/workflow/node/report", "/api/workflow/node/report", "/api/workflow/node/report", "/api/workflow/manager/status",
 		]);
 		// One explicitly test-owned SSE reader checks the actual panel registry.
 		// Neither role registered a connect-bot reporting Session as a side effect.
@@ -150,7 +158,12 @@ test("P1/P2/P6 independent automatic roles use native identity and preserve real
 				}
 				const data = text.split(/\r?\n/).find(line => line.startsWith("data:"));
 				if (!data) throw new Error(`No SSE snapshot data: ${text}`);
-				expect(JSON.parse(data.slice(5))).toMatchObject({ sessions: [] });
+				const view = JSON.parse(data.slice(5));
+				expect(view.sessions).toEqual(expect.arrayContaining([
+					expect.objectContaining({ chatId: managerChat, sessionId: managerId, online: true }),
+					expect.objectContaining({ chatId: nodeChat, sessionId: nodeId, online: true }),
+				]));
+				expect(data).not.toContain('"token"');
 			} finally { await reader.cancel(); }
 		} finally { observationAbort.abort(); }
 		console.log(JSON.stringify({ promises: ["P1", "P2", "P6"], native: { manager: managerId, node: nodeId }, ownerKeys: observedOwners, cwd: [manager.root.workDir, node.root.workDir], runId: started.id, report: report.body.report, refusals: [unassociatedManager.body, unassociatedNode.body, nodeAmbiguous.body, crossRole.body, ambiguous.body], requests: transport.calls }));

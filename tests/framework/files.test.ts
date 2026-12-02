@@ -32,7 +32,7 @@ const roots: string[] = [];
 
 /** One temporary local root, untouched by any other case and never the real data directory. */
 async function isolatedRoot(): Promise<string> {
-	const root = await mkdtemp(path.join(tmpdir(), "my-agent-toolkit-files-"));
+	const root = await mkdtemp(path.join(tmpdir(), "pi-pidgin-files-"));
 	roots.push(root);
 	return root;
 }

@@ -33,8 +33,11 @@ import * as path from "node:path";
 import { CONNECT_BOT } from "../../extensions/connect-bot/definition";
 import { readConfig } from "../../framework/core/config";
 import { REPO_ROOT } from "../harness-dock/baseline";
-import { isUpsertData, type HerdrBotPanel, publishedViews, startHerdrBot } from "./support/herdr-bot";
+import { type HerdrBotPanel, publishedViews, startHerdrBot } from "./support/herdr-bot";
+import { cleanupPanelTest, registered } from "./support/panel-protocol";
 import { createRunRoot, type ProbeReport, type SentRequest, runProbe } from "./support/probe-run";
+
+afterEach(cleanupPanelTest);
 
 /** The request budget the repository's own `config.yaml` ships, as the framework's read of it reports it. */
 const SHIPPED_BUDGET_MS = readConfig(path.join(REPO_ROOT, "extensions", "connect-bot", "config.yaml"), {
@@ -68,8 +71,6 @@ const ARM_FAILED = "无法连接 herdr-bot，未启用；请确认面板已启�
 const PANEL_SILENT = "herdr-bot 面板未响应";
 /** The `off` the panel answered. */
 const DISCONNECTED = "已断开 herdr-bot 面板";
-/** The notice a session being left gets when another identity takes its place. */
-const SWITCHED = "会话已切换，已断开面板；重新 /connect-bot 可重连";
 /** The first failure of an outage, verbatim from the frozen baseline. */
 const FIRST_FAILURE = "与 herdr-bot 面板连接中断；若持续失败将自动断开";
 /** The budget running out, verbatim from the frozen baseline. */
@@ -80,24 +81,28 @@ interface PanelRequest {
 	readonly method: string;
 	readonly path: string;
 	readonly kind: string;
-	readonly sessionId: string;
+	readonly sessionId?: string | undefined;
+	readonly chatId?: string | undefined;
 	readonly body: string;
 	readonly receivedAt: number;
 }
 
 /** The envelope fields this suite reads off one request body, narrowed before anything is read. */
 interface WireEnvelope {
-	readonly sessionId: string;
+	readonly sessionId?: string | undefined;
+	readonly chatId?: string | undefined;
 	readonly kind: string;
 }
 
-/** Reads one request body as the `{sessionId, kind}` envelope the wire protocol fixes. */
+/** Registration names the native session; subsequent events name the admitted Chat. */
 function envelopeOf(body: string): WireEnvelope {
 	const parsed: unknown = JSON.parse(body);
 	if (parsed === null || typeof parsed !== "object") throw new Error("the body is not an envelope");
-	if (!("sessionId" in parsed) || typeof parsed.sessionId !== "string") throw new Error("the envelope carries no session id");
 	if (!("kind" in parsed) || typeof parsed.kind !== "string") throw new Error("the envelope carries no kind");
-	return { sessionId: parsed.sessionId, kind: parsed.kind };
+	const sessionId = "sessionId" in parsed && typeof parsed.sessionId === "string" ? parsed.sessionId : undefined;
+	const chatId = "chatId" in parsed && typeof parsed.chatId === "string" ? parsed.chatId : undefined;
+	if (parsed.kind === "register" ? !sessionId || chatId !== undefined : !chatId || sessionId !== undefined) throw new Error("the envelope carries the wrong identity");
+	return { ...(sessionId ? { sessionId } : {}), ...(chatId ? { chatId } : {}), kind: parsed.kind };
 }
 
 /**
@@ -119,7 +124,7 @@ interface Panel {
 /** What the local panel does with a request; `accepted` is an ordinary 2xx answer. */
 interface PanelScript {
 	/** A fixed delay before answering the named kind, in milliseconds. */
-	readonly delayMs?: Partial<Record<"register" | "unregister" | "heartbeat", number>>;
+	readonly delayMs?: Partial<Record<"register" | "unregister" | "heartbeat" | "session", number>>;
 	/** What each background push is answered with, in beat order; the last answer repeats. */
 	readonly beatAnswers?: readonly ("accepted" | "rejected")[];
 }
@@ -128,8 +133,8 @@ interface PanelScript {
  * Starts the panel one controlled run sends to: loopback, an ephemeral port, every request
  * recorded with its own body, and answers scripted per kind — a register that reports one online
  * session, an accepted answer for everything else, and for the beats exactly the sequence the case
- * under test names. A `rejected` beat is the panel's `404 unknown-session`, the answer it gives a
- * session it has forgotten (as after a herdr-bot restart), which the extension counts as a failure.
+ * under test names. A `rejected` beat simulates temporary service unavailability, not revocation
+ * of the Chat's credentials, which would disconnect immediately.
  */
 function startPanel(script: PanelScript = {}): Panel {
 	const requests: PanelRequest[] = [];
@@ -145,23 +150,24 @@ function startPanel(script: PanelScript = {}): Panel {
 				path: new URL(request.url).pathname,
 				kind: envelope.kind,
 				sessionId: envelope.sessionId,
+				chatId: envelope.chatId,
 				body,
 				receivedAt: performance.now(),
 			});
 			const delayed =
-				envelope.kind === "register" || envelope.kind === "unregister" || envelope.kind === "heartbeat"
+				envelope.kind === "register" || envelope.kind === "unregister" || envelope.kind === "heartbeat" || envelope.kind === "session"
 					? script.delayMs?.[envelope.kind]
 					: undefined;
 			if (delayed !== undefined) await Bun.sleep(delayed);
 			if (envelope.kind === "register") {
-				return Response.json({ outcome: "registered", onlineCount: 1 });
+				return Response.json(registered(1, "budget-chat", "budget-test-token"));
 			}
 			if (envelope.kind === "heartbeat") {
 				const scripted = script.beatAnswers ?? [];
 				const answer = scripted[Math.min(answeredBeats, scripted.length - 1)] ?? "accepted";
 				answeredBeats += 1;
 				if (answer === "rejected") {
-					return Response.json({ code: "unknown-session", message: "no such session" }, { status: 404 });
+					return new Response(null, { status: 503 });
 				}
 			}
 			return Response.json({ outcome: "accepted" });
@@ -237,14 +243,14 @@ describe("the beat is the extension's own 10s cadence, whatever the request budg
 		// the protocol answers it, with each beat carrying the state the session holds.
 		expect(panel.requests.map(request => request.kind)).toEqual(kindsOf(report));
 		expect(envelopesOf(report)).toEqual([
-			{ sessionId: "budget-cadence", kind: "register", data: { cwd: "E:/work/budget", agentType: "omp" } },
-			{ sessionId: "budget-cadence", kind: "state", data: { value: "idle", reason: "register" } },
-			{ sessionId: "budget-cadence", kind: "heartbeat", data: { value: "idle" } },
-			{ sessionId: "budget-cadence", kind: "heartbeat", data: { value: "idle" } },
-			{ sessionId: "budget-cadence", kind: "heartbeat", data: { value: "idle" } },
-			{ sessionId: "budget-cadence", kind: "unregister" },
+			{ sessionId: "budget-cadence", kind: "register", data: { cwd: "E:/work/budget", agentType: "omp", pid: report.pid } },
+			{ chatId: "budget-chat", kind: "state", data: { value: "idle" } },
+			{ chatId: "budget-chat", kind: "heartbeat", data: { value: "idle" } },
+			{ chatId: "budget-chat", kind: "heartbeat", data: { value: "idle" } },
+			{ chatId: "budget-chat", kind: "heartbeat", data: { value: "idle" } },
+			{ chatId: "budget-chat", kind: "unregister" },
 		]);
-		expect(ofKind(report, "register")[0]?.answerBody).toEqual({ outcome: "registered", onlineCount: 1 });
+		expect(ofKind(report, "register")[0]?.answerBody).toEqual({ outcome: "registered", onlineCount: 1, chatId: "budget-chat", historySaved: true });
 		expect(ofKind(report, "heartbeat").map(beat => beat.answerBody)).toEqual([
 			{ outcome: "accepted" },
 			{ outcome: "accepted" },
@@ -307,18 +313,16 @@ describe("a failed or timed-out request is never retried, backed off or compensa
 		expect(received(panel, "unregister")).toHaveLength(1);
 	});
 
-	test("a session boundary's unregister the panel answers too late is asked once, and nothing follows it", async () => {
-		const panel = panelFor({ delayMs: { unregister: HELD_RESPONSE_DELAY_MS } });
+	test("a late native record update uses one attempt and keeps Chat heartbeats running", async () => {
+		const panel = panelFor({ delayMs: { session: HELD_RESPONSE_DELAY_MS } });
 		const root = track(createRunRoot("switch-follow-up", panel.endpoint, SHIPPED_BUDGET_MS));
-
 		const report = await runProbe(root.configFile, "switch-timeout-follow-up");
-
-		expect(kindsOf(report)).toEqual(["register", "state", "unregister"]);
+		expect(kindsOf(report)).toEqual(["register", "state", "session", "heartbeat", "heartbeat", "heartbeat"]);
 		expect(report.sent[2]?.outcome).toBe("timed-out");
-		expect(report.sent[2]?.stateWhenSent).toEqual({ armed: false, beatsRunning: 0 });
-		expect(report.sent).toHaveLength(3);
-		expect(report.notifications).toEqual([CONNECTED, SWITCHED]);
-		expect(received(panel, "unregister")).toHaveLength(1);
+		expect(report.sent[2]?.stateWhenSent).toEqual({ armed: true, beatsRunning: 1 });
+		expect(report.notifications).toEqual([CONNECTED, FIRST_FAILURE]);
+		expect(received(panel, "session").map(event => event.chatId)).toEqual(["budget-chat"]);
+		expect(received(panel, "unregister")).toEqual([]);
 	});
 
 	test("a beat the panel answers too late is dropped, and the next beat is a new event one period later", async () => {
@@ -363,7 +367,7 @@ describe("the background push still ends the connection on the third consecutive
 			5 * HEARTBEAT_PERIOD_MS,
 			6 * HEARTBEAT_PERIOD_MS,
 		]);
-		expect(ofKind(report, "heartbeat").map(beat => beat.status)).toEqual([404, 404, 200, 404, 404, 404]);
+		expect(ofKind(report, "heartbeat").map(beat => beat.status)).toEqual([503, 503, 200, 503, 503, 503]);
 
 		// The sequence of notices is the whole rule: the first failure of each outage is announced,
 		// the failure between them is counted silently, the accepted push is what closes the first
@@ -403,7 +407,11 @@ describe("the protocol the actual herdr-bot panel receives is the frozen one (P2
 			// sent — the panel's protocol, as the extension built it.
 			expect(report.sent.map(request => request.url)).toEqual(report.sent.map(() => `${panel.endpoint}${EVENTS_PATH}`));
 			expect(report.sent.map(request => request.method)).toEqual(report.sent.map(() => "POST"));
-			expect(report.sent.map(request => request.headers)).toEqual(report.sent.map(() => ({ "content-type": "application/json" })));
+			const receipt = report.sent[0]?.answerBody;
+			if (!receipt || typeof receipt !== "object" || !("chatId" in receipt) || typeof receipt.chatId !== "string") throw new Error("panel omitted Chat identity in register receipt");
+			const { chatId } = receipt;
+			expect(report.sent[0]?.headers).toEqual({ "content-type": "application/json" });
+			expect(report.sent.slice(1).map(request => request.headers)).toEqual(report.sent.slice(1).map(() => ({ "content-type": "application/json", "x-herdr-chat-id": chatId, authorization: "Bearer [redacted]" })));
 			expect(report.sent.map(request => request.proxy)).toEqual(report.sent.map(() => false));
 
 			// The envelopes: the register carrying the session facts the harness read, the arm's own
@@ -413,19 +421,19 @@ describe("the protocol the actual herdr-bot panel receives is the frozen one (P2
 				{
 					sessionId: "budget-interop",
 					kind: "register",
-					data: { cwd: "E:/work/interop", agentType: "omp", sessionName: "interop", model: "interop-model" },
+					data: { cwd: "E:/work/interop", agentType: "omp", sessionName: "interop", model: "interop-model", pid: report.pid },
 				},
-				{ sessionId: "budget-interop", kind: "state", data: { value: "idle", reason: "register" } },
-				{ sessionId: "budget-interop", kind: "heartbeat", data: { value: "idle" } },
-				{ sessionId: "budget-interop", kind: "heartbeat", data: { value: "idle" } },
-				{ sessionId: "budget-interop", kind: "state", data: { value: "working", reason: "round_start" } },
-				{ sessionId: "budget-interop", kind: "state", data: { value: "awaiting-input", reason: "round_end" } },
-				{ sessionId: "budget-interop", kind: "unregister" },
+				{ chatId, kind: "state", data: { value: "idle" } },
+				{ chatId, kind: "heartbeat", data: { value: "idle" } },
+				{ chatId, kind: "heartbeat", data: { value: "idle" } },
+				{ chatId, kind: "state", data: { value: "working" } },
+				{ chatId, kind: "state", data: { value: "awaiting-input" } },
+				{ chatId, kind: "unregister" },
 			]);
 
 			// The panel's receipts, as the real server wrote them.
 			expect(report.sent[0]?.status).toBe(200);
-			expect(report.sent[0]?.answerBody).toEqual({ outcome: "registered", onlineCount: 1, historySaved: true });
+			expect(report.sent[0]?.answerBody).toEqual({ outcome: "registered", onlineCount: 1, chatId, historySaved: true });
 			expect(report.sent.slice(1).map(request => request.answerBody)).toEqual(
 				report.sent.slice(1).map(() => ({ outcome: "accepted" })),
 			);
@@ -439,7 +447,8 @@ describe("the protocol the actual herdr-bot panel receives is the frozen one (P2
 			await panel.waitFor(frame => frame.event === "remove", "the removal the unregister performed");
 			expect(panel.frames.map(frame => frame.event)).toEqual(["snapshot", "upsert", "upsert", "upsert", "upsert", "remove"]);
 			const views = publishedViews(panel);
-			expect(views[0]).toEqual({
+			expect(views[0]).toMatchObject({
+				chatId,
 				sessionId: "budget-interop",
 				sessionName: "interop",
 				agentType: "omp",
@@ -448,7 +457,9 @@ describe("the protocol the actual herdr-bot panel receives is the frozen one (P2
 				online: true,
 			});
 			expect(views.map(view => view.state)).toEqual([undefined, "idle", "working", "awaiting-input"]);
-			expect(panel.frames[panel.frames.length - 1]?.data).toEqual({ sessionId: "budget-interop" });
+			const frames = panel.frames;
+			expect(frames[frames.length - 1]?.data).toEqual({ chatId });
+			expect(await panel.snapshot()).toEqual([]);
 
 			// The cadence in wall-clock time, from the harness's own interval: the two beats the real
 			// panel received are one period apart. This is the record the controlled runs' virtual

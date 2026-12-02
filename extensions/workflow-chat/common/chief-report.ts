@@ -100,7 +100,8 @@ export const CHIEF_RESEND_REPORT_TOOL: ToolDeclaration<ReportState> = {
 			return workflowToolResult({ isError: true, body: { code: "invalid-parameters", message: "只接受非空原报告 id；改内容必须新建报告并重新确认。" } });
 		}
 		const route = `/api/chief/reports/${encodeURIComponent(params.id)}`;
-		const original = await state.requests.get(delivery.sessionId, route, delivery.signal);
+		const signal = state.requests.interactionSignal(delivery.sessionId, delivery.signal);
+		const original = await state.requests.get(delivery.sessionId, `/api/agent/chief/reports/${encodeURIComponent(params.id)}`, signal);
 		if (original.isError) return workflowToolResult(original);
 		const report = original.body;
 		if (!isChiefReport(report) || report.id !== params.id) {
@@ -109,7 +110,7 @@ export const CHIEF_RESEND_REPORT_TOOL: ToolDeclaration<ReportState> = {
 		const result = await state.requests.postConfirmed(delivery.sessionId, `${route}/resend`, {}, {
 			title: "重发原 chief 报告？（重新批准本次重发）",
 			message: `仅重发以下原 ID 和原内容，不新建或修改报告。已接收时只反馈接收事实，不再次处理；接收不是呈现、已读或验收。\n\n原报告：\n${JSON.stringify(report, null, 2)}`,
-		}, delivery.signal, delivery.confirm);
+		}, signal, delivery.confirm);
 		if (result.notSent) {
 			const detail = result.body && typeof result.body === "object" ? result.body : {};
 			return workflowToolResult({ ...result, body: { ...detail, saved: true, report, sent: false,

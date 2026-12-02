@@ -1,4 +1,5 @@
 import { defineExtension } from "../../../framework/interface";
+import { chatCredentials, openChatConnection } from "../../../extensions/chat-connection";
 import { WorkflowRequests } from "../../../extensions/workflow-chat/common/requests";
 import { ManagerActions } from "../../../extensions/workflow-chat/manager-chat/shared-logic/actions";
 import { NodeReports } from "../../../extensions/workflow-chat/node-chat/shared-logic/report";
@@ -27,10 +28,12 @@ export function businessRoles(endpoint: string) {
 		session: { sessionId, kind: "main", unavailable: [] },
 	});
 	requests.start(sessionId);
+	const chatId = "business-chat";
+	const authority = openChatConnection(chatCredentials(chatId, "business-test-token"));
 	return {
-		sessionId,
+		sessionId, chatId,
 		manager: new ManagerActions(requests),
 		node: new NodeReports(requests),
-		close: () => requests!.close(),
+		close() { authority.close(); requests!.close(); },
 	};
 }

@@ -1,4 +1,5 @@
 import { connect, createServer, type Socket } from "node:net";
+import { nativeRegistrationFile, setNativeRegistrationFile } from "./native-chat-fixture";
 
 export interface CollectConnection {
 	readonly head: string;
@@ -81,14 +82,17 @@ export async function collectTransport(endpoint: string) {
 	await ready.promise;
 	const address = server.address();
 	if (!address || typeof address === "string") throw new Error("No TCP observer port");
+	const observerEndpoint = `http://127.0.0.1:${address.port}`;
+	setNativeRegistrationFile(observerEndpoint, nativeRegistrationFile(endpoint));
 	return {
-		endpoint: `http://127.0.0.1:${address.port}`, calls,
+		endpoint: observerEndpoint, calls,
 		nextCollect() {
 			const waiting = Promise.withResolvers<CollectConnection>();
 			waiters.push(waiting.resolve);
 			return waiting.promise;
 		},
 		async close() {
+			setNativeRegistrationFile(observerEndpoint, undefined);
 			for (const socket of sockets) socket.destroy();
 			const closed = Promise.withResolvers<void>();
 			server.close(error => error ? closed.reject(error) : closed.resolve());

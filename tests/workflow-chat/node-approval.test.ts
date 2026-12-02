@@ -37,8 +37,8 @@ test("auto approve binds frozen backend execution without a report or native con
 		expect(result.isError).toBe(false);
 		expect(result.details).toMatchObject({ body: { approved: true, approvalSource: "auto" } });
 		expect(scene.calls).toEqual([
-			{ path: "/api/workflow/node/context", body: { sessionId: "business-native-session" } },
-			{ path: "/api/workflow/node/approve", body: { sessionId: "business-native-session", executionId: "execution-original", source: "auto" } },
+			{ path: "/api/workflow/node/context", body: { chatId: "business-chat" } },
+			{ path: "/api/workflow/node/approve", body: { chatId: "business-chat", executionId: "execution-original", source: "auto" } },
 		]);
 		const schema = NODE_TOOLS.find(tool => tool.name === "approve")!.parameters;
 		expect(schema).toEqual({ type: "object", properties: {}, additionalProperties: false });
@@ -138,14 +138,14 @@ test("manual Yes submits captured original execution and preserves stale refusal
 		expect(preview.message).toBe(question);
 		// The manual budget differs from both the deployment default and the report budget.
 		expect(preview).toMatchObject({ timeoutMs: 45000, notifyOnWait: true });
-		expect(scene.calls).toEqual([{ path: "/api/workflow/node/context", body: { sessionId: "business-native-session" } }]);
+		expect(scene.calls).toEqual([{ path: "/api/workflow/node/context", body: { chatId: "business-chat" } }]);
 		const failure = { code: "approval-execution-stale", message: "execution-original is no longer current" };
 		scene.response(failure, 409);
 		answer.resolve(true);
 		expect(await pending).toMatchObject({ isError: true, details: { body: failure } });
 		expect(scene.calls).toEqual([
-			{ path: "/api/workflow/node/context", body: { sessionId: "business-native-session" } },
-			{ path: "/api/workflow/node/approve", body: { sessionId: "business-native-session", executionId: "execution-original", source: "manual" } },
+			{ path: "/api/workflow/node/context", body: { chatId: "business-chat" } },
+			{ path: "/api/workflow/node/approve", body: { chatId: "business-chat", executionId: "execution-original", source: "manual" } },
 		]);
 	} finally { answer.resolve(false); scene.close(); }
 });

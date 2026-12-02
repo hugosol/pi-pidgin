@@ -5,6 +5,7 @@ import { REPO_ROOT } from "../../harness-dock/baseline";
 import { buildSessionEnv } from "../../harness-dock/env";
 import { resolvePiCli, startPiRun } from "../../harness-dock/pi-session";
 import { promptDock } from "./prompt-dock";
+import { deployRoleAdmission } from "./native-chat-fixture";
 
 /** Real no-UI host modes, not a replacement confirmation implementation. */
 export async function headlessTool(host: "omp" | "pi", endpoint: string, role: "node" | "chief" | "chief-report", params: unknown,
@@ -54,7 +55,7 @@ export async function headlessTool(host: "omp" | "pi", endpoint: string, role: "
 		// not a substitute: its real extension dialog capability can be present.
 		const argv = [...run.cli.command, "--mode", "json", "--print", "--no-extensions",
 			...(host === "pi" ? ["--no-mcp"] : ["--no-lsp", "--no-pty", "--no-skills", "--no-rules", "--no-context-files", "--no-title", "--thinking", "off"]),
-			"-e", join(deployment, `entrypoints/${host}-auto/${role === "chief-report" ? role : `${role}-chat`}.ts`), "--model", run.selector,
+			"-e", deployRoleAdmission(deployment, endpoint), "-e", join(deployment, `entrypoints/${host}-auto/${role === "chief-report" ? role : `${role}-chat`}.ts`), "--model", run.selector,
 			"--session-dir", run.root.sessionDir, "Call report once, do not retry."];
 		const child = Bun.spawn(argv, {
 			cwd: run.root.workDir, stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: 90000,

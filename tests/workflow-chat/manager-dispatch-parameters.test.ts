@@ -13,9 +13,9 @@ test("P10 dispatch sends literal nodes and rejects identity and inapplicable fie
 	} });
 	const dock = await managerDock(`http://127.0.0.1:${server.port}`);
 	try {
-		const sessionId = await dock.nativeId();
+		const chatId = `fixture-chat-${await dock.nativeId()}`;
 		expect(await dock.call({ action: "dispatch", nodes: ["A", "C"] })).toEqual(response);
-		expect(calls).toEqual([{ path: "/api/workflow/manager/dispatch", body: { sessionId, nodes: ["A", "C"] } }]);
+		expect(calls).toEqual([{ path: "/api/workflow/manager/dispatch", body: { chatId, nodes: ["A", "C"] } }]);
 		for (const extra of [{ sessionId: "forged" }, { runId: "forged" }, { executionId: "forged" }, { chat: { sessionId: "forged" } }, { nodeId: "B" }, { reason: "not applicable" }, { confirmed: true }, { finding: "created" }]) {
 			expect(await dock.call({ action: "dispatch", nodes: ["B"], ...extra }, true)).toMatch(/Validation failed|parameters|不接受/);
 		}
@@ -24,9 +24,9 @@ test("P10 dispatch sends literal nodes and rejects identity and inapplicable fie
 		expect(calls).toHaveLength(1);
 		const zoneIds = { A: "created/project-a", C: "created/project-c" };
 		expect(await dock.call({ action: "dispatch", nodes: ["A", "C"], zoneIds })).toEqual(response);
-		expect(calls[1]).toEqual({ path: "/api/workflow/manager/dispatch", body: { sessionId, nodes: ["A", "C"], zoneIds } });
+		expect(calls[1]).toEqual({ path: "/api/workflow/manager/dispatch", body: { chatId, nodes: ["A", "C"], zoneIds } });
 		expect(await dock.call({ action: "retry", nodeId: "A", confirmed: true, reason: "Checked prior effects", zoneId: "created/retry-a" })).toEqual(response);
-		expect(calls[2]).toEqual({ path: "/api/workflow/manager/retry", body: { sessionId, nodeId: "A", confirmed: true, reason: "Checked prior effects", zoneId: "created/retry-a" } });
+		expect(calls[2]).toEqual({ path: "/api/workflow/manager/retry", body: { chatId, nodeId: "A", confirmed: true, reason: "Checked prior effects", zoneId: "created/retry-a" } });
 		expect(await dock.call({ action: "recover", nodeId: "A", confirmed: true, reason: "Original execution", zoneId: "forbidden" }, true)).toMatch(/Validation failed|parameters|不接受/);
 		expect(calls).toHaveLength(3);
 	} finally { await dock.close(); server.stop(true); }

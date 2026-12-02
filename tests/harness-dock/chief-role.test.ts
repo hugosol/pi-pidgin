@@ -1,8 +1,29 @@
 import { expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { workflowBackend } from "../workflow-chat/support/backend";
+import { workflowBackend, type WorkflowBackendFixture } from "../workflow-chat/support/backend";
 import { chiefDock, type ChiefDock } from "../workflow-chat/support/chief-dock";
+
+async function startChief(backend: WorkflowBackendFixture, dock: ChiefDock, host: "omp" | "pi") {
+	const { data } = await dock.state();
+	if (!data || typeof data !== "object" || !("sessionId" in data) || typeof data.sessionId !== "string") throw new Error("Native chief session is missing");
+	const cwd = backend.root.path;
+	await backend.post("/api/zones", { id: "chief/authority", path: cwd });
+	const name = `${host} definition chief`;
+	const created = await backend.post("/api/tasks", { name, taskType: "chief", agent: host, chatName: "{chat.no}", model: "default", prompt: "" });
+	const taskId = created.tasks.find((task: { name: string }) => task.name === name).id;
+	writeFileSync(join(cwd, "behavior.json"), JSON.stringify({ native_session: { source: `herdr:${host}`, agent: host, kind: "id", value: data.sessionId }, native_cwd: cwd }));
+	const preview = await backend.post("/api/chats/preview", { zone: "chief/authority", taskId });
+	const launch = await backend.post("/api/chats", { zone: "chief/authority", taskId, chatNo: preview.chatNo });
+	const deadline = performance.now() + 20_000;
+	while (performance.now() < deadline) {
+		const state = await fetch(`${backend.endpoint}/api/chats/${launch.id}`).then(response => response.json());
+		if (state.stage === "succeeded") return;
+		if (state.stage === "failed") throw new Error(JSON.stringify(state));
+		await Bun.sleep(25); // Poll the separate backend process's actual startup state.
+	}
+	throw new Error("Managed test chief did not become ready");
+}
 
 // Approved S3 development seam, not P7/P8 cross-repository acceptance.
 // Source: ticket 06 requires a real native role independent of Suite and existing
@@ -14,10 +35,11 @@ for (const host of ["omp", "pi"] as const) {
 	const backend = await workflowBackend();
 	let dock: ChiefDock | undefined;
 	try {
-		const created = await backend.post("/api/tasks", { name: "chief-lookup-task", taskType: "normal", agent: "omp", chatName: "{chat.id}", model: "default", thinking: "default", skill: null, prompt: "Independent definition lookup fixture" });
+		const created = await backend.post("/api/tasks", { name: "chief-lookup-task", taskType: "normal", agent: "omp", chatName: "{chat.no}", model: "default", thinking: "default", skill: null, prompt: "Independent definition lookup fixture" });
 		const task = created.tasks.find((item: { name: string }) => item.name === "chief-lookup-task");
 		writeFileSync(join(backend.root.path, "bots", "chief-lookup.json"), JSON.stringify({ id: "chief-lookup", name: "Lookup evidence", when: "Use for independent chief lookup evidence", plan_guide: "", node_guide: "", task_id: task.id }));
 		dock = await chiefDock(host, backend.endpoint);
+		await startChief(backend, dock, host);
 		const result = await dock.call({ kind: "bots" });
 		expect(result.isError).toBe(false);
 		expect(result.details.httpStatus).toBe(200);
@@ -48,11 +70,12 @@ for (const host of ["omp", "pi"] as const) {
 		const backend = await workflowBackend();
 		let dock: ChiefDock | undefined;
 		try {
-			const created = await backend.post("/api/tasks", { name: "chief-target", taskType: "normal", agent: "omp", chatName: "{chat.id}", model: "default", thinking: "default", skill: null, prompt: "TARGET-DEFINITION-BUSINESS-GUIDANCE" });
+			const created = await backend.post("/api/tasks", { name: "chief-target", taskType: "normal", agent: "omp", chatName: "{chat.no}", model: "default", thinking: "default", skill: null, prompt: "TARGET-DEFINITION-BUSINESS-GUIDANCE" });
 			const task = created.tasks.find((item: { name: string }) => item.name === "chief-target");
 			writeFileSync(join(backend.root.path, "maps", "chief flow.json"), JSON.stringify({ title: "CHIEF-MAP-TARGET", description: "Independent map", input_requirements: "Named source required", nodes: {} }));
 			await backend.post("/api/zones", { id: "chief/explicit-worker", path: backend.root.workDir });
 			dock = await chiefDock(host, backend.endpoint);
+			await startChief(backend, dock, host);
 			const detail = await dock.call({ kind: "tasks", id: task.id });
 			expect(detail).toMatchObject({ isError: false, details: { httpStatus: 200, body: { task: { id: task.id, prompt: "TARGET-DEFINITION-BUSINESS-GUIDANCE" } } } });
 			const tasks = await dock.call({ kind: "tasks" });
@@ -74,6 +97,7 @@ for (const host of ["omp", "pi"] as const) {
 		let dock: ChiefDock | undefined;
 		try {
 			dock = await chiefDock(host, backend.endpoint);
+			await startChief(backend, dock, host);
 			const missing = await dock.call({ kind: "tasks", id: "absent-chief-target" });
 			expect(missing).toMatchObject({ isError: true, details: { httpStatus: 404, body: { code: "task-not-found" } } });
 			const invalid = await dock.call({ kind: "bots", sessionId: "forged-chief" });

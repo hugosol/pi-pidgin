@@ -9,28 +9,41 @@
  * queue is observed at the extension seam in `heartbeat.test.ts`.
  */
 import { describe, expect, test } from "bun:test";
-import type { PushEnvelope, PushOutcome } from "../../extensions/connect-bot/shared-logic/panel/client";
+import type { ChatEvent, PushOutcome } from "../../extensions/connect-bot/shared-logic/panel/client";
 import { OUTBOX_LIMIT, Outbox, OutboxFlusher } from "../../extensions/connect-bot/shared-logic/panel/outbox";
 
 /** The queue's bound, as the contract fixes it. */
 const LIMIT = 16;
 
 type AgentState = "idle" | "working" | "awaiting-input";
-const heartbeat = (value: AgentState = "working"): PushEnvelope => ({ sessionId: "s", kind: "heartbeat", data: { value } });
+const heartbeat = (value: AgentState = "working"): ChatEvent => ({ chatId: "chat", kind: "heartbeat", data: { value } });
 
 /** Same-session protocol values may recur; object identity still distinguishes every queued item. */
-function expectSequence(actual: PushEnvelope[], expected: PushEnvelope[]): void {
+function expectSequence(actual: ChatEvent[], expected: ChatEvent[]): void {
 	expect(actual).toEqual(expected);
 	for (const [index, envelope] of expected.entries()) expect(actual[index]).toBe(envelope);
 }
-const state = (value: string): PushEnvelope => ({ sessionId: "s", kind: "state", data: { value } });
+const state = (value: string): ChatEvent => ({ chatId: "chat", kind: "state", data: { value } });
 
 /** A 2xx answer, as the wire client reports one. */
 const accepted: PushOutcome = { ok: true, status: 200, body: { outcome: "accepted" } };
 
+test("replaceable traffic cannot evict pending native session records", () => {
+	const queue = new Outbox(2);
+	const first: ChatEvent = { chatId: "chat", kind: "session", data: { sessionId: "native-first" } };
+	const second: ChatEvent = { chatId: "chat", kind: "session", data: { sessionId: "native-second" } };
+	const third: ChatEvent = { chatId: "chat", kind: "session", data: { sessionId: "native-third" } };
+	queue.push(first);
+	queue.push(heartbeat());
+	queue.push(second);
+	queue.push(state("working"));
+	queue.push(third);
+	expect(drain(queue)).toEqual([first, second, third]);
+});
+
 /** Drains a bare queue the way the flusher does, into the order it would send. */
-function drain(outbox: Outbox): PushEnvelope[] {
-	const sent: PushEnvelope[] = [];
+function drain(outbox: Outbox): ChatEvent[] {
+	const sent: ChatEvent[] = [];
 	for (let envelope = outbox.shift(); envelope !== undefined; envelope = outbox.shift()) sent.push(envelope);
 	return sent;
 }
@@ -41,15 +54,15 @@ function drain(outbox: Outbox): PushEnvelope[] {
  * how fast the loop runs.
  */
 function scriptedPanel(): {
-	readonly sent: PushEnvelope[];
+	readonly sent: ChatEvent[];
 	readonly maxInFlight: () => number;
-	readonly send: (envelope: PushEnvelope) => Promise<PushOutcome>;
+	readonly send: (envelope: ChatEvent) => Promise<PushOutcome>;
 	/** Answers the nth send with a 2xx. */
 	accept(index: number): void;
 	/** Ends the nth send the way a failed request does: a reject. */
 	fail(index: number): void;
 } {
-	const sent: PushEnvelope[] = [];
+	const sent: ChatEvent[] = [];
 	const pending: Array<{ readonly resolve: () => void; readonly reject: (reason: unknown) => void }> = [];
 	let inFlight = 0;
 	let peak = 0;

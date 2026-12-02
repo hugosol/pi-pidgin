@@ -145,7 +145,7 @@ These two steps are shared by every extension's cutover. Run them once, with the
 repeat the restart after any of these changes:
 
 1. Add the new discovery root: add an entry for
-   `E:/Developer/myhub/my-agent-toolkit/entrypoints/omp` to the `extensions:` list of the formal agent
+   `E:/Developer/myhub/pi-pidgin/entrypoints/omp` to the `extensions:` list of the formal agent
    configuration `~/.omp/agent/config.yml`. That one root carries one thin entrypoint per migrated
    extension (`codebase-tools.ts`, `connect-bot.ts`), so it is added once for both cutovers.
 2. Restart the harness as a whole process — there is no hot reload and the discovery root is

@@ -29,7 +29,7 @@ import type { StartupDelivery } from "../../../../framework/interface";
 import { publishFeedback } from "../feedback";
 import { commandGate } from "./guard";
 import type { ManagedTimers } from "../managed-timer";
-import type { PanelRegistrations } from "../panel/registration";
+import type { LaunchAdmission, PanelRegistrations } from "../panel/registration";
 import type { SessionFacts } from "../session/session";
 
 /** What this command needs from the harness assembly that assembled it. */
@@ -63,6 +63,7 @@ export interface ConnectBotActivationSession {
 	readonly sessionFacts: SessionFacts;
 	readonly managedTimers: ManagedTimers;
 	readonly canAcceptInput: CanAcceptInput;
+	readonly launch?: LaunchAdmission | undefined;
 }
 
 /**
@@ -72,10 +73,12 @@ export interface ConnectBotActivationSession {
  * intent. Both reach the same gate and the same registration queue, so the register, the receipt,
  * the heartbeat and the feedback cannot diverge between the two reasons the connection begins.
  */
+export type ConnectBotActivation = Pick<StartupDelivery, "owner" | "hasUI" | "feedback" | "capability">;
+
 export interface ConnectBotCommand {
 	readonly command: DirectedCommandImplementation;
 	/** Realizes the startup policy's enabling intent through the command's own activation. */
-	enable(delivery: StartupDelivery, session: ConnectBotActivationSession): void;
+	enable(delivery: ConnectBotActivation, session: ConnectBotActivationSession): void;
 }
 
 /**
@@ -132,7 +135,7 @@ export function createConnectBotCommand(
 		const gate = admit(delivery);
 		if (!gate.allowed) return;
 		registrations.activate(
-			{ feedback: delivery.feedback, capability: delivery.capability, canAcceptInput: session.canAcceptInput },
+			{ feedback: delivery.feedback, capability: delivery.capability, canAcceptInput: session.canAcceptInput, ...(session.launch ? { launch: session.launch } : {}) },
 			gate.ownerKey,
 			session.sessionFacts,
 			session.managedTimers,
@@ -140,7 +143,7 @@ export function createConnectBotCommand(
 	};
 
 	return {
-		enable(delivery: StartupDelivery, session: ConnectBotActivationSession): void {
+		enable(delivery: ConnectBotActivation, session: ConnectBotActivationSession): void {
 			enable(delivery, session);
 		},
 		command: {

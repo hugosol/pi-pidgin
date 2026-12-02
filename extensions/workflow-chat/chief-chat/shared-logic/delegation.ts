@@ -21,11 +21,13 @@ export async function delegate(requests: WorkflowRequests, params: unknown, deli
 	// substitute this operation's inputs while its resolved preview awaits approval.
 	const { output_rule: outputRule, ...input }: Record<string, unknown> = JSON.parse(JSON.stringify(params));
 	if (outputRule !== undefined) input.outputRule = outputRule;
-	const preview = await requests.post(delivery.sessionId, "/api/chief/delegations/preview", input, delivery.signal);
+	const interaction = requests.interaction(delivery.sessionId, delivery.signal);
+	const signal = interaction?.signal ?? AbortSignal.abort();
+	const preview = await requests.post(delivery.sessionId, "/api/chief/delegations/preview", input, signal);
 	if (preview.isError) return workflowToolResult(preview);
 	const body = preview.body;
 	if (!record(body) || !text(body.previewId) || !record(body.facts) || !record(body.facts.request)
-		|| !isDeepStrictEqual({ outputRule: [], ...body.facts.request }, { ...input, outputRule: outputRule ?? [], sessionId: delivery.sessionId })
+		|| !isDeepStrictEqual({ outputRule: [], ...body.facts.request }, { ...input, outputRule: outputRule ?? [], chatId: interaction?.chatId })
 		|| !record(body.facts.bot) || !record(body.facts.task) || !text(body.facts.cwd) || !text(body.facts.name)
 		|| !Array.isArray(body.facts.materials) || !text(body.facts.prompt)
 		|| ("managerTaskId" in input && !record(body.facts.map))) {
@@ -34,7 +36,7 @@ export async function delegate(requests: WorkflowRequests, params: unknown, deli
 	const result: WorkflowResponse = await requests.postConfirmed(delivery.sessionId, "/api/chief/delegations", { previewId: body.previewId }, {
 		title: "确认 Bot 委派启动",
 		message: `请核对本次完整解析事实（Bot、Task/Map、manager、zone 绑定、材料、实际输入）：\n${JSON.stringify(body.facts, null, 2)}\n\n批准仅授权此预览的一次启动，不表示业务完成。目标或位置含义变化时后端拒绝，需用户重新要求后再次预览与确认。聊天中的同意不能替代本次原生批准。`,
-	}, delivery.signal, delivery.confirm);
+	}, signal, delivery.confirm);
 	if (!result.isError && !result.notSent && (!record(result.body) || !text(result.body.id)
 		|| ("managerTaskId" in input ? result.httpStatus !== 201 || !record(result.body.run) : result.httpStatus !== 202 || !text(result.body.stage)))) {
 		return workflowToolResult({ isError: true, httpStatus: result.httpStatus, body: {

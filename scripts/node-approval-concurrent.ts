@@ -1,7 +1,7 @@
 /** Ticket 10 S2 mechanical acceptance only. Open an invocation-owned native
  * history through the installed host's public switch_session, then invoke the
- * shipped approve tool concurrently with its original native process. No ID is
- * forged, no private tool implementation is imported, and no backend is faked.
+ * shipped approve tool concurrently with its original native process. A fresh
+ * manual Chat cannot inherit that process's execution. No token is shared.
  */
 import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -9,6 +9,7 @@ import { ControlledSession } from "../tests/harness-dock/session";
 import { PiSession, resolvePiCli } from "../tests/harness-dock/pi-session";
 import { resolveInstalledOmp } from "../tests/harness-dock/installed-omp";
 import { createRunRoot } from "../tests/harness-dock/run-root";
+import { connectNativeChat } from "../tests/workflow-chat/support/connect-native";
 
 const configPath = process.argv[2];
 if (!configPath) throw new Error("Supply the explicit owned concurrent invocation JSON");
@@ -24,8 +25,9 @@ if (!header?.cwd || !existsSync(header.cwd)) throw new Error("Owned native histo
 // OMP RPC refuses a cross-cwd switch without an interactive cwd decision.
 // Start in the actual owned session cwd instead of manufacturing another identity.
 const root = { ...ownedRoot, workDir: header.cwd };
-const env = Object.fromEntries(["HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"].map(name => [name, root.path]));
+const env: Record<string, string | undefined> = Object.fromEntries(["HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"].map(name => [name, root.path]));
 env.OMP_CODING_AGENT_DIR = root.agentDir;
+for (const key of ["HERDR_BOT_LAUNCH_ID", "HERDR_BOT_LAUNCH_TARGET_ID", "HERDR_BOT_CONNECT_BOT_ENTRYPOINT"]) env[key] = undefined;
 for (const name of ["models.json", "models.yml", "settings.json", "config.yml"]) {
 	const source = join(config.agent, name);
 	if (existsSync(source)) copyFileSync(source, join(root.agentDir, name));
@@ -35,15 +37,16 @@ writeFileSync(join(root.agentDir, "settings.json"), JSON.stringify({ sessionDir:
 let session: ControlledSession | PiSession | undefined;
 const evidence: Record<string, unknown> = { scope: "Controlled provider; actual installed native Session and shipped approve tool", config, root: root.path, passed: false, cleanupErrors: [] };
 try {
-	const entry = join(config.deployment, `entrypoints/${config.host}-auto/node-chat.ts`);
+	const entries = [join(config.deployment, `entrypoints/${config.host}/connect-bot.ts`), join(config.deployment, `entrypoints/${config.host}-auto/node-chat.ts`)];
 	session = config.host === "omp"
-		? await ControlledSession.start({ harness: await resolveInstalledOmp(), runRoot: root, extensions: [entry], model: "ticket10/mechanical", env })
-		: await PiSession.start({ cli: resolvePiCli(), runRoot: root, entrypoint: entry, selector: "ticket10/mechanical", env });
+		? await ControlledSession.start({ harness: await resolveInstalledOmp(), runRoot: root, extensions: entries, model: "ticket10/mechanical", env })
+		: await PiSession.start({ cli: resolvePiCli(), runRoot: root, entrypoint: entries, selector: "ticket10/mechanical", env });
 	const switched = await session.request({ type: "switch_session", sessionPath: config.session });
 	if (!switched.success || (switched.data as { cancelled?: boolean } | undefined)?.cancelled) throw new Error(`Native session switch refused: ${JSON.stringify(switched)}`);
 	const state = await session.request({ type: "get_state" });
 	const nativeId = (state.data as { sessionId?: unknown } | undefined)?.sessionId;
 	if (nativeId !== config.sessionId) throw new Error(`Actual recovered Session identity differs: ${JSON.stringify(state)}`);
+	await connectNativeChat(session);
 	evidence.state = state;
 	evidence.argv = session.argv;
 	writeFileSync(join(config.evidence, "ready.json"), JSON.stringify({ nativeId, state, argv: session.argv }));
@@ -59,6 +62,14 @@ try {
 	const results = session.frames().filter(frame => frame.type === "tool_execution_end");
 	if (results.length !== 1) throw new Error(`Expected one actual concurrent native result: ${JSON.stringify(results)}`);
 	evidence.results = results;
+	const result = results[0]?.result;
+	const details = result && typeof result === "object" && "details" in result ? result.details : undefined;
+	const body = details && typeof details === "object" && "body" in details ? details.body : undefined;
+	if (!details || typeof details !== "object" || !("httpStatus" in details) || details.httpStatus !== 403
+		|| !body || typeof body !== "object" || !("code" in body) || body.code !== "node-unassociated") {
+		throw new Error("Fresh Chat unexpectedly inherited the original execution's approval authority");
+	}
+	evidence.freshChatRefusal = { httpStatus: details.httpStatus, code: body.code };
 	evidence.passed = true;
 } catch (error) {
 	evidence.error = error instanceof Error ? error.stack : String(error);

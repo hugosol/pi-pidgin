@@ -13,7 +13,7 @@ test("P10/P11 manager auto status uses its native identity and preserves backend
 	const dock = await managerDock(`http://127.0.0.1:${server.port}`);
 	try {
 		expect(await dock.call({ action: "status" })).toEqual(facts);
-		expect(calls).toEqual([{ path: "/api/workflow/manager/status", body: { sessionId: await dock.nativeId() } }]);
+		expect(calls).toEqual([{ path: "/api/workflow/manager/status", body: { chatId: `fixture-chat-${await dock.nativeId()}` } }]);
 		const first = dock.capture.requests()[0]?.json as { tools: { function: { name: string; parameters: { properties: Record<string, unknown> } } }[] };
 		expect(first.tools.some(tool => tool.function.name === "run")).toBe(true);
 		expect(first.tools.some(tool => tool.function.name === "report")).toBe(false);

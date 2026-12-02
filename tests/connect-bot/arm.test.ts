@@ -17,7 +17,10 @@ import {
 	EVENTS_PATH,
 	type PanelRequest,
 	setPanelRequestForTest,
-} from "../../extensions/connect-bot/shared-logic/panel/client";
+	envelopeOf,
+	registered,
+	cleanupPanelTest,
+} from "./support/panel-protocol";
 import { connectBotConfig } from "../../extensions/connect-bot/shared-logic/panel/config";
 import { botSessions } from "../../extensions/connect-bot/shared-logic/session/session";
 import type { HttpRequestOptions, HttpRequestResult } from "../../framework/interface/general/http";
@@ -47,39 +50,7 @@ interface Request {
 const panelAnswer = (status: number, body: unknown): HttpRequestResult =>
 	({ ok: true as const, response: new Response(JSON.stringify(body), { status }) });
 
-/** The registered receipt a reachable panel answers a `register` with. */
-const registered = (onlineCount: number) => ({ outcome: "registered", onlineCount });
 
-/**
- * The envelope fields a test reads off the wire: the two strings the contract's envelope always
- * carries, and the body, which stays `unknown` because it is what a test compares against a
- * literal. The parsed body is narrowed field by field before anything is read, so a mistyped field
- * fails here rather than silently comparing `undefined`.
- */
-interface WireEnvelope {
-	readonly sessionId: string;
-	readonly kind: string;
-	readonly data?: unknown;
-}
-
-/** Reads one sent request body as the `{sessionId, kind, data?}` envelope the contract fixes. */
-function envelopeOf(request: Request): WireEnvelope {
-	const parsed: unknown = JSON.parse(request.init.body ?? "");
-	if (parsed === null || typeof parsed !== "object") {
-		throw new Error("connect-bot sent a body that is not an object");
-	}
-	if (!("sessionId" in parsed) || typeof parsed.sessionId !== "string") {
-		throw new Error("the envelope carries no session id");
-	}
-	if (!("kind" in parsed) || typeof parsed.kind !== "string") {
-		throw new Error("the envelope carries no kind");
-	}
-	return {
-		sessionId: parsed.sessionId,
-		kind: parsed.kind,
-		data: "data" in parsed ? parsed.data : undefined,
-	};
-}
 
 /** Records every request and answers with `answer`. */
 function panel(answer: () => Promise<HttpRequestResult>): { readonly requests: Request[]; readonly request: PanelRequest } {
@@ -129,6 +100,8 @@ function scriptedPanel(answers: ReadonlyArray<() => Promise<HttpRequestResult>>)
 	};
 }
 
+afterEach(cleanupPanelTest);
+
 /** Fake timers are per-file state: a failure case must not leave them installed for the next. */
 afterEach(() => {
 	jest.useRealTimers();
@@ -161,7 +134,7 @@ describe("native Pi registration facts", () => {
 			expect(envelopeOf(requests[0]!)).toEqual({
 				sessionId: "pi-native-registration",
 				kind: "register",
-				data: { cwd: "E:/work/pi-native", agentType: "pi", sessionName: "omp", model: "omp" },
+				data: { cwd: "E:/work/pi-native", agentType: "pi", sessionName: "omp", model: "omp", pid: process.pid },
 			});
 		} finally {
 			await command.handler("off", ctx);
@@ -195,7 +168,7 @@ describe("an empty argument arms this session (E2, E17, E18)", () => {
 		expect(JSON.parse(requests[0]?.init.body ?? "")).toEqual({
 			sessionId: "arm-1",
 			kind: "register",
-			data: { cwd: "E:/work/alpha", agentType: "omp", sessionName: "alpha", model: "deepseek" },
+			data: { cwd: "E:/work/alpha", agentType: "omp", sessionName: "alpha", model: "deepseek", pid: process.pid },
 		});
 
 		// The receipt's online count is what the operator is told, and the area shows the marker.
@@ -221,7 +194,7 @@ describe("an empty argument arms this session (E2, E17, E18)", () => {
 
 		const envelope = JSON.parse(requests[0]?.init.body ?? "") as Record<string, unknown>;
 		expect(Object.keys(envelope).sort()).toEqual(["data", "kind", "sessionId"]);
-		expect(envelope.data).toEqual({ cwd: "E:/work/empty", agentType: "omp" });
+		expect(envelope.data).toEqual({ cwd: "E:/work/empty", agentType: "omp", pid: process.pid });
 	});
 });
 
@@ -334,13 +307,8 @@ describe("a session that never armed does nothing at all (E5)", () => {
 	});
 });
 
-describe("running the command again on an armed session re-registers it (E3, story 63)", () => {
-	/**
-	 * The runs in every test here happen while this session already believes it is armed — the
-	 * panel restarted in between, so its row is gone. The command is what reconnects, and it does
-	 * so by asking the panel again rather than by doing nothing.
-	 */
-	test("a repeat after a panel restart re-sends `register` for the same session and never an `unregister`", async () => {
+describe("running connect while connected keeps the current admission", () => {
+	test("a repeat does not register, unregister, or send initial state again", async () => {
 		const { requests, request } = panel(async () => panelAnswer(200, registered(2)));
 		const double = bound(request);
 		const ctx = double.context({ sessionId: "reregister-1", cwd: "E:/work/reconnect", model: "deepseek" });
@@ -349,45 +317,26 @@ describe("running the command again on an armed session re-registers it (E3, sto
 		double.run("connect-bot", "", ctx);
 		await first;
 
-		const second = double.nextNotification();
 		double.run("connect-bot", "", ctx);
-		await second;
-
-		// Two register requests for the one session and no unregister between them: the panel's row
-		// is refreshed in place, never taken away and added back. Each arm carries its own state
-		// report behind it, which is what the re-registered row is told.
 		const envelopes = requests.map(envelopeOf);
-		expect(envelopes.map(envelope => envelope.kind)).toEqual(["register", "state", "register", "state"]);
-		expect(envelopes.map(envelope => envelope.sessionId)).toEqual([
-			"reregister-1",
-			"reregister-1",
-			"reregister-1",
-			"reregister-1",
-		]);
-		// The repeat sends the same body: it is one re-registration of one session, not a second one.
-		expect(envelopes[2]?.data).toEqual({ cwd: "E:/work/reconnect", agentType: "omp", model: "deepseek" });
+		expect(envelopes.map(envelope => envelope.kind)).toEqual(["register", "state"]);
+		expect(envelopes[0]?.sessionId).toBe("reregister-1");
+		expect(envelopes[1]?.chatId).toBe("test-chat");
 
 		// This owner keeps exactly the one record, naming the one session it registered.
 		expect(botSessions.get(ownerKey("reregister-1"))?.sessionId).toBe("reregister-1");
 	});
 
-	test("the repeat after a panel restart reports the panel's own count and never empties the marker area", async () => {
+	test("the repeat preserves one marker and one heartbeat", async () => {
 		const { request } = panel(async () => panelAnswer(200, registered(3)));
 		const double = bound(request);
 		const ctx = double.context({ sessionId: "reregister-2", cwd: "E:/work/reconnect" });
 
-		for (let attempt = 1; attempt <= 2; attempt += 1) {
-			const announced = double.nextNotification();
-			double.run("connect-bot", "", ctx);
-			await announced;
-		}
-
-		// The count is the panel's answer, not something this extension accumulated: re-registering
-		// cannot grow it, so both runs report the same number.
-		expect(double.notifications).toEqual([
-			"已接入 herdr-bot 面板（当前 3 个在线会话）",
-			"已接入 herdr-bot 面板（当前 3 个在线会话）",
-		]);
+		const announced = double.nextNotification();
+		double.run("connect-bot", "", ctx);
+		await announced;
+		double.run("connect-bot", "", ctx);
+		expect(double.notifications).toEqual(["已接入 herdr-bot 面板（当前 3 个在线会话）"]);
 		// No write of the repeat ever takes the marker line out of the area.
 		expect(double.widgets.length).toBeGreaterThanOrEqual(1);
 		expect(double.widgets.every(write => write.lines?.join("") === MARKER_TEXT)).toBe(true);
@@ -471,12 +420,11 @@ describe("an arm that fails leaves nothing behind and can be retried (E4, story 
 		expect(double.notifications).toEqual([ARM_FAILED]);
 	});
 
-	test("a re-register the panel refuses takes an armed session back to unarmed", async () => {
+	test("an invalid connection token disarms without registering again", async () => {
 		jest.useFakeTimers();
 		const { requests, request } = scriptedPanel([
 			async () => panelAnswer(200, registered(4)),
-			// The panel restarted and this session is unknown to it: the re-register is refused.
-			async () => panelAnswer(404, { error: "unknown-session" }),
+			async () => panelAnswer(401, { code: "invalid-chat-credentials" }),
 		]);
 		const double = bound(request);
 		const sessionId = "reregister-refused";
@@ -489,15 +437,10 @@ describe("an arm that fails leaves nothing behind and can be retried (E4, story 
 		const timersWhileArmed = double.timers.length;
 
 		const refused = double.nextNotification();
-		double.run("connect-bot", "", ctx);
+		double.timers[0]?.callback();
 		await refused;
 
-		// Still register-only: the refused attempt sends its register and nothing else, and the
-		// operator reads the reconnect attempt's own failure.
-		expect(requests.map(request => envelopeOf(request).kind)).toEqual(["register", "state", "register"]);
-		expect(double.notifications).toEqual(["已接入 herdr-bot 面板（当前 4 个在线会话）", ARM_FAILED]);
-		// A failed re-arm leaves the session unarmed, exactly as the first arm's failure would: the
-		// marker line is removed from the area and the record is dropped.
+		expect(requests.map(request => envelopeOf(request).kind)).toEqual(["register", "state", "heartbeat"]);
 		expect(double.widgets[double.widgets.length - 1]).toEqual({
 			key: MARKER_AREA_KEY,
 			lines: undefined,

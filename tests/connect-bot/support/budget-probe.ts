@@ -115,19 +115,12 @@ function recordConfigurationFrom(path: string): void {
 	ompAdapter(declaration)(ompDouble().api);
 }
 
-/** The envelope fields this report reads off one request body, narrowed before anything is read. */
-interface SentEnvelope {
-	readonly sessionId: string;
-	readonly kind: string;
-}
-
-/** Reads one request body as the `{sessionId, kind}` envelope the wire contract fixes. */
-function envelopeOf(body: string): SentEnvelope {
+function eventKind(body: string): string {
 	const parsed: unknown = JSON.parse(body);
-	if (parsed === null || typeof parsed !== "object") throw new Error("budget-probe: the body is not an envelope");
-	const sessionId = "sessionId" in parsed && typeof parsed.sessionId === "string" ? parsed.sessionId : "";
-	const kind = "kind" in parsed && typeof parsed.kind === "string" ? parsed.kind : "unknown";
-	return { sessionId, kind };
+	if (parsed === null || typeof parsed !== "object" || !("kind" in parsed) || typeof parsed.kind !== "string") {
+		throw new Error("budget-probe: the envelope carries no event kind");
+	}
+	return parsed.kind;
 }
 
 /** Whether one call's failure was the wait it declared running out rather than a transport failure. */
@@ -189,22 +182,22 @@ connectBot(double.api);
 // this run was given, made by the framework's own client under the extension's own configured
 // budget, with its body and answer recorded beside the times it took.
 setPanelRequestForTest(async (url: string, options: HttpRequestOptions = {}): Promise<HttpRequestResult> => {
-	const envelope = envelopeOf(options.body ?? "");
+	const kind = eventKind(options.body ?? "");
 	const entry: SentRequest = {
-		kind: envelope.kind,
+		kind,
 		url,
 		elapsedMs: 0,
 		atMs: performance.now() - runStartedAt,
 		...(virtualClock === undefined ? {} : { virtualMs: virtualClock.now() }),
 		outcome: "failed",
 		method: options.method ?? "GET",
-		headers: options.headers ?? {},
+		headers: options.headers?.authorization ? { ...options.headers, authorization: "Bearer [redacted]" } : options.headers ?? {},
 		// The extension states the direct connection it means; the selection is recorded as declared,
 		// so a regression that stopped naming one — or named a proxy — is visible here.
 		proxy: options.proxy ?? false,
 		requestBody: options.body ?? "",
 		stateWhenSent: {
-			armed: botSessions.get(`main:${envelope.sessionId}`) !== undefined,
+			armed: botSessions.current !== undefined,
 			beatsRunning: double.timers.filter(timer => !timer.cancelled).length,
 		},
 	};
@@ -223,16 +216,15 @@ setPanelRequestForTest(async (url: string, options: HttpRequestOptions = {}): Pr
 		entry.elapsedMs = performance.now() - startedAt;
 		entry.outcome = "answered";
 		entry.status = response.status;
-		// The body is read once here so the panel's own answer is part of the record; the extension
-		// receives the same status and text, and parses it exactly as it would have parsed the
-		// response itself.
-		const text = await response.text();
+		// Read a copy for the report so the extension consumes the unmodified panel receipt.
 		try {
-			entry.answerBody = JSON.parse(text);
+			const answer = await response.clone().json();
+			if (kind === "register" && answer && typeof answer === "object") delete answer.token;
+			entry.answerBody = answer;
 		} catch {
 			entry.answerBody = undefined;
 		}
-		return { ok: true, response: new Response(text, { status: response.status, statusText: response.statusText, headers: response.headers }) };
+		return result;
 	} catch (error) {
 		entry.elapsedMs = performance.now() - startedAt;
 		entry.outcome = ranOutOfBudget(error) ? "timed-out" : "failed";
@@ -327,9 +319,7 @@ async function runScenario(): Promise<void> {
 		case "session-end-transferred": {
 			await arm(sessionId);
 			double.switchSession(double.context({ sessionId: `${sessionId}-next`, cwd: "E:/work/budget" }), "new");
-			// Nothing awaits a boundary's best-effort unregister, so this run waits past both the
-			// panel's fixed delay and the longest budget a scenario here uses before reporting.
-			await wait(1600);
+			await settleRequests();
 			await settleAll();
 			return;
 		}
@@ -394,8 +384,7 @@ async function runScenario(): Promise<void> {
 		}
 		case "switch-timeout-follow-up": {
 			await arm(sessionId);
-			// The boundary's own unregister, whose outcome nobody awaits: three periods after it are
-			// the window in which a repeat of it — or anything answering for it — would be visible.
+			// Keep driving the same Chat after the native update; later periods can only produce new beats.
 			double.switchSession(double.context({ sessionId: `${sessionId}-next`, cwd: "E:/work/budget" }), "new");
 			await settleAll();
 			await settleRequests();
@@ -458,7 +447,7 @@ const report: ProbeReport = {
 	notifications: [...double.notifications],
 	notificationLevels: [...double.notificationLevels],
 	markerShown: double.widgets[double.widgets.length - 1]?.lines !== undefined,
-	armed: botSessions.get(`main:budget-${scenario}`) !== undefined,
+	armed: botSessions.current !== undefined,
 	sent,
 };
 process.stdout.write(`${JSON.stringify(report)}\n`, () => process.exit(0));

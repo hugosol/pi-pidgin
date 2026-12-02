@@ -7,32 +7,23 @@ harness-independent logic is under [`shared-logic/`](shared-logic). Its OMP asse
 [`harnesses/pi-assembly.ts`](harnesses/pi-assembly.ts), each behind one thin entrypoint per
 [startup mode](#startup-modes).
 
-## Registration completion failures
+## Chat connection and native sessions
 
-Register attempts remain serialized per owner. A failed configuration, state callback or feedback
-continuation is diagnosed once through the framework's non-model stderr diagnostics, independently
-of the feedback transport that may have failed. Diagnostics identify the failed operation without
-printing arbitrary exception payloads. The failed attempt releases its processing slot;
-already queued registrations and later `/connect-bot` commands can still run. This does not retry the
-failed attempt or change invalidation at off/session end.
+One successful registration opens one Chat connection. The backend issues a `chatId` and token.
+The extension keeps both in memory and passes the token only in HTTP headers. No persisted
+native entry, tool argument, prompt, notice, or marker contains the token.
 
-Unregister remains best-effort for ordinary request failures. Its disconnecting window is cleared
-when preparation or the request settles, including configuration failures; a throwing completion
-notification is diagnosed without preventing a later activation. A late unregister still clears
-only its own window, never a newer owner's stop. Detached transferred-session row releases also
-own unexpected preparation failures through diagnostics; ordinary request failures retain the
-panel-expiry behavior.
+An OMP branch or session switch and a Pi new, fork, or resume replace the native Session without
+replacing the Chat. The extension publishes the new main-session facts to the same Chat and
+moves the marker to that Session. It does not register or unregister on transfer. The framework
+still retires the previous native Session and cancels its workflow requests and approvals.
+Subagents do not change the Chat's native record.
 
-## Session harness type
-
-Every native registration reports `data.agentType`: the Pi assembly sends `pi`, and the OMP
-assembly sends `omp`, for both manual and automatic startup. This fact comes from the native
-assembly, never from a model, session name, or Bot template. It does not change state reporting,
-heartbeat cadence, shutdown monitoring, or retry behavior.
-
-The panel's open registration boundary accepts older extensions without this field and preserves
-future string values. Its current UI recognizes only `pi` and `omp`; missing or unrecognized
-values display `未知` beside the session name rather than being guessed as a known harness.
+`/connect-bot` does nothing if registration is pending or the connection is active. `/connect-bot off`
+ends local effects and cancels workflow requests before sending a best-effort authenticated
+unregister. A late receipt for a cancelled register is used only to release that row. The next
+manual `/connect-bot` starts a new Chat. Process disposal stops local effects and leaves any row
+to expire. A rejected token cannot trigger a background registration.
 
 ## Managed launch observations
 
@@ -48,10 +39,9 @@ The App launcher's host binding is separate from these native observations. The 
 core's existing `HC_TERMINAL_ID` and `HC_TERMINAL_SOCKET` inside its newly created terminal and
 publish that source through its own invocation-bound receipt. The panel must match the actual
 terminal, core instance, and owner process before using that endpoint. These launch events do not
-supply a socket path or authorize changing an existing binding. No extension change or forced
-connect-bot loading is needed to acquire host evidence for a native-default Resume. Native
-conversation confirmation still requires the existing identity evidence; a host receipt is not a
-`launch_identity` or `launch_ready` event.
+supply a socket path or authorize changing an existing binding. Managed Resume always loads and
+enables connect-bot. Native conversation confirmation still requires the existing identity
+evidence; a host receipt is not a `launch_identity` or `launch_ready` event.
 
 - `launch_identity` identifies the first owner of this managed invocation.
 - `launch_ready` adds the framework's `session_ready` observation for that same owner.
@@ -60,9 +50,17 @@ conversation confirmation still requires the existing identity evidence; a host 
   best effort on process exit, so the receiver must also check live target/owner validity and
   reject late reports after withdrawal.
 
-The events neither require nor establish panel registration, online status or idleness. Ordinary
-manual/automatic registration is unchanged. A ready report does not permit bypassing the host's
-input admission check when submitting a message.
+The launcher sets `HERDR_BOT_CONNECT_BOT_ENTRYPOINT` to the configured absolute entrypoint path.
+When both launch correlation variables are present, only the wrapper with that canonical path
+binds. The selected wrapper admits the first managed startup even if its ordinary policy is manual.
+A Pi replacement runtime uses the same wrapper but cannot reuse the consumed launch proof.
+
+The first managed startup register includes `data.launch: {launchId, targetId}`. The backend
+uses that correlation and native facts to admit the Chat allocated for launch or selected for
+Resume. The extension consumes the correlation before sending the register, including when its
+result is unknown. Manual commands never send it. Launch observations cannot authenticate a
+business request. Submitting initial input requires both native readiness and Chat admission,
+and still goes through the host's input check.
 
 ## History persistence feedback
 
@@ -70,12 +68,9 @@ An accepted registration and persistent history are separate results. A register
 `historySaved: false` still arms the session, retains its marker, starts the ordinary state reports
 and heartbeat, and does not spend the connection failure budget. Pi and OMP both show a **warning**
 to the operator saying the connection succeeded but history could not be saved. This uses the normal
-UI/stderr feedback transport, never model context. Receipts from older panels that do not report
-history status keep their existing connection-only meaning; they do not claim history was saved.
-
-There is no autonomous re-register or history retry. After correcting the panel's storage fault,
-explicitly run `/connect-bot` again to attempt saving history. Existing rows retain their first
-successful persistence time; a previously unsaved conversation is collected only on success.
+UI/stderr feedback transport, never model context. Check the panel's storage when you see the
+warning. Repeating `/connect-bot` does not retry persistence, and disconnecting before reconnecting
+creates a new Chat.
 
 `history-warning.test.ts` observes the actual command, visible warning, marker and controlled
 heartbeat cadence. `history-interop.test.ts` additionally uses real HTTP and isolated panel storage,
@@ -134,9 +129,9 @@ For explicit Pi loading, select exactly one entry (replace the path with this re
 path):
 
 ```sh
-pi --no-extensions -e /absolute/path/my-agent-toolkit/entrypoints/pi/connect-bot.ts
+pi --no-extensions -e /absolute/path/pi-pidgin/entrypoints/pi/connect-bot.ts
 # Or automatic startup:
-pi --no-extensions -e /absolute/path/my-agent-toolkit/entrypoints/pi-auto/connect-bot.ts
+pi --no-extensions -e /absolute/path/pi-pidgin/entrypoints/pi-auto/connect-bot.ts
 ```
 
 Check the structural connection with
@@ -201,10 +196,18 @@ The extension's outbound call is the framework's general HTTP interface — `req
 [`framework/interface/general/http.ts`](../../framework/interface/general/http.ts) — rather than a transport of its own: each panel
 request states a direct connection (`proxy: false`) and the extension's own configured wait, and the
 framework's client makes the connection and imposes the budget, over the whole exchange the body read
-included. The protocol on the wire is unchanged: one route (`/api/sessions/events`), one
-`{sessionId, kind, data?}` envelope per kind, JSON, and a non-2xx answer interpreted by the
-extension rather than by the transport
-([framework capabilities § General HTTP module](../../framework/docs/framework-capabilities.md#general-http-module)).
+included. Every event uses `POST /api/sessions/events`.
+
+| Event | Envelope |
+| --- | --- |
+| `register` | `{kind,sessionId,data:{agentType,cwd,pid,sessionFile?,sessionName?,model?,launch?}}` |
+| `launch_identity`, `launch_ready`, `launch_ended` | `{kind,sessionId,data}` with the launch evidence above |
+| `heartbeat`, `state`, `unregister` | `{kind,chatId,data?}` |
+| `session` | `{kind,chatId,data:{sessionId,agentType,cwd,pid,sessionFile?,sessionName?,model?}}` |
+
+Only register and launch observations are unauthenticated bootstrap events. Other events carry
+`x-herdr-chat-id` and `Authorization: Bearer <token>`. Only a valid heartbeat can restore an
+offline retained Chat. An invalid token ends local reporting without attempting to register.
 
 ## Configuration
 
@@ -221,8 +224,8 @@ binding instead of letting it run on an invented one.
 | `requestTimeoutMs` | The wait budget of **one** HTTP request, in **milliseconds** (a whole number, 1–2147483647). |
 
 `requestTimeoutMs` is one budget for every request the extension makes — `register` (`/connect-bot`),
-the explicit `unregister` (`/connect-bot off`), the session-end/switch `unregister`, and the
-background heartbeat/state pushes — with no per-operation timeout left; the repository ships `1000`.
+the explicit `unregister` (`/connect-bot off`), and the background heartbeat/state and native
+transition pushes — with no per-operation timeout left; the repository ships `1000`.
 A validated configuration is read once per extension per process, so **a changed value takes effect
 only after restarting the harness**, never inside the running process
 ([`tests/connect-bot/request-timeout.test.ts`](../../tests/connect-bot/request-timeout.test.ts)). The

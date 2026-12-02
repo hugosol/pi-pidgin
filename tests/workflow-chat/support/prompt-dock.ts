@@ -1,4 +1,6 @@
-import { cpSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { parseDocument } from "yaml";
+import { deployRoleAdmission } from "./native-chat-fixture";
 import { join } from "node:path";
 import { REPO_ROOT } from "../../harness-dock/baseline";
 import { resolveInstalledOmp } from "../../harness-dock/installed-omp";
@@ -60,7 +62,9 @@ export async function promptDock(role: "manager" | "node" | "chief" | "dual" | "
 		cpSync(join(REPO_ROOT, fixture), join(deployment, fixture), { recursive: true });
 		entry = join(deployment, fixture, "entrypoint.ts");
 	}
-	const extensions = [join(REPO_ROOT, "tests/harness-dock/fixtures/extension-root/provider.ts"),
+	const doc = options.config === null ? undefined : parseDocument(readFileSync(configPath, "utf8"));
+	const endpoint = doc?.errors.length === 0 ? doc.get("endpoint") : undefined;
+	const extensions = [join(REPO_ROOT, "tests/harness-dock/fixtures/extension-root/provider.ts"), deployRoleAdmission(deployment, typeof endpoint === "string" ? endpoint : ""),
 		...(role === "dual" ? ["manager", "node"].map(name => join(deployment, `entrypoints/omp-auto/${name}-chat.ts`)) : [entry])];
 	if (options.observeIdentity) {
 		const fixture = "tests/harness-dock/fixtures/workflow-identity";

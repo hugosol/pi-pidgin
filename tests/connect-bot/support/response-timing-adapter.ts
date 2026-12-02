@@ -127,7 +127,11 @@ export function startResponseTimingAdapter(options: ResponseTimingAdapterOptions
 
 			const answer = await fetch(`${options.target}${new URL(request.url).pathname}`, {
 				method: request.method,
-				headers: { "content-type": "application/json" },
+				headers: {
+					"content-type": "application/json",
+					...(request.headers.has("authorization") ? { authorization: request.headers.get("authorization")! } : {}),
+					...(request.headers.has("x-herdr-chat-id") ? { "x-herdr-chat-id": request.headers.get("x-herdr-chat-id")! } : {}),
+				},
 				body,
 			});
 			const text = await answer.text();

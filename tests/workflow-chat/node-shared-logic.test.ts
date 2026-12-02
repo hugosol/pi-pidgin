@@ -48,9 +48,9 @@ test("node shared logic validates output IDs atomically and preserves ordered ac
 		expect(calls).toEqual([]);
 		const outputs = [{ id: "second", path: "E:/actual-b.txt" }, { id: "first", path: "E:/actual-a.txt" }];
 		expect((await roles.node.report(roles.sessionId, { body: "  unchanged\n", can_complete: false, outputs })).isError).toBe(false);
-		expect(calls).toEqual([{ sessionId: roles.sessionId, body: "  unchanged\n", canComplete: false, outputs }]);
+		expect(calls).toEqual([{ chatId: roles.chatId, body: "  unchanged\n", canComplete: false, outputs }]);
 		expect((await roles.node.report(roles.sessionId, { body: "", can_complete: true, outputs: [] })).isError).toBe(false);
-		expect(calls[1]).toEqual({ sessionId: roles.sessionId, body: "", canComplete: true, outputs: [] });
+		expect(calls[1]).toEqual({ chatId: roles.chatId, body: "", canComplete: true, outputs: [] });
 	} finally { roles.close(); server.stop(true); }
 });
 

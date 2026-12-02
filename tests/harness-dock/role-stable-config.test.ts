@@ -72,11 +72,11 @@ test("P7 both automatic roles select deployment endpoint and budgets despite two
 		}
 		expect(fallbackCalls).toEqual([]);
 		expect(calls.map(call => ({ path: call.path, body: call.body }))).toEqual([
-			{ path: "/api/workflow/manager/status", body: { sessionId: managerId } },
-			{ path: "/api/workflow/node/report", body: { sessionId: nodeId, body: "P7 explicit config", canComplete: false } },
-			{ path: "/api/workflow/manager/status", body: { sessionId: managerId } },
-			{ path: "/api/workflow/node/report", body: { sessionId: nodeId, body: "P7 ordinary budget", canComplete: false } },
-			{ path: "/api/workflow/manager/collect", body: { sessionId: managerId } },
+			{ path: "/api/workflow/manager/status", body: { chatId: `fixture-chat-${managerId}` } },
+			{ path: "/api/workflow/node/report", body: { chatId: `fixture-chat-${nodeId}`, body: "P7 explicit config", canComplete: false } },
+			{ path: "/api/workflow/manager/status", body: { chatId: `fixture-chat-${managerId}` } },
+			{ path: "/api/workflow/node/report", body: { chatId: `fixture-chat-${nodeId}`, body: "P7 ordinary budget", canComplete: false } },
+			{ path: "/api/workflow/manager/collect", body: { chatId: `fixture-chat-${managerId}` } },
 		]);
 		console.log(JSON.stringify({ promise: "P7", cwd: [manager.root.workDir, node.root.workDir], selectedBudgets: { requestTimeoutMs: 700, collectTimeoutMs: 1600 }, fallbackRequests: fallbackCalls.length, calls }));
 	} finally { for (const close of cleanup) await close(); }

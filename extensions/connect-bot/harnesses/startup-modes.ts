@@ -12,6 +12,7 @@
  * connect-bot module that knows where the two documents live; the definition, shared logic and
  * harness assemblies name neither.
  */
+import { realpathSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -29,3 +30,14 @@ export const MANUAL_STARTUP_POLICY = join(EXTENSION_REPOSITORY_ROOT, "entrypoint
 
 /** The automatic startup mode's policy document, selected by every automatic entrypoint. */
 export const AUTOMATIC_STARTUP_POLICY = join(EXTENSION_REPOSITORY_ROOT, "entrypoints", "startup", "auto.yaml");
+
+export function connectBotStartupMode(entrypoint: string | undefined): "normal" | "managed" | "skip" {
+	const selected = process.env.HERDR_BOT_CONNECT_BOT_ENTRYPOINT;
+	if (!selected || !process.env.HERDR_BOT_LAUNCH_ID || !process.env.HERDR_BOT_LAUNCH_TARGET_ID) return "normal";
+	if (!entrypoint) return "skip";
+	try {
+		return realpathSync.native(fileURLToPath(entrypoint)) === realpathSync.native(selected) ? "managed" : "skip";
+	} catch {
+		return "skip";
+	}
+}

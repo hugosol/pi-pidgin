@@ -190,15 +190,15 @@ for (const host of ["omp", "pi"] as const) {
 				const state = await dock.state();
 				const data = state.data;
 				if (!data || typeof data !== "object" || !("sessionId" in data) || typeof data.sessionId !== "string") throw new Error("Native Session identity missing");
-				const sessionId = data.sessionId;
+				const chatId = `fixture-chat-${data.sessionId}`;
 				const before = sent.length;
 				pending = dock.call({ body });
 				const dialog = await dock.confirmation();
-				expect(dialog.message).toContain(JSON.stringify({ body, sessionId }, null, 2));
+				expect(dialog.message).toContain(JSON.stringify({ body, chatId }, null, 2));
 				expect(sent).toHaveLength(before);
 				dock.answerConfirmation(String(dialog.id), true);
 				await pending; pending = undefined;
-				expect(sent.slice(before)).toEqual([{ path: "/api/chief/reports", body: { body, sessionId } }]);
+				expect(sent.slice(before)).toEqual([{ path: "/api/chief/reports", body: { body, chatId } }]);
 				expect(dock.lastResult()).toMatchObject({ details: { body: { ...receipt,
 					guidance: expect.stringContaining("可靠接收"),
 				} } });
