@@ -1,4 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
+import { appendFileSync } from "node:fs";
+import { disposeSessionFiles, sessionFileDir } from "../framework/support/pi-session-files";
 import { setImmediate as nextTask } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import connectBotAuto from "../../entrypoints/omp-auto/connect-bot";
@@ -11,6 +13,46 @@ import { ompDouble } from "./support/omp-double";
 import { cleanupPanelTest, envelopeOf, registered, setPanelRequestForTest, type WireEnvelope } from "./support/panel-protocol";
 
 afterEach(cleanupPanelTest);
+afterEach(disposeSessionFiles);
+
+// A replacement Pi binding recognizes a persisted fork only after reading its real source.
+// The replacement must take its own native facts even when its lifecycle delivery follows that await.
+test("session-identity-fork-groups P02/P09/P58: Pi reconnects on switching to an existing fork", async () => {
+	const files = sessionFileDir();
+	const parent = files.path("root.jsonl");
+	const sessionFile = files.path("fork.jsonl");
+	const header = { type: "session" as const, id: "pi-existing-fork", parentSession: parent };
+	files.write("root.jsonl", { type: "session", id: "pi-fork-root" });
+	files.write("fork.jsonl", header);
+	const history = { type: "message", id: "local-history-entry", timestamp: "2026-01-01T00:00:00.000Z",
+		message: { role: "user", content: "Independently copied native turn" } };
+	for (const path of [parent, sessionFile]) appendFileSync(path, JSON.stringify(history) + "\n");
+
+	const observations = panel();
+	const left = { sessionId: "pi-unrelated-before-resume", idle: true, pending: false };
+	const first = piRuntime();
+	await first.sessionStarts(left, "startup");
+	await observations.firstState;
+	await first.sessionShutsDown(left, "resume");
+	await observations.unregistered;
+
+	const fork = { sessionId: header.id, sessionFile, header, idle: true, pending: false };
+	const second = piRuntime();
+	try {
+		await second.sessionStarts(fork, "resume");
+		await expect(observations.nextState).resolves.toBeUndefined();
+		expect(currentChatConnection()?.sessionId).toBe(fork.sessionId);
+		const registrations = observations.events.filter(event => event.kind === "register");
+		expect(registrations).toHaveLength(2);
+		expect(registrations[1]).toMatchObject({
+			sessionId: fork.sessionId,
+			data: { cwd: "E:/owned/pi", sessionFile, forkSources: [
+				{ kind: "fork", sessionId: fork.sessionId, parentSessionId: "pi-fork-root" },
+				{ kind: "root", sessionId: "pi-fork-root" },
+			] },
+		});
+	} finally { await second.sessionShutsDown(fork, "quit"); }
+}, 2000);
 
 function panel() {
 	const events: WireEnvelope[] = [];
