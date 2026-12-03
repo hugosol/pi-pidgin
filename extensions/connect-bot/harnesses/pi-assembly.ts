@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { setInterval, clearInterval } from "node:timers";
 import { piAdapter, type PiExtensionApi, type PiExtensionContext } from "../../../adapters/pi";
 import { defineImplementation } from "../../../framework/interface";
@@ -29,30 +30,22 @@ function sessionFactsOf(ctx: ConnectBotPiContext): SessionFacts {
 	};
 }
 
-/** Remember native facts only while the framework is delivering the corresponding call. */
+/** Attribute native facts to their delivery, including an asynchronous source lookup on Resume. */
 function observeSessionContext(pi: PiExtensionApi) {
-	let current: ConnectBotPiContext | undefined;
+	const delivery = new AsyncLocalStorage<ConnectBotPiContext>();
 	const api = Object.create(pi) as PiExtensionApi;
-	function deliver<T>(ctx: PiExtensionContext, run: () => T): T {
-		const previous = current;
-		current = ctx as ConnectBotPiContext;
-		try {
-			return run();
-		} finally {
-			current = previous;
-		}
-	}
 	api.registerCommand = (name, options) => pi.registerCommand(name, {
 		...options,
-		handler: (args, ctx) => deliver(ctx, () => options.handler(args, ctx)),
+		handler: (args, ctx) => delivery.run(ctx as ConnectBotPiContext, () => options.handler(args, ctx)),
 	});
 	type Subscribe = (event: string, handler: (event: unknown, ctx: PiExtensionContext) => unknown) => () => void;
 	const subscribe = pi.on.bind(pi) as Subscribe;
 	api.on = ((event: string, handler: (event: unknown, ctx: PiExtensionContext) => unknown) =>
-		subscribe(event, (nativeEvent, ctx) => deliver(ctx, () => handler(nativeEvent, ctx)))) as PiExtensionApi["on"];
+		subscribe(event, (nativeEvent, ctx) => delivery.run(ctx as ConnectBotPiContext, () => handler(nativeEvent, ctx)))) as PiExtensionApi["on"];
 	return {
 		api,
 		current: () => {
+			const current = delivery.getStore();
 			if (current === undefined) throw new Error("connect-bot: the session context is read outside a delivery");
 			return current;
 		},
