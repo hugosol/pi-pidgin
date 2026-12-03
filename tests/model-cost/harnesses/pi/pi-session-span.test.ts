@@ -200,7 +200,7 @@ interface PiSurface {
 	/** One session starting, with the reason pi states. */
 	sessionStarts(session: PiSession, reason: "startup" | "reload" | "new" | "resume" | "fork"): void;
 	/** One submission pi admitted, as the user's own. */
-	submits(session: PiSession): void;
+	submits(session: PiSession): Promise<void>;
 	/** pi's agent loop beginning. */
 	runStarts(session: PiSession): void;
 	/** pi's low-level run end: the level below settlement, published before its continuations are decided. */
@@ -280,7 +280,7 @@ function controlledSurface(): PiSurface {
 		widgets,
 		notices,
 		sessionStarts: (session, reason) => void deliver("session_start", { type: "session_start", reason }, session),
-		submits: session => void deliver("input", { type: "input", source: "rpc" }, session),
+		submits: async session => { await Promise.all(deliver("input", { type: "input", source: "rpc" }, session)); },
 		runStarts: session => void deliver("agent_start", { type: "agent_start" }, session),
 		runEnds: session => void deliver("agent_end", { type: "agent_end", messages: [] }, session),
 		runSettles: session => void deliver("agent_settled", { type: "agent_settled", aborted: false }, session),
@@ -536,7 +536,7 @@ describe("the span runs from the submission to the last response's own settle (P
 		// leads to one minute after that, whose response settles four minutes on asking for a tool.
 		vi.advanceTimersByTime(9 * 60_000);
 		const submittedAt = Date.now();
-		surface.submits(TIMELINE);
+		await surface.submits(TIMELINE);
 		surface.runStarts(TIMELINE);
 		vi.advanceTimersByTime(60_000);
 		surface.requestStarts(TIMELINE);
@@ -595,7 +595,7 @@ describe("the span is restored from the document and continued rather than resta
 		// The operator submits half an hour into the resumed session. A start is taken once per session,
 		// so this input moves nothing: the span still counts from the saved start.
 		vi.advanceTimersByTime(30 * 60_000);
-		surface.submits(RESTORED);
+		await surface.submits(RESTORED);
 		surface.runStarts(RESTORED);
 		vi.advanceTimersByTime(60_000);
 		surface.requestStarts(RESTORED);
@@ -623,7 +623,7 @@ describe("a fork starts from its own first new input, and its source keeps its o
 		await surface.agentStarts(SOURCE);
 		vi.advanceTimersByTime(60_000);
 		const sourceSubmittedAt = Date.now();
-		surface.submits(SOURCE);
+		await surface.submits(SOURCE);
 		surface.runStarts(SOURCE);
 		surface.requestStarts(SOURCE);
 		vi.advanceTimersByTime(4 * 60_000);
@@ -637,13 +637,14 @@ describe("a fork starts from its own first new input, and its source keeps its o
 		// submission, so the fork's own time is unknown rather than the source's four minutes.
 		vi.advanceTimersByTime(10 * 60_000);
 		surface.sessionStarts(FORK, "fork");
+		await surface.agentStarts(FORK);
 		expect(drawnTotal(surface)).toContain("Span: \u2014");
 
 		// The fork's own first submission, and its own response settling three minutes after that: three
 		// minutes counted from the fork's submission, not from the copied history.
 		vi.advanceTimersByTime(5 * 60_000);
 		const forkSubmittedAt = Date.now();
-		surface.submits(FORK);
+		await surface.submits(FORK);
 		surface.runStarts(FORK);
 		surface.requestStarts(FORK);
 		vi.advanceTimersByTime(3 * 60_000);
@@ -672,7 +673,7 @@ describe("the main span and two subagents' accumulated runtimes never stand for 
 		await surface.agentStarts(MAIN);
 		vi.advanceTimersByTime(60_000);
 		const submittedAt = Date.now();
-		surface.submits(MAIN);
+		await surface.submits(MAIN);
 		surface.runStarts(MAIN);
 		surface.requestStarts(MAIN);
 		vi.advanceTimersByTime(18 * 60_000);

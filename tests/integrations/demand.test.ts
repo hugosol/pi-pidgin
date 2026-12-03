@@ -567,7 +567,7 @@ export const MISSING = defineExtension({
 			"port:onRound",
 			"port:registerCommand",
 			"framework:session-lifecycle",
-			"delivery:session.capability.state.write",
+			"port:onUserInput",
 			"delivery:command.feedback.notify",
 			"delivery:command.canAcceptInput",
 		]) {
