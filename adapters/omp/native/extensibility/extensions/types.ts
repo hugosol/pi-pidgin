@@ -296,6 +296,8 @@ type OmpInputResult = { readonly text?: string; readonly handled?: boolean };
  * factory. Only the used members are named; the loader passes the full API.
  */
 export interface OmpExtensionApi {
+	/** The native command table distinguishes local extension commands from model-bearing skills. */
+	getCommands?(): readonly { readonly name: string; readonly source: "extension" | "prompt" | "skill" }[];
 	/** Sets the display label for this extension. */
 	setLabel(label: string): void;
 	registerTool: (tool: {
@@ -410,12 +412,13 @@ export interface OmpInjectedPromptMessage {
 
 /** What a run-initiation handler returns: the message to append, or nothing. */
 export interface OmpRunInitiationResult {
-	readonly message: OmpInjectedPromptMessage;
+	readonly message?: OmpInjectedPromptMessage;
+	readonly systemPrompt?: readonly string[];
 }
 
 /** A native run-initiation (`before_agent_start`) handler, as the loader calls it. */
 export type OmpRunInitiationHandler = (
-	event: unknown,
+	event: { readonly type: "before_agent_start"; readonly systemPrompt?: readonly string[] } | undefined,
 	ctx: OmpSessionContext,
 ) => OmpRunInitiationResult | undefined | void | Promise<OmpRunInitiationResult | undefined | void>;
 

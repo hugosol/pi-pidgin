@@ -115,6 +115,7 @@ export function observeSessionEvents(
 			}
 		}
 		handler(defineAdapterDelivery("session", {
+			inputScope: ctx.sessionManager,
 			event,
 			// One start delivery is the session's own beginning in this process, and it is the one
 			// whose readings are the session's startup facts; every other delivery reports none —
@@ -285,20 +286,29 @@ export function observeUserInputEvents(
 	pi: OmpExtensionApi,
 	context: SessionEventContext,
 	handler: Parameters<HarnessPort["onUserInput"]>[0],
+	admission = false,
 ): void {
 	try {
 		pi.on("input", (event, ctx) => {
-			if (event.source === "extension") return;
+			if (event.source === "extension" && !admission) return;
+			if (admission && event.source !== "extension") {
+				const name = /^\/([^\s]+)(?:\s|$)/.exec(event.text)?.[1];
+				if (name && (pi.getCommands?.().some(command => command.source === "extension" && command.name === name)
+					|| (ctx.mode === "tui" && (name === "new" || name === "resume" || name === "fork" || name === "branch" || name === "quit" || name === "exit")))) return;
+			}
 			const recorded = context.record(ctx);
-			handler(defineAdapterDelivery("input", {
+			const result = handler(defineAdapterDelivery("input", {
 				event: { kind: "user_input" },
 				owner: context.owner(recorded),
 				session: sessionFactsOf(pi, ctx),
 				hasUI: ctx.hasUI,
 				feedback: feedbackTransport(ctx),
-			}));
+			}), event.source !== "extension");
+			return result instanceof Promise ? result.then(value => value === "reject" ? { handled: true } : undefined)
+				: result === "reject" ? { handled: true } : undefined;
 		});
 	} catch (error) {
+		if (admission) throw error;
 		const detail = error instanceof Error ? error.message : String(error);
 		context.reportBindingDiagnostic(
 			`this harness publishes no submission event (input); the framework reports no user input rather than inventing one (${detail})`,

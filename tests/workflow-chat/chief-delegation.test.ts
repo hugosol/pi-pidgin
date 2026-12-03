@@ -25,7 +25,7 @@ function scene(peer: (request: Request) => Promise<Response>) {
 	port.deliverSession({ kind: "owner", key: "chief-test" }, { session: { sessionId, kind: "main", unavailable: [] } });
 	const lifetime = new AbortController();
 	requests.enter(sessionId, lifetime.signal);
-	const authority = openChatConnection(sessionId, chatCredentials("chief-registered-chat", "chief-test-token"));
+	const authority = openChatConnection(sessionId, chatCredentials("chief-registered-chat", "chief-test-token"), "transport-only");
 	return {
 		sessionId,
 		disconnect: authority.close,
@@ -199,7 +199,7 @@ test("session-identity-fork-groups P30/P47: disconnect cancels an open approval 
 		sceneUnderTest.disconnect();
 		expect(preview.signal?.aborted).toBe(true);
 		expect(await sceneUnderTest.call(params)).toMatchObject({ isError: true, details: { body: { error: { kind: "chat-unavailable" } } } });
-		replacement = openChatConnection(sceneUnderTest.sessionId, chatCredentials("different-chat", "different-token"));
+		replacement = openChatConnection(sceneUnderTest.sessionId, chatCredentials("different-chat", "different-token"), "transport-only");
 		approval.resolve(true);
 		expect(await pending).toMatchObject({ details: { body: { sent: false } } });
 		expect(sent).toEqual(["/api/chief/delegations/preview"]);

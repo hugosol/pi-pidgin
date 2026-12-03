@@ -76,6 +76,76 @@ function markerShown(double: OmpDouble): boolean {
 	return double.widgets.some(write => write.lines?.includes(MARKER_TEXT) ?? false);
 }
 
+// Seam: actual panel assembly through native input; a register receipt is not an
+// authenticated state acknowledgement. Keep the latter pending after registration.
+test("session-identity-fork-groups P32 waits for the current panel credential to be acknowledged", async () => {
+	const stateArrived = Promise.withResolvers<void>();
+	const state = heldRequest();
+	const host = bound(async (_url, init = {}) => {
+		const { kind } = envelopeOf({ init });
+		if (kind === "register") return panelAnswer(200, registered());
+		if (kind !== "state") return panelAnswer(200, { outcome: "accepted" });
+		stateArrived.resolve();
+		return state.promise;
+	});
+	const ctx = host.context({ sessionId: "input-confirmed-panel", cwd: "E:/work/registration" });
+	try {
+		host.startSession(ctx);
+		await host.submit("/connect-bot", ctx);
+		await stateArrived.promise;
+		let released = false;
+		const input = host.submit("held until acknowledged", ctx).then(result => { released = true; return result; });
+		await settleAll();
+		expect(released).toBe(false);
+		state.release(panelAnswer(200, { outcome: "accepted" }));
+		expect(await input).toBe(true);
+	} finally {
+		state.release(panelAnswer(200, { outcome: "accepted" }));
+		host.shutdown(ctx);
+		await settleAll();
+	}
+});
+
+// Seam: the native input and slash-command callbacks of the actual panel assembly.
+// A refused register may not silently turn a managed input into ordinary conversation;
+// retry and off must reach their commands even while a subsequent registration is held.
+test("session-identity-fork-groups P40/P41/P43 panel commands bypass a pending admission without replay", async () => {
+	const arrived = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+	const receipt = [heldRequest(), heldRequest()];
+	let attempts = 0;
+	const host = bound(async (_url, init = {}) => {
+		if (envelopeOf({ init }).kind === "register") {
+			const index = attempts++;
+			arrived[index]!.resolve();
+			return receipt[index]!.promise;
+		}
+		return panelAnswer(200, { outcome: "accepted" });
+	});
+	const ctx = host.context({ sessionId: "input-panel-retry", cwd: "E:/work/registration" });
+	try {
+		host.startSession(ctx);
+		await host.submit("/connect-bot", ctx);
+		await arrived[0]!.promise;
+		const first = host.submit("first input must be refused", ctx);
+		receipt[0]!.release(panelAnswer(409, { code: "chat-occupied", diagnostic: "fixture-private-data" }));
+		expect(await first).toBe(false);
+		expect(host.notifications).toContainEqual(expect.stringContaining("Chat admission is not ready"));
+		await host.submit("/connect-bot", ctx);
+		await arrived[1]!.promise;
+		const interrupted = host.submit("second pending input must be refused", ctx);
+		await settleAll();
+		await host.submit("/connect-bot off", ctx);
+		expect(await interrupted).toBe(false);
+		expect(await host.submit("new ordinary input after close", ctx)).toBe(true);
+		expect(JSON.stringify(host.notifications)).not.toContain("fixture-private-data");
+		expect(attempts).toBe(2);
+	} finally {
+		for (const hold of receipt) hold.release(panelAnswer(409, { code: "chat-occupied" }));
+		host.shutdown(ctx);
+		await settleAll();
+	}
+});
+
 describe("an invalidated registration attempt never creates effects (E7, P28)", () => {
 	test("an off invalidates a register still in flight", async () => {
 		const held = heldRequest();

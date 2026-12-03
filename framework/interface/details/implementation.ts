@@ -106,6 +106,21 @@ export interface InitializationDelivery {
 	readonly subagents: SubagentIntegration;
 }
 
+export interface InputReadinessDelivery {
+	readonly session: SessionFacts;
+	/** Aborted on timeout, retry, close, or when this native session is left. */
+	readonly signal: AbortSignal;
+}
+
+/** A check may provide request-only context and the lease that makes its result current. */
+export type InputReadinessResult = boolean | { readonly validWhile?: AbortSignal; readonly systemContext?: string };
+
+export interface InputReadinessDeclaration<State> {
+	readonly stage: "admission" | "role";
+	/** Wait for existing business work or read current role context; never submit model input. */
+	readonly wait: (state: State, delivery: InputReadinessDelivery) => InputReadinessResult | Promise<InputReadinessResult>;
+}
+
 /**
  * The facts one startup activation runs with.
  *
@@ -228,6 +243,8 @@ export interface ImplementationDeclaration<State> {
 	readonly catalog?: (state: State) => CatalogPriceSource;
 	/** Read-only preparation at each Owner entry, repeated only for eligible failures. */
 	readonly initialize?: (state: State, delivery: InitializationDelivery) => void | Promise<void>;
+	/** An additional admission or role condition checked after read-only initialization. */
+	readonly inputReadiness?: InputReadinessDeclaration<State>;
 	/**
 	 * The one-time startup activation entry, handed the business state and the startup facts.
 	 *
@@ -235,9 +252,8 @@ export interface ImplementationDeclaration<State> {
 	 * selected startup policy's effective choice is enabling. An extension whose activation is a
 	 * pure State write declares nothing here — the framework's own State rule already applies the
 	 * choice — while one whose activation is an external effect uses this entry to realize the
-	 * same business operation its command runs. The call is not awaited and is not part of the
-	 * initialization the first model request waits for; a throw or rejection is reported once on
-	 * the adapter's diagnostic channel.
+	 * same business operation its command runs. The call itself is not awaited. Input readiness can
+	 * check the business outcome separately; a throw or rejection is reported on the diagnostic channel.
 	 */
 	readonly startup?: (state: State, delivery: StartupDelivery) => void | Promise<void>;
 	/** The one-time cleanup entry, handed the business state it invalidates. */
@@ -325,13 +341,17 @@ export interface ExtensionImplementation {
 	readonly catalog?: CatalogPriceSource;
 	/** Read-only preparation at each Owner entry. A failed attempt can be retried. */
 	readonly initialize?: (delivery: InitializationDelivery) => void | Promise<void>;
+	readonly inputReadiness?: {
+		readonly stage: InputReadinessDeclaration<never>["stage"];
+		readonly wait: (delivery: InputReadinessDelivery) => InputReadinessResult | Promise<InputReadinessResult>;
+	};
 	/**
 	 * The one-time startup activation entry, called when the startup policy's effective choice
 	 * is enabling at the process's first owner session start.
 	 *
 	 * The framework does not wait for it: registering a live external effect is the extension's
-	 * own business, and the first model request proceeds whether that effect is still pending or
-	 * already succeeded. A synchronous throw and a rejected promise are both reported once on the
+	 * own business. Its outcome may be required by a separate input readiness check. A synchronous
+	 * throw and a rejected promise are both reported once on the
 	 * adapter's diagnostic channel and change nothing the framework already did.
 	 */
 	readonly startup?: (delivery: StartupDelivery) => void | Promise<void>;
@@ -430,6 +450,7 @@ function materializeImplementation<State>(
 	const subscriptions =
 		declaration.subscriptions === undefined ? undefined : materializeSubscriptions(declaration.subscriptions, state);
 	const initialize = declaration.initialize;
+	const readiness = declaration.inputReadiness;
 	const startup = declaration.startup;
 	const cleanup = declaration.cleanup;
 	return {
@@ -441,6 +462,7 @@ function materializeImplementation<State>(
 		...(subscriptions === undefined ? {} : { subscriptions }),
 		...(declaration.catalog === undefined ? {} : { catalog: declaration.catalog(state) }),
 		...(initialize === undefined ? {} : { initialize: delivery => initialize(state, delivery) }),
+		...(readiness === undefined ? {} : { inputReadiness: { stage: readiness.stage, wait: delivery => readiness.wait(state, delivery) } }),
 		...(startup === undefined ? {} : { startup: delivery => startup(state, delivery) }),
 		...(cleanup === undefined ? {} : { cleanup: () => cleanup(state) }),
 	};

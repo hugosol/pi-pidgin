@@ -69,7 +69,7 @@ describe("Pi native configuration compatibility (P9)", () => {
 		if (admitted) {
 			const ctx = native.context(`pi-native-policy-${_name}`);
 			await native.start(ctx, "startup");
-			expect((await native.run(ctx))?.message.customType).toBe("codebase-tools:init");
+			expect((await native.run(ctx))?.message?.customType).toBe("codebase-tools:init");
 			expect(native.entries).toEqual([{ customType: "codebase-tools:state", data: { enabled: true } }]);
 		} else {
 			expect(native.registered()).toEqual([]);
@@ -200,7 +200,7 @@ describe("Pi native consumer compatibility (P6/P8)", () => {
 		expect(piAdapter(CODEBASE_TOOLS)(native.api).bound).toBe(true);
 		const restored = native.context("pi-native-history-restart", historicalBranch("pi-state-before.jsonl"));
 		await native.start(restored);
-		expect((await native.run(restored))?.message.customType).toBe("codebase-tools:reminder");
+		expect((await native.run(restored))?.message?.customType).toBe("codebase-tools:reminder");
 		await native.command(restored);
 		expect(native.entries).toEqual([{ customType: "codebase-tools:state", data: { enabled: false } }]);
 		expect(native.notices).toEqual(["codeBaseTools disabled"]);
@@ -209,7 +209,7 @@ describe("Pi native consumer compatibility (P6/P8)", () => {
 		expect(await native.run(other)).toBeUndefined();
 		const target = native.context("pi-native-history-target", historicalBranch("pi-switch-target.jsonl"));
 		await native.start(target, "resume");
-		expect((await native.run(target))?.message.customType).toBe("codebase-tools:reminder");
+		expect((await native.run(target))?.message?.customType).toBe("codebase-tools:reminder");
 		await native.command(target);
 		expect(native.entries).toEqual([
 			{ customType: "codebase-tools:state", data: { enabled: false } },
@@ -277,7 +277,7 @@ describe("Pi native consumer compatibility (P6/P8)", () => {
 		expect(first.notices).toEqual(["codeBaseTools enabled", "codeBaseTools enabled"]);
 		await second.command(b);
 		expect(second.entries).toEqual([{ customType: "codebase-tools:state", data: { enabled: true } }]);
-		expect((await second.run(b))?.message.customType).toBe("codebase-tools:init");
+		expect((await second.run(b))?.message?.customType).toBe("codebase-tools:init");
 	});
 
 	// Independent expectation: the historical enabled record restores true; an existing init

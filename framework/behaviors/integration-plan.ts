@@ -76,6 +76,7 @@ export interface IntegrationUsage {
 	readonly marker?: boolean;
 	/** Whether the implementation declares the per-entry initialization slot. */
 	readonly initialize?: boolean;
+	readonly inputReadiness?: boolean;
 	/** Whether the implementation declares the one-time cleanup slot. */
 	readonly cleanup?: boolean;
 	/** The definition's commands, in declaration order. */
@@ -85,7 +86,7 @@ export interface IntegrationUsage {
 }
 
 /** A declaration kind that can select framework behavior. */
-export type IntegrationDeclarationKind = "prompts" | "marker" | "initialize" | "cleanup" | "commands" | "tools";
+export type IntegrationDeclarationKind = "prompts" | "marker" | "initialize" | "inputReadiness" | "cleanup" | "commands" | "tools";
 
 /**
  * Why one plan point exists.
@@ -270,13 +271,17 @@ export function planIntegration(usage: IntegrationUsage): IntegrationPlan {
 		: { required: false, reasons: [] };
 	const context = subscriptionAxis(events, ["context"]);
 	const turn = subscriptionAxis(events, ["turn"]);
-	const input = subscriptionAxis(events, ["input"]);
+	const inputReasons = subscriptionReasons(events, ["input"]);
+	if (initialize) inputReasons.push({ kind: "declaration", declaration: "initialize" });
+	if (usage.inputReadiness) inputReasons.push({ kind: "declaration", declaration: "inputReadiness" });
+	const input = { required: inputReasons.length > 0, reasons: inputReasons };
 
 	const runReasons: IntegrationReason[] = [];
 	if (prompts) runReasons.push({ kind: "declaration", declaration: "prompts" });
 	if (marker) runReasons.push({ kind: "declaration", declaration: "marker" });
 	if (initialize) runReasons.push({ kind: "declaration", declaration: "initialize" });
 	if (cleanup) runReasons.push({ kind: "declaration", declaration: "cleanup" });
+	if (usage.inputReadiness) runReasons.push({ kind: "declaration", declaration: "inputReadiness" });
 	const runInitiation: IntegrationRunInitiationPlan = {
 		required: runReasons.length > 0,
 		contribute: prompts,

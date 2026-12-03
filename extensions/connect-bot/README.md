@@ -148,17 +148,18 @@ was loaded, because the intent was stated, or because the register request was e
 declared `enabled` value — and therefore the `◐ connectBot` marker — stays off until a valid panel
 receipt arrives. A refusal — or any other answer that is not a valid registered receipt, including
 a request that never completes — leaves it off with no marker, no state report and no heartbeat,
-and reports the extension's existing failure text; the agent keeps working.
+and reports the extension's existing failure text.
 
-**The attempt never blocks the agent.** The registration is queued and the startup entry returns
-immediately, exactly as the command path does. The process's first model request is issued whether
-the panel has answered or not. The framework does not add a completion barrier, a retry, or a
-general background queue for this: an attempt the panel refuses is simply over, and a later
-`/connect-bot` is the operator's retry. An `off` while an attempt is on the wire invalidates it, and
-the end of the owner's session invalidates every attempt that owner still has outstanding, so a
-late receipt cannot enable a session that has moved on. The existing initialization and subagent
-integration waits are untouched by this: the startup entry is called beside them, not added to
-them.
+**Managed input waits before starting a turn.** Registration and the command that initiates it still
+return independently of input. A submission waits at the native input hook for initialization, an
+authenticated acknowledgement of current admission, and applicable workflow role context. A
+failure or timeout refuses that submission; it is not saved for later execution. Use `/connect-bot`
+to retry, then send a new submission. `/connect-bot off` cancels pending readiness when the native
+command is delivered and allows new ordinary conversation without Chat authority. OMP can serialize
+slash submissions behind its current input hook; in that case it processes the slash command when
+that hook returns. Native session transfer also cancels the old submission. Neither a late receipt nor a role read from the old entry can admit the replacement.
+The wait applies to submissions that cross the native input hook, including their automatic
+compaction; it is not a barrier for internal agent traffic that does not cross that hook.
 
 **Startup policy applies to the process's first main-session entry.** A later native entry follows
 the transfer rules above, not another application of startup policy. A policy edit takes effect in

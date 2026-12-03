@@ -30,7 +30,7 @@ export function businessRoles(endpoint: string, admission: "fixture" | "connect-
 	const lifetime = new AbortController();
 	requests.enter(sessionId, lifetime.signal);
 	const chatId = "business-chat";
-	const authority = admission === "fixture" ? openChatConnection(sessionId, chatCredentials(chatId, "business-test-token")) : undefined;
+	const authority = admission === "fixture" ? openChatConnection(sessionId, chatCredentials(chatId, "business-test-token"), "transport-only") : undefined;
 	return {
 		sessionId, chatId,
 		manager: new ManagerActions(requests),

@@ -3,7 +3,7 @@ import type { FeedbackTransport } from "../../../../framework/interface/feedback
 import { reportDiagnostic } from "../../../../framework/interface/general/diagnostics";
 import type { SessionCapability, SessionEventDelivery } from "../../../../framework/interface/session";
 import type { OwnerCapabilityHandle } from "../../../../framework/interface/state";
-import { chatCredentials, currentChatConnection, openChatConnection, type ChatCredentials } from "../../../chat-connection";
+import { chatCredentials, currentChatConnection, openChatConnection, type ChatConnection, type ChatCredentials } from "../../../chat-connection";
 import { publishFeedback } from "../feedback";
 import type { ManagedTimers } from "../managed-timer";
 import { botSessions, type BotSession, type SessionFacts, stopLocalEffects } from "../session/session";
@@ -81,6 +81,41 @@ interface Attempt {
 /** One binding's admission intent. Native entries never share a credential. */
 export class PanelRegistrations {
 	#attempt: Attempt | undefined;
+	#input = { required: false, lifetime: new AbortController() };
+	#confirmed: { readonly connection: ChatConnection; readonly result: Promise<boolean> } | undefined;
+
+	#setRequired(required: boolean): void {
+		if (this.#input.required === required) return;
+		this.#input.lifetime.abort();
+		this.#input = { required, lifetime: new AbortController() };
+	}
+
+	/** Admission is a live receipt for this session, not the command's enabled intent. */
+	async waitForInput(sessionId: string, signal: AbortSignal) {
+		const intent = this.#input;
+		if (!intent.required) return { validWhile: intent.lifetime.signal };
+		const read = () => {
+			const connection = currentChatConnection();
+			return connection?.sessionId === sessionId ? connection : undefined;
+		};
+		const waiting = AbortSignal.any([signal, intent.lifetime.signal]);
+		const interrupted = Promise.withResolvers<false>();
+		const stop = () => interrupted.resolve(false);
+		waiting.addEventListener("abort", stop, { once: true });
+		try {
+			if (waiting.aborted) return false;
+			let connection = read();
+			if (!connection && this.#attempt) {
+				await Promise.race([this.#attempt.finished, interrupted.promise]);
+				connection = read();
+			}
+			const confirmed = this.#confirmed;
+			if (waiting.aborted || !connection || confirmed?.connection !== connection) return false;
+			if (!(await Promise.race([confirmed.result, interrupted.promise]))) return false;
+			const validWhile = AbortSignal.any([intent.lifetime.signal, connection.signal]);
+			return !waiting.aborted && !validWhile.aborted ? { validWhile } : false;
+		} finally { waiting.removeEventListener("abort", stop); }
+	}
 	#launch: { readonly ownerKey: string; readonly admission: LaunchAdmission } | undefined;
 	#retiring: Promise<ReleaseResult> | undefined;
 	#transfer: { readonly renew: boolean; readonly release: Promise<ReleaseResult> } | undefined;
@@ -97,6 +132,7 @@ export class PanelRegistrations {
 	}
 
 	activate(delivery: ActivationDelivery, ownerKey: string, facts: SessionFacts, timers: ManagedTimers, previousRelease?: Promise<ReleaseResult>): void {
+		this.#setRequired(true);
 		if (currentChatConnection() !== undefined || this.#attempt !== undefined) return;
 		if (this.#retiring && !previousRelease) {
 			publishFeedback(delivery.feedback, { trigger: "disconnecting" });
@@ -114,6 +150,7 @@ export class PanelRegistrations {
 	}
 
 	deactivate(delivery: CommandDelivery, ownerKey: string): void {
+		this.#setRequired(false);
 		const connection = botSessions.get(ownerKey)?.connection;
 		if (this.#launch?.ownerKey === ownerKey) this.#launch = undefined;
 		const attempt = this.#stopAttempt(ownerKey);
@@ -126,6 +163,8 @@ export class PanelRegistrations {
 	ownerEnded(delivery: SessionEventDelivery): void {
 		if (delivery.event.kind !== "session_end" || delivery.owner.kind !== "owner" || delivery.session.kind !== "main") return;
 		const ownerKey = delivery.owner.key;
+		const renew = this.#input.required;
+		this.#setRequired(false);
 		const record = botSessions.get(ownerKey);
 		if (this.#launch?.ownerKey === ownerKey) this.#launch = undefined;
 		const attempt = this.#stopAttempt(ownerKey);
@@ -133,7 +172,7 @@ export class PanelRegistrations {
 		if (delivery.event.reason !== "transferred") return;
 		const release = record ? this.#trackRelease(releaseRow(record.connection))
 			: this.#retiring ?? (attempt && this.#trackRelease(attempt.finished));
-		if (release) this.#transfer = { renew: record !== undefined || attempt !== undefined, release };
+		if (release || renew) this.#transfer = { renew, release: release ?? Promise.resolve("not-needed") };
 	}
 
 	#reportRelease(completion: Promise<ReleaseResult>, feedback: FeedbackTransport): void {
@@ -180,7 +219,8 @@ export class PanelRegistrations {
 		if (signal.aborted) return "not-needed";
 		const data = registerData(facts);
 		data.forkSources = forkSources;
-		if (this.#launch?.ownerKey === ownerKey) data.launch = this.#launch.admission;
+		const launch = this.#launch?.ownerKey === ownerKey ? this.#launch.admission : undefined;
+		if (launch) data.launch = launch;
 		// Do not abort this write on leave. A late successful receipt is needed for unregister.
 		const outcome = await pushEvent(endpoint, { sessionId: facts.sessionId, kind: "register", data }, requestTimeoutMs).catch(() => undefined);
 		const receipt = outcome && readRegisterOutcome(outcome);
@@ -208,14 +248,25 @@ export class PanelRegistrations {
 			throw error;
 		}
 		const state = acceptsInput === true ? "idle" : "working";
-		const authority = openChatConnection(facts.sessionId, credentials);
+		const authority = openChatConnection(facts.sessionId, credentials, launch ? "required" : "discover");
+		const acknowledged = Promise.withResolvers<boolean>();
+		this.#confirmed = { connection: authority.connection, result: acknowledged.promise };
+		authority.connection.signal.addEventListener("abort", () => {
+			acknowledged.resolve(false);
+			if (this.#confirmed?.connection === authority.connection) this.#confirmed = undefined;
+		}, { once: true });
+		const observeHealth = pushResultObserver(() => record);
 		const record: BotSession = {
 			ownerKey, sessionId: facts.sessionId, capability: delivery.capability, state,
 			connection: authority.connection, closeConnection: authority.close,
 			health: initialHealth(), outbox: new OutboxFlusher(
 				new Outbox(),
 				queued => pushEvent(endpoint, queued, requestTimeoutMs, authority.connection, authority.connection.signal),
-				pushResultObserver(() => record),
+				outcome => {
+					if (outcome?.ok && (outcome.body as { outcome?: unknown } | null | undefined)?.outcome === "accepted") acknowledged.resolve(true);
+					if (outcome && eventRejection(outcome) === "invalid-chat-credentials") acknowledged.resolve(false);
+					observeHealth(outcome);
+				},
 			),
 		};
 		botSessions.record(record);

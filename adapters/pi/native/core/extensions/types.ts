@@ -133,6 +133,7 @@ export interface PiAgentSettledEvent {
 /** One submission pi admitted, published before it decided what the submission is. */
 export interface PiInputEvent {
 	readonly type: "input";
+	readonly text: string;
 	/** pi's own attribution of who submitted it. */
 	readonly source: "interactive" | "rpc" | "extension";
 }
@@ -260,6 +261,7 @@ export type PiSessionEventHandler<E> = (event: E, ctx: PiExtensionContext) => vo
 export interface PiBeforeAgentStartEvent {
 	readonly type: "before_agent_start";
 	readonly messageType: "user" | "custom";
+	readonly systemPrompt?: string;
 }
 export interface PiInjectedPromptMessage {
 	readonly customType: string;
@@ -267,7 +269,8 @@ export interface PiInjectedPromptMessage {
 	readonly display: boolean;
 }
 export interface PiRunInitiationResult {
-	readonly message: PiInjectedPromptMessage;
+	readonly message?: PiInjectedPromptMessage;
+	readonly systemPrompt?: string;
 }
 export type PiRunInitiationHandler = (
 	event: PiBeforeAgentStartEvent,
@@ -277,6 +280,8 @@ export interface PiCommandRegistration {
 	readonly description?: string;
 	readonly handler: (args: string, ctx: PiExtensionContext) => Promise<void>;
 }
+type PiInputResult = { readonly action: "handled" } | { readonly action: "transform"; readonly text: string };
+
 export interface PiExtensionApi {
 	on(event: "session_start", handler: PiSessionEventHandler<PiSessionStartEvent>): () => void;
 	on(event: "model_select", handler: PiSessionEventHandler<PiModelSelectEvent>): () => void;
@@ -306,10 +311,10 @@ export interface PiExtensionApi {
 	/**
 	 * Subscribes to the native submission fact, published before pi decides what the submission is.
 	 *
-	 * The handler's own result decides pi's handling, so this surface's handler answers nothing: the
-	 * framework observes the fact and never transforms, replaces or absorbs a submission.
+	 * A handled submission must not enter Pi's prompt processing.
 	 */
-	on(event: "input", handler: PiSessionEventHandler<PiInputEvent>): () => void;
+	on(event: "input", handler: (event: PiInputEvent, ctx: PiExtensionContext) =>
+		PiInputResult | void | Promise<PiInputResult | void>): () => void;
 	/**
 	 * Subscribes to pi's own name-change fact for a session.
 	 *

@@ -60,6 +60,8 @@ export interface NoticeTransport {
  * native event and decides nothing about which native trigger means what.
  */
 export interface SessionDelivery {
+	/** The native manager shared by this entry's bindings; not a session identifier or authority. */
+	readonly inputScope?: object;
 	/** The semantic event: which way the session axis moved, and why. */
 	readonly event: SessionEvent;
 	/**
@@ -438,13 +440,13 @@ export interface RunDelivery {
 	readonly markers: MarkerTransport;
 }
 
-/**
- * The injected-prompt contribution the framework decided one run should carry.
- *
- * Visibility, delivery position and retention are framework-owned and not parameters:
- * a contribution is hidden, attributed to the agent, and appended at the end of the
- * conversation, where the harness persists it with the rest of the turn.
- */
+export interface RunPreparation {
+	readonly contribution?: PromptContribution;
+	/** Additive request-only context, never appended to the session history. */
+	readonly systemContext?: string;
+}
+
+/** One hidden agent contribution appended to the conversation and persisted by the harness. */
 export interface PromptContribution {
 	/** The slot's framework identity, also the custom type its persisted entry carries. */
 	readonly identity: string;
@@ -708,17 +710,16 @@ export interface HarnessPort {
 	 * initiation, and none for a tool continuation or a further model request inside one
 	 * run.
 	 *
-	 * The adapter commits whatever the handler returns by appending one hidden, persisted,
-	 * agent-attributed contribution at the end of the conversation. The handler itself
-	 * writes nothing, so a delivery that arrives again for the same run plans the same
-	 * contribution instead of advancing anything.
+	 * The adapter appends a planned contribution as an agent-attributed history entry, if present.
+	 * It adds any planned system context to this run rather than appending it to the conversation.
+	 * The handler itself writes nothing.
 	 *
 	 * The handler may return a promise, and an adapter must hand the harness a hook that waits
 	 * for it. Waiting here lets the contributions read prepared facts; run initiation does not
 	 * itself decide whether user input is allowed.
 	 */
 	onRunInitiation(
-		handler: (run: RunDelivery) => PromptContribution | undefined | Promise<PromptContribution | undefined>,
+		handler: (run: RunDelivery) => RunPreparation | undefined | Promise<RunPreparation | undefined>,
 	): void;
 	/**
 	 * Registers the framework's model-cycle hook: one delivery per native Turn signal the adapter
@@ -734,20 +735,13 @@ export interface HarnessPort {
 	 */
 	onTurn(handler: (facts: TurnSignalFacts) => void): void;
 	/**
-	 * Registers the framework's input hook: one delivery per submission the harness itself
-	 * attributed to the user and admitted to the session this binding serves.
-	 *
-	 * It is a fact and not an edge: a submission crosses no boundary, so nothing about the session's
-	 * axis or its work moves with it, and a harness that publishes no such fact reports none rather
-	 * than having the framework infer one from activity. Input is reported *before* the submission
-	 * has been decided to be anything else — a prompt, a queued steer, a command the harness handles
-	 * itself, a user-invoked skill — so a fact that turns out to be none of a consumer's business is
-	 * still reported, and nothing here filters on the submission's text or on its source beyond the
-	 * one distinction the delivery states: whether the *user* submitted it.
-	 *
-	 * The adapter owns that distinction, because only the harness's own event carries it.
+	 * Registers the native, awaitable input hook before prompt processing or input-triggered
+	 * compaction. With admission enabled, the adapter awaits the result for any model-bound
+	 * submission crossing the hook and maps `reject` to the native handled result. Local
+	 * management commands do not wait. The user-submission observation remains separate:
+	 * extension-sourced input may need admission, but is not the user's input.
 	 */
-	onUserInput(handler: (delivery: UserInputDelivery) => void): void;
+	onUserInput(handler: (delivery: UserInputDelivery, userSubmitted?: boolean) => void | "reject" | Promise<void | "reject">, admission?: boolean): void;
 	/**
 	 * The harness's own model prices, when its adapter can report them.
 	 *
@@ -843,5 +837,6 @@ export interface InitializationHandle {
 
 /** An unbound extension contributes nothing; the harness keeps running. */
 export type BindingResult =
-	| { readonly bound: true; readonly definition: ExtensionDefinition; readonly initialization: InitializationHandle }
+	| { readonly bound: true; readonly definition: ExtensionDefinition; readonly initialization: InitializationHandle;
+		readonly inputReadiness: { retry(): void; close(): void } }
 	| { readonly bound: false; readonly failures: readonly BindingFailure[] };

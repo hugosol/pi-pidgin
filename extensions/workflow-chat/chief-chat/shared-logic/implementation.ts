@@ -1,5 +1,6 @@
 import { defineImplementation } from "../../../../framework/interface";
 import { WorkflowRequests } from "../../common/requests";
+import { waitForRole } from "../../common/role-readiness";
 import { isChiefReport } from "../../common/chief-report";
 import { CHIEF_TOOLS } from "./tools";
 
@@ -15,6 +16,7 @@ export function createChiefImplementation() {
 				return { requests };
 			},
 			initialize: (state, delivery) => state.requests.enter(delivery.session.sessionId, delivery.signal),
+			inputReadiness: { stage: "role", wait: (state, delivery) => waitForRole(state.requests, "chief", delivery) },
 			tools: CHIEF_TOOLS,
 		}),
 		/** Native admission awaits this before any model request. Backend content is

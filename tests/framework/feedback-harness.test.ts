@@ -284,7 +284,7 @@ describe("a notice is never model context (P16)", () => {
 		expect(JSON.stringify(double.appended)).not.toContain("probe warning");
 		expect(JSON.stringify(double.appended)).not.toContain("probe error");
 		// And what a run hands the model is the extension's declared prompt text, nothing else.
-		expect(contribution?.message.content).toBe("feedback-probe instructions");
+		expect(contribution?.message?.content).toBe("feedback-probe instructions");
 		expect(JSON.stringify(contribution ?? null)).not.toContain("probe info");
 		expect(JSON.stringify(contribution ?? null)).not.toContain("probe warning");
 		expect(JSON.stringify(contribution ?? null)).not.toContain("probe error");

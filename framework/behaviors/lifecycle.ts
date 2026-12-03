@@ -72,9 +72,8 @@ export function isImplementationDisposed(implementation: ExtensionImplementation
  *
  * The framework has already applied the policy's effective choice to State — for a pure
  * declarative consumer that is the whole activation — and hands an external-effect consumer this
- * one delivery so its own business operation can begin. The call is deliberately outside every
- * wait chain: a register, a fetch or a timer it starts is not a reason to hold the session's first
- * model request, and the framework never awaits it. A synchronous throw and a rejected promise are
+ * one delivery so its own business operation can begin. The call itself is outside every wait chain. An independently declared input readiness check can
+ * wait for the business outcome, not for the startup callback. A synchronous throw and a rejected promise are
  * both reported once on the adapter's diagnostic channel.
  */
 export function startupImplementation(
@@ -272,10 +271,13 @@ export async function waitForInitialization(implementation: ExtensionImplementat
 /** Starts a fresh budget only for a failed current entry. */
 export function retryInitialization(
 	extensionId: string, implementation: ExtensionImplementation, ownerKey: string, reportFailure: (message: string) => void,
+	restartPending = false,
 ): Promise<InitializationOutcome> {
 	const record = lifecycleRecords.get(implementation);
 	const entry = record?.entry;
-	if (record !== undefined && entry?.outcome?.status === "failed" && record.servingOwnerKey === ownerKey) {
+	if (record !== undefined && entry !== undefined && record.servingOwnerKey === ownerKey &&
+		(entry.outcome?.status === "failed" || (restartPending && entry.pending !== undefined))) {
+		entry.complete?.(CANCELLED);
 		startBudget(extensionId, implementation, record, entry, reportFailure);
 	}
 	return waitForInitialization(implementation, ownerKey);

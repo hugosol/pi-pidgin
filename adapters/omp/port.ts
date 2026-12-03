@@ -102,7 +102,7 @@ export const OMP_PORT = defineAdapterPort<OmpPortContext>({
 		// had its turn. Nothing here waits on a duration or repeats.
 		setTimeout(callback, 0);
 	},
-	onUserInput: context => handler => observeUserInputEvents(context.pi, context.sessionEvents, handler),
+	onUserInput: context => (handler, admission) => observeUserInputEvents(context.pi, context.sessionEvents, handler, admission),
 	onTurn: context => handler => observeTurnEvents(context.pi, context.sessionEvents, handler),
 	onRunInitiation: context => handler =>
 		observeRunInitiation(context.pi, handler, {
