@@ -245,9 +245,9 @@ Both terms are this context's vocabulary in [GLOSSARY.md](GLOSSARY.md).
 
 The automated face of this round is
 [`tests/harness-dock/connect-bot-startup.test.ts`](../../tests/harness-dock/connect-bot-startup.test.ts):
-a held register keeps the marker off while the independent capture endpoint already received the
-first model request; a refusal renders the existing failure text, sends no state report or
-heartbeat, is not retried, and leaves later turns and the manual command working; the real
+a held register keeps the marker off and prevents the first model request until admission is
+confirmed; a refusal renders the existing failure text, sends no state report or heartbeat, and
+blocks input until the operator retries or turns connect-bot off; the real
 isolated panel's own table shows the startup row, its state report and the command's removal.
 What remains to a person is the rendered terminal: no enabled marker before a valid receipt, the
 marker after it, and the failure feedback with no marker. Prepare a throwaway deployment and an
@@ -320,8 +320,8 @@ PI_CODING_AGENT_DIR="$PWD/$ACCEPT_ROOT/agent-state" "${OMP_CLI:-omp}" \
 and no enabled notice. The startup register is attempted without a command; once the isolated panel
 answers, the notification `已接入 herdr-bot 面板（当前 1 个在线会话）` appears (the count is the
 panel's own) and the marker line appears with it. A recording from before launch through that
-notice is the evidence; the first request may already have been sent while no marker was shown —
-that is the non-blocking behavior, not a missing startup. The panel's read side
+notice is the evidence. A prompt submitted before admission must not send a model request until
+admission is confirmed. The panel's read side
 (`curl -N http://127.0.0.1:18788/api/sessions/events`) shows the same row arriving, so the
 terminal and the panel's own table carry the same order. The pre-receipt interval is asserted
 exactly by the held-register case above; the visual check confirms how those two states render.
@@ -329,9 +329,9 @@ exactly by the held-register case above; the visual check confirms how those two
 **P19 — a failed registration stays off.** Stop the panel, exit the session, and launch the same
 automatic entrypoint again in a fresh process. The terminal shows
 `无法连接 herdr-bot，未启用；请确认面板已启动`, no marker and no enabled notice. Type a prompt: the
-agent still answers. Restart the panel, then run `/connect-bot`; the marker and the connected
-notice appear, showing the failure was not retried on its own and the original command remains the
-operator's retry. Capture the failure terminal and the later command result.
+input is refused without reaching the model. Restart the panel, then run `/connect-bot`; the marker
+and connected notice appear. Submit a new prompt and verify only that prompt runs. Alternatively,
+use `/connect-bot off` to continue ordinary conversation without Chat authority.
 
 Until the user confirms these rendered observations, the visual part of P18/P19 stays
 **unverified**; the automated results prove the protocol, State latch and order, not how the

@@ -763,8 +763,8 @@ function endRound(bound: BoundProcess, session: SessionFacts): RoundBoundary {
 }
 
 /** One input the harness itself attributed to the user. */
-function submitInput(bound: BoundProcess, session: SessionFacts): void {
-	bound.double.deliverUserInput(OWNER, { session, hasUI: true });
+async function submitInput(bound: BoundProcess, session: SessionFacts): Promise<void> {
+	await bound.double.deliverUserInput(OWNER, { session, hasUI: true });
 	countDelivery(bound, "user_input", `user_input ${session.sessionId}`);
 }
 
@@ -970,7 +970,7 @@ async function sequenceMainRequest(endpoint: CaptureEndpoint): Promise<SequenceO
 	const initialization = measureSince(start, bound.scope);
 
 	startSession(bound, MAIN, STARTUP_MAIN);
-	submitInput(bound, MAIN);
+	await submitInput(bound, MAIN);
 	requestPair(bound, MAIN, T0 + 60_000, PRICED_PROVIDER, PRICED_MODEL, MAIN_USAGE);
 	endRound(bound, MAIN);
 	const document = await waitForCommit(bound, candidate => recordOf(candidate, MAIN) !== undefined);
@@ -1043,7 +1043,7 @@ async function sequenceMultiTurn(endpoint: CaptureEndpoint): Promise<SequenceObs
 	const start = recordedCount();
 	const bound = await bindProcess({ label: "multi-turn", endpoint, session: MAIN, provider: PRICED_PROVIDER, model: PRICED_MODEL });
 	startSession(bound, MAIN, STARTUP_MAIN);
-	submitInput(bound, MAIN);
+	await submitInput(bound, MAIN);
 	const turnsStart = recordedCount();
 	const requestsBeforeTurns = endpoint.requests.length;
 	for (let index = 0; index < 5; index += 1) {
@@ -1110,7 +1110,7 @@ async function sequenceConcurrentTree(endpoint: CaptureEndpoint): Promise<Sequen
 	const start = recordedCount();
 	const bound = await bindProcess({ label: "concurrent-tree", endpoint, session: MAIN, provider: PRICED_PROVIDER, model: PRICED_MODEL });
 	startSession(bound, MAIN, STARTUP_MAIN);
-	submitInput(bound, MAIN);
+	await submitInput(bound, MAIN);
 	startSession(bound, CHILD_A, STARTUP_CHILD_A);
 	startSession(bound, CHILD_B, STARTUP_CHILD_B);
 	requestPair(bound, MAIN, T0 + 60_000, PRICED_PROVIDER, PRICED_MODEL, MAIN_USAGE);
@@ -1215,7 +1215,7 @@ async function sequenceSaveOntoSharedDocument(endpoint: CaptureEndpoint): Promis
 	});
 	const adoptedPeriod = bound.runtime.storage.period()?.periodId;
 	startSession(bound, MAIN, STARTUP_MAIN);
-	submitInput(bound, MAIN);
+	await submitInput(bound, MAIN);
 	requestPair(bound, MAIN, T0 + 60_000, PRICED_PROVIDER, PRICED_MODEL, MAIN_USAGE);
 	endRound(bound, MAIN);
 	const document = await waitForCommit(bound, candidate => recordOf(candidate, MAIN) !== undefined);
@@ -1308,7 +1308,7 @@ async function sequenceReadOnlyRefresh(endpoint: CaptureEndpoint): Promise<Seque
 	const start = recordedCount();
 	const bound = await bindProcess({ label: "read-only-refresh", endpoint, session: MAIN, provider: PRICED_PROVIDER, model: PRICED_MODEL });
 	startSession(bound, MAIN, STARTUP_MAIN);
-	submitInput(bound, MAIN);
+	await submitInput(bound, MAIN);
 	requestPair(bound, MAIN, T0 + 60_000, PRICED_PROVIDER, PRICED_MODEL, MAIN_USAGE);
 	const refreshStart = recordedCount();
 	const requestsBeforeRefresh = endpoint.requests.length;
@@ -1386,7 +1386,7 @@ async function sequenceHealthyIdle(endpoint: CaptureEndpoint): Promise<SequenceO
 	const start = recordedCount();
 	const bound = await bindProcess({ label: "healthy-idle", endpoint, session: MAIN, provider: PRICED_PROVIDER, model: PRICED_MODEL });
 	startSession(bound, MAIN, STARTUP_MAIN);
-	submitInput(bound, MAIN);
+	await submitInput(bound, MAIN);
 	requestPair(bound, MAIN, T0 + 60_000, PRICED_PROVIDER, PRICED_MODEL, MAIN_USAGE);
 	endRound(bound, MAIN);
 	await waitForCommit(bound, candidate => recordOf(candidate, MAIN) !== undefined);
@@ -1445,7 +1445,7 @@ async function sequenceDisposal(endpoint: CaptureEndpoint): Promise<SequenceObse
 	const start = recordedCount();
 	const bound = await bindProcess({ label: "disposal", endpoint, session: MAIN, provider: PRICED_PROVIDER, model: PRICED_MODEL });
 	startSession(bound, MAIN, STARTUP_MAIN);
-	submitInput(bound, MAIN);
+	await submitInput(bound, MAIN);
 	requestPair(bound, MAIN, T0 + 60_000, PRICED_PROVIDER, PRICED_MODEL, MAIN_USAGE);
 	endRound(bound, MAIN);
 	await waitForCommit(bound, candidate => recordOf(candidate, MAIN) !== undefined);

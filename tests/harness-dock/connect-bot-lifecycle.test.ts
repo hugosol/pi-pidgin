@@ -329,7 +329,7 @@ afterAll(() => {
 });
 
 describe("connect-bot's pending startup attempt does not disturb another consumer (P27, P32)", () => {
-	test("the first request leaves before the register answers, and a late receipt after off leaves codebase-tools' contribution and State standing", async () => {
+	test("an unanswered admission rejects input, and off leaves codebase-tools' contribution and State standing", async () => {
 		const run = createRun("connect-bot-combined");
 		let session: ControlledSession | undefined;
 		try {
@@ -347,36 +347,24 @@ describe("connect-bot's pending startup attempt does not disturb another consume
 			expect(enabled.status).toBe("completed");
 			expect(await areaReaches(session, [CODEBASE_TOOLS_LINE])).toBe(true);
 
-			// The first model request leaves while the register is deliberately unanswered, and it
-			// carries codebase-tools' first-enabled-run contribution.
-			const firstTurn = await session.prompt("a turn while the connect-bot register is unanswered");
-			expect(firstTurn.status).toBe("completed");
-			expect(run.capture.requests().length).toBeGreaterThan(0);
-			expect(injectedMessages(requestAt(run, 0))).toBe(1);
-			expect(lastMessageText(requestAt(run, 0))).toContain(INIT_PROMPT);
-			expect(run.panel.kinds("register")).toHaveLength(1);
+			const refused = await session.request({ type: "prompt", message: "a turn while the connect-bot register is unanswered" });
+			expect(refused.data).toEqual({ agentInvoked: false });
+			expect(run.capture.requests()).toHaveLength(0);
 			expect(lastAreaLines(session)).toEqual([CODEBASE_TOOLS_LINE]);
 
-			// The receipt is the only thing that arms connect-bot: the line joins the other one.
-			run.panel.releaseHeld();
-			expect(await noticeReaches(session, CONNECTED)).toBe(true);
-			expect(await areaReaches(session, [CODEBASE_TOOLS_LINE, CONNECT_BOT_LINE])).toBe(true);
-			expect(await waitFor(() => run.panel.kinds("state").length === 1)).toBe(true);
-
-			expect((await session.prompt("/connect-bot")).status).toBe("completed");
 			expect((await session.prompt("/connect-bot off")).status).toBe("completed");
-			expect(await waitFor(() => run.panel.kinds("unregister").length === 1)).toBe(true);
-			expect(await noticeReaches(session, DISCONNECTED)).toBe(true);
+			run.panel.releaseHeld();
+			const firstTurn = await session.prompt("first new input after closing connect-bot");
+			expect(firstTurn.status).toBe("completed");
+			expect(injectedMessages(requestAt(run, 0))).toBe(1);
+			expect(lastMessageText(requestAt(run, 0))).toContain(INIT_PROMPT);
+			expect(requestAt(run, 0).raw).not.toContain("a turn while the connect-bot register is unanswered");
 			expect(run.panel.kinds("register")).toHaveLength(1);
-			const statesBeforeLateReceipt = run.panel.kinds("state");
 
 			const after = await session.prompt("a turn after disconnect");
 			expect(after.status).toBe("completed");
 			expect(lastAreaLines(session)).toEqual([CODEBASE_TOOLS_LINE]);
-			// Only the original receipt may arm the connection. Legitimate round edges can
-			// report before off, but neither the late receipt nor this later turn may do so.
-			expect(statesBeforeLateReceipt[0]?.data).toEqual({ value: "idle" });
-			expect(run.panel.kinds("state")).toEqual(statesBeforeLateReceipt);
+			expect(run.panel.kinds("state")).toHaveLength(0);
 			// codebase-tools' own contribution continues: the next request carries the reminder
 			// beside the init the branch already holds.
 			expect(injectedMessages(requestAt(run, 1))).toBe(2);

@@ -363,7 +363,7 @@ describe("three deployed consumers bound in one real session (P50)", () => {
 			expect(lastAreaLines(session)).toEqual([CODEBASE_TOOLS_LINE]);
 
 			// The panel refuses the other consumer's arm: the operator is told in that extension's own
-			// words, nothing is armed — and the session, and the consumer beside it, go on.
+			// words and nothing is armed. The other consumer keeps its state even though input is refused.
 			run.panel.refuse();
 			const refused = await session.prompt(`/${CONNECT_BOT_COMMAND}`);
 			expect(refused.status).toBe("completed");
@@ -371,8 +371,10 @@ describe("three deployed consumers bound in one real session (P50)", () => {
 			expect(await waitFor(() => run.panel.kinds("register").length === 1)).toBe(true);
 			expect(lastAreaLines(session)).toEqual([CODEBASE_TOOLS_LINE]);
 
-			const stillServing = await session.prompt("a turn served after that refusal");
-			expect(stillServing.status).toBe("completed");
+			const requestCount = run.capture.requests().length;
+			const refusedInput = await session.request({ type: "prompt", message: "a turn submitted after that refusal" });
+			expect(refusedInput.data).toEqual({ agentInvoked: false });
+			expect(run.capture.requests()).toHaveLength(requestCount);
 			expect(lastAreaLines(session)).toEqual([CODEBASE_TOOLS_LINE]);
 
 			// The panel answers as a register: the second consumer's line joins the first one's, in
