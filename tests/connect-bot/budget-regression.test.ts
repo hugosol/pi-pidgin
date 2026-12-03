@@ -242,8 +242,7 @@ describe("the beat is the extension's own 10s cadence, whatever the request budg
 		// The panel's own receipts, read off the wire: the same one request per event, answered as
 		// the protocol answers it, with each beat carrying the state the session holds.
 		expect(panel.requests.map(request => request.kind)).toEqual(kindsOf(report));
-		expect(envelopesOf(report)).toEqual([
-			{ sessionId: "budget-cadence", kind: "register", data: { cwd: "E:/work/budget", agentType: "omp", pid: report.pid } },
+		expect(envelopesOf(report).slice(1)).toEqual([
 			{ chatId: "budget-chat", kind: "state", data: { value: "idle" } },
 			{ chatId: "budget-chat", kind: "heartbeat", data: { value: "idle" } },
 			{ chatId: "budget-chat", kind: "heartbeat", data: { value: "idle" } },

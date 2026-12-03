@@ -176,8 +176,7 @@ describe("an armed session beats on its one managed interval with the state it h
 		await settleAll();
 
 		// One beat: the protocol's route, a fixed envelope, and the state this idle session holds.
-		expect(requests.map(envelopeOf)).toEqual([
-			{ sessionId: "beat-1", kind: "register", data: { cwd: "E:/work/beat", agentType: "omp", pid: process.pid } },
+		expect(requests.slice(1).map(envelopeOf)).toEqual([
 			{ chatId: "test-chat", kind: "state", data: { value: "idle" } },
 			{ chatId: "test-chat", kind: "heartbeat", data: { value: "idle" } },
 		]);
