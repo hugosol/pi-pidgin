@@ -1,7 +1,7 @@
 import { PiSession } from "../../harness-dock/pi-session";
 import type { ControlledSession } from "../../harness-dock/session";
 
-/** Open a fresh Chat through the actual installed native command. No startup proof is supplied. */
+/** Request fresh admission through the installed native command. No startup proof is supplied. */
 export async function connectNativeChat(session: ControlledSession | PiSession): Promise<void> {
 	const mark = session.frames().length;
 	const connected = (frame: Readonly<Record<string, unknown>>) => frame.type === "extension_ui_request"

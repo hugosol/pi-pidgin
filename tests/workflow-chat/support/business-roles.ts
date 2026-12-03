@@ -8,7 +8,7 @@ import { portDouble } from "../../framework/support/harness-port-double";
 let fixtureId = 0;
 
 /** Real framework configuration and Session observations, without any native tool schema. */
-export function businessRoles(endpoint: string) {
+export function businessRoles(endpoint: string, admission: "fixture" | "connect-bot" = "fixture") {
 	const port = portDouble();
 	let requests: WorkflowRequests | undefined;
 	const binding = port.bind(defineExtension({
@@ -30,11 +30,11 @@ export function businessRoles(endpoint: string) {
 	const lifetime = new AbortController();
 	requests.enter(sessionId, lifetime.signal);
 	const chatId = "business-chat";
-	const authority = openChatConnection(chatCredentials(chatId, "business-test-token"));
+	const authority = admission === "fixture" ? openChatConnection(sessionId, chatCredentials(chatId, "business-test-token")) : undefined;
 	return {
 		sessionId, chatId,
 		manager: new ManagerActions(requests),
 		node: new NodeReports(requests),
-		close() { authority.close(); lifetime.abort(); },
+		close() { authority?.close(); lifetime.abort(); },
 	};
 }

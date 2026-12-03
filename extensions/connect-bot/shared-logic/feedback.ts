@@ -44,11 +44,10 @@ export interface ExtensionFeedback {
  * push, an argument the command surface did not recognize, and whether a refused session has a UI.
  */
 export type FeedbackInput =
-	| { readonly trigger: "arm"; readonly register: { readonly onlineCount: number; readonly historySaved?: boolean } | undefined }
-	| { readonly trigger: "off"; readonly enabledBefore: boolean; readonly panelAnswered: boolean }
-	| { readonly trigger: "disconnecting" }
+	| { readonly trigger: "arm"; readonly register: { readonly onlineCount: number } | undefined }
+	| { readonly trigger: "off"; readonly enabledBefore: boolean; readonly releaseConfirmed: boolean }
+	| { readonly trigger: "disconnecting" | "ungrouped" | "occupied" | "history-unavailable" }
 	| { readonly trigger: "connection-revoked" }
-	| { readonly trigger: "native-history-failed" }
 	| { readonly trigger: "push-failure"; readonly action: FailureAction }
 	| { readonly trigger: "unknown-argument"; readonly argument: string }
 	| { readonly trigger: "no-ui"; readonly hasUI: boolean }
@@ -68,24 +67,27 @@ export function selectFeedback(input: FeedbackInput): ExtensionFeedback | undefi
 			// one — while a panel that did not answer as a register leaves this session unarmed.
 			return input.register === undefined
 				? { level: "error", message: "无法连接 herdr-bot，未启用；请确认面板已启动" }
-				: input.register.historySaved === false
-					? { level: "warning", message: `已接入 herdr-bot 面板（当前 ${input.register.onlineCount} 个在线会话），但历史会话保存失败；上报继续，请检查面板存储` }
-					: { level: "info", message: `已接入 herdr-bot 面板（当前 ${input.register.onlineCount} 个在线会话）` };
+				: { level: "info", message: `已接入 herdr-bot 面板（当前 ${input.register.onlineCount} 个在线会话）` };
 
 		case "off":
-			// C / D: any HTTP answer means the panel is reachable and the row is gone — a `404` after
-			// a herdr-bot restart included — while a request that never completed is the other word.
+			// A confirmed remote release is separate from stopping locally.
 			// An `off` for a session that was not connected happened to nothing, so it says nothing.
 			if (!input.enabledBefore) return undefined;
-			return input.panelAnswered
+			return input.releaseConfirmed
 				? { level: "info", message: "已断开 herdr-bot 面板" }
-				: { level: "error", message: "herdr-bot 面板未响应" };
+				: { level: "error", message: "已在本地断开 herdr-bot；远端注销未确认" };
 
 		case "connection-revoked":
-			return { level: "error", message: "herdr-bot 接入已失效；如需新建 Chat，请重新运行 /connect-bot" };
+			return { level: "error", message: "herdr-bot 接入已失效；如需重新接入，请运行 /connect-bot" };
 
-		case "native-history-failed":
-			return { level: "warning", message: "herdr-bot 未保存新原生会话记录；Chat 仍已接入，请检查面板存储" };
+		case "history-unavailable":
+			return { level: "error", message: "原生会话记录保存失败，未接入 herdr-bot；请检查面板存储后重试" };
+
+		case "ungrouped":
+			return { level: "warning", message: "原生会话记录已保留，但未确定 Chat 分组；可重新运行 /connect-bot 重试" };
+
+		case "occupied":
+			return { level: "error", message: "当前原生会话或 Chat 已被占用，未接入 herdr-bot" };
 
 		case "disconnecting":
 			// K: a new activation arrived while the unregister the operator asked for is still on

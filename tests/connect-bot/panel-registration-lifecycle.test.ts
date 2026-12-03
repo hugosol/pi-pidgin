@@ -71,7 +71,7 @@ const CONNECTED = "已接入 herdr-bot 面板（当前 1 个在线会话）";
 /** The `off` the panel answered: any answer means the row is gone. */
 const DISCONNECTED = "已断开 herdr-bot 面板";
 /** The `off` whose unregister the client's own budget ended before an answer came. */
-const PANEL_SILENT = "herdr-bot 面板未响应";
+const PANEL_SILENT = "已在本地断开 herdr-bot；远端注销未确认";
 
 /** The panels, adapters and run directories of the case at hand, all disposed together. */
 const running: Array<{ dispose(): void | Promise<void> }> = [];

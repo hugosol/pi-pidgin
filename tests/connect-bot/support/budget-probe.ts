@@ -281,6 +281,7 @@ async function arm(
 	facts: Partial<ContextOptions> = {},
 ): Promise<OmpCommandContext> {
 	const ctx = double.context({ ...facts, sessionId, cwd: facts.cwd ?? "E:/work/budget" });
+	Object.assign(ctx.sessionManager, { getHeader: () => ({ type: "session", id: sessionId }) });
 	double.startSession(ctx);
 	const announced = double.nextNotification();
 	double.run("connect-bot", "", ctx);
@@ -318,6 +319,7 @@ async function runScenario(): Promise<void> {
 		}
 		case "session-end-transferred": {
 			await arm(sessionId);
+			await settleRequests();
 			double.switchSession(double.context({ sessionId: `${sessionId}-next`, cwd: "E:/work/budget" }), "new");
 			await settleRequests();
 			await settleAll();
@@ -384,7 +386,8 @@ async function runScenario(): Promise<void> {
 		}
 		case "switch-timeout-follow-up": {
 			await arm(sessionId);
-			// Keep driving the same Chat after the native update; later periods can only produce new beats.
+			await settleRequests();
+			// Advance later heartbeat windows after release times out; no old beat or retry is allowed.
 			double.switchSession(double.context({ sessionId: `${sessionId}-next`, cwd: "E:/work/budget" }), "new");
 			await settleAll();
 			await settleRequests();

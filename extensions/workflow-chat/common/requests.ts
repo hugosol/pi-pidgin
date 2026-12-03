@@ -65,7 +65,7 @@ export class WorkflowRequests {
 	#prepare(sessionId: string, signal?: AbortSignal) {
 		const lifetime = this.#nativeLifetime(sessionId);
 		const connection = currentChatConnection();
-		if (!lifetime || !connection) return undefined;
+		if (!lifetime || connection?.sessionId !== sessionId) return undefined;
 		return {
 			connection,
 			signal: AbortSignal.any(signal ? [signal, lifetime, connection.signal] : [lifetime, connection.signal]),
@@ -128,11 +128,11 @@ export class WorkflowRequests {
 		});
 		if (!result.ok) {
 			return { isError: true, uncertain: true, body: {
-				error: { kind: result.failure.kind, message: result.failure.error.message },
+				error: { kind: result.failure.kind, message: connection.redact(result.failure.error.message) },
 				guidance: "请求未获得确定结果；后端可能已接受，不表示回滚或未生效。不要自动重试，请核实已保存事实。",
 			} };
 		}
-		const text = await result.response.text();
+		const text = connection.redact(await result.response.text());
 		try {
 			const response: unknown = JSON.parse(text);
 			// Collect may commit HTTP 200 headers before losing online Chat authority.

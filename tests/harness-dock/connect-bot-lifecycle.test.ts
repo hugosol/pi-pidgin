@@ -66,7 +66,7 @@ interface PanelEvent {
 	readonly sessionId?: string;
 	readonly chatId?: string;
 	readonly kind: string;
-	readonly data?: { readonly reason?: string; readonly sessionId?: string };
+	readonly data?: { readonly value?: string };
 	readonly authorization: string | null;
 	readonly chatHeader: string | null;
 }
@@ -361,7 +361,7 @@ describe("connect-bot's pending startup attempt does not disturb another consume
 			run.panel.releaseHeld();
 			expect(await noticeReaches(session, CONNECTED)).toBe(true);
 			expect(await areaReaches(session, [CODEBASE_TOOLS_LINE, CONNECT_BOT_LINE])).toBe(true);
-			expect(await waitFor(() => run.panel.kinds("state").some(event => event.data?.reason === "register"))).toBe(true);
+			expect(await waitFor(() => run.panel.kinds("state").length === 1)).toBe(true);
 
 			expect((await session.prompt("/connect-bot")).status).toBe("completed");
 			expect((await session.prompt("/connect-bot off")).status).toBe("completed");
@@ -375,7 +375,7 @@ describe("connect-bot's pending startup attempt does not disturb another consume
 			expect(lastAreaLines(session)).toEqual([CODEBASE_TOOLS_LINE]);
 			// Only the original receipt may arm the connection. Legitimate round edges can
 			// report before off, but neither the late receipt nor this later turn may do so.
-			expect(run.panel.kinds("state").filter(event => event.data?.reason === "register")).toHaveLength(1);
+			expect(statesBeforeLateReceipt[0]?.data).toEqual({ value: "idle" });
 			expect(run.panel.kinds("state")).toEqual(statesBeforeLateReceipt);
 			// codebase-tools' own contribution continues: the next request carries the reminder
 			// beside the init the branch already holds.
@@ -392,7 +392,7 @@ describe("connect-bot's pending startup attempt does not disturb another consume
 });
 
 describe("navigation and an owner boundary never apply the startup again (P21, P25)", () => {
-	test("new, branch, and switch report real native ids without replacing the Chat admission", async () => {
+	test("new, branch, and switch release the previous admission and register each native identity", async () => {
 		const run = createRun("connect-bot-navigation");
 		let session: ControlledSession | undefined;
 		try {
@@ -406,43 +406,41 @@ describe("navigation and an owner boundary never apply the startup again (P21, P
 
 			expect((await session.request({ type: "new_session" })).success).toBe(true);
 			const freshFile = await sessionFileOf(session);
+			expect(await waitFor(() => run.panel.kinds("state").some(event => event.chatId === "chat-2"))).toBe(true);
 			expect((await session.prompt("a new-session turn")).status).toBe("completed");
-			expect(await waitFor(() => run.panel.kinds("session").length === 1)).toBe(true);
-			const freshId = run.panel.kinds("session")[0]?.data?.sessionId;
+			const freshId = run.panel.kinds("register")[1]?.sessionId;
 			expect(freshId).toBeTruthy();
 			expect(freshId).not.toBe(initial.sessionId);
 
 			const user = session.sessionLog().entries.find(entry => entry.type === "message" && (entry.message as { role?: string } | undefined)?.role === "user");
 			if (!user || typeof user.id !== "string") throw new Error("No persisted user entry to branch before");
 			expect((await session.request({ type: "branch", entryId: user.id })).success).toBe(true);
+			expect(await waitFor(() => run.panel.kinds("state").some(event => event.chatId === "chat-3"))).toBe(true);
 			expect((await session.prompt("a branched turn")).status).toBe("completed");
-			expect(await waitFor(() => run.panel.kinds("session").length === 2)).toBe(true);
-			const branchId = run.panel.kinds("session")[1]?.data?.sessionId;
+			const branchId = run.panel.kinds("register")[2]?.sessionId;
 			expect(branchId).toBeTruthy();
 			expect(branchId).not.toBe(freshId);
 
 			expect((await session.request({ type: "switch_session", sessionPath: freshFile })).success).toBe(true);
-			expect(await waitFor(() => run.panel.kinds("session").length === 3)).toBe(true);
+			expect(await waitFor(() => run.panel.kinds("state").some(event => event.chatId === "chat-4"))).toBe(true);
 			expect((await session.request({ type: "switch_session", sessionPath: freshFile })).success).toBe(true);
 			expect((await session.prompt("a same-owner turn")).status).toBe("completed");
-			expect(run.panel.kinds("session").map(event => event.data?.sessionId)).toEqual([freshId, branchId, freshId]);
-			for (const event of [...run.panel.kinds("session"), ...run.panel.kinds("state")]) {
+			expect(run.panel.kinds("register").map(event => event.sessionId)).toEqual([initial.sessionId, freshId, branchId, freshId]);
+			for (const event of run.panel.kinds("state")) {
 				expect(event.sessionId).toBeUndefined();
-				expect(event.chatId).toBe("chat-1");
-				expect(event.chatHeader).toBe("chat-1");
-				expect(event.authorization).toBe("Bearer test-token-1");
+				expect(event.chatHeader).toBe(event.chatId ?? null);
+				expect(event.authorization).toBe(`Bearer test-token-${event.chatId?.split("-")[1]}`);
 			}
-			expect(run.panel.kinds("register")).toHaveLength(1);
-			expect(run.panel.kinds("unregister")).toEqual([]);
+			expect(run.panel.kinds("unregister").map(event => event.chatId)).toEqual(["chat-1", "chat-2", "chat-3"]);
 			expect(lastAreaLines(session)).toEqual([CONNECT_BOT_LINE]);
 
 			expect((await session.prompt("/connect-bot off")).status).toBe("completed");
 			expect(await noticeReaches(session, DISCONNECTED)).toBe(true);
-			expect(run.panel.kinds("unregister").map(event => event.chatId)).toEqual(["chat-1"]);
+			expect(run.panel.kinds("unregister").map(event => event.chatId)).toEqual(["chat-1", "chat-2", "chat-3", "chat-4"]);
 			expect((await session.prompt("/connect-bot")).status).toBe("completed");
-			expect(await waitFor(() => run.panel.kinds("state").some(event => event.chatId === "chat-2"))).toBe(true);
-			expect(run.panel.kinds("register").map(event => event.sessionId)).toEqual([initial.sessionId, freshId]);
-			expect(run.panel.kinds("state").find(event => event.chatId === "chat-2")?.authorization).toBe("Bearer test-token-2");
+			expect(await waitFor(() => run.panel.kinds("state").some(event => event.chatId === "chat-5"))).toBe(true);
+			expect(run.panel.kinds("register").map(event => event.sessionId)).toEqual([initial.sessionId, freshId, branchId, freshId, freshId]);
+			expect(run.panel.kinds("state").find(event => event.chatId === "chat-5")?.authorization).toBe("Bearer test-token-5");
 			expect((await session.stop()).exitCode).toBe(0);
 		} finally {
 			await stopSession(session);
@@ -451,7 +449,7 @@ describe("navigation and an owner boundary never apply the startup again (P21, P
 	}, 300_000);
 });
 
-test("real OMP workflow reads use the connected Chat across native switch and stop on off", async () => {
+test("real OMP workflow reads use current native admission, and ordinary dialogue still runs after off", async () => {
 	let callDefinitionTool = false;
 	const run = createRun("connect-bot-chief-chat", () => {
 		if (!callDefinitionTool) return undefined;
@@ -470,13 +468,18 @@ test("real OMP workflow reads use the connected Chat across native switch and st
 		};
 		expect(JSON.stringify(await readDefinitions())).toContain("controlled-bot");
 		expect((await session.request({ type: "new_session" })).success).toBe(true);
-		expect(await waitFor(() => run.panel.kinds("session").length === 1)).toBe(true);
+		expect(await waitFor(() => run.panel.kinds("state").some(event => event.chatId === "chat-2"))).toBe(true);
 		expect(JSON.stringify(await readDefinitions())).toContain("controlled-bot");
-		expect(run.panel.businessRequests).toEqual(Array(2).fill({ chatId: "chat-1", authorization: "Bearer test-token-1" }));
+		expect(run.panel.businessRequests).toEqual([
+			{ chatId: "chat-1", authorization: "Bearer test-token-1" },
+			{ chatId: "chat-2", authorization: "Bearer test-token-2" },
+		]);
 
 		expect((await session.prompt("/connect-bot off")).status).toBe("completed");
 		expect(await noticeReaches(session, DISCONNECTED)).toBe(true);
+		const beforeOfflineTurn = run.capture.requests().length;
 		expect(JSON.stringify(await readDefinitions())).toContain("chat-unavailable");
+		expect(run.capture.requests()[beforeOfflineTurn]?.raw).toContain("Read Bot definitions once.");
 		expect(run.panel.businessRequests).toHaveLength(2);
 		expect(JSON.stringify(run.capture.requests())).not.toContain("test-token-1");
 		expect((await session.stop()).exitCode).toBe(0);

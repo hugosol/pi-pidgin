@@ -42,10 +42,10 @@ const ownerKey = (sessionId: string) => `main:${sessionId}`;
 
 /** Arm success, verbatim, for one online session. */
 const CONNECTED = "已接入 herdr-bot 面板（当前 1 个在线会话）";
-/** Off with the panel reachable — including a non-2xx answer such as `404` after a restart. */
+/** Acknowledged remote unregister. */
 const DISCONNECTED = "已断开 herdr-bot 面板";
 /** Off with the panel unreachable: the local switch is off; the remote row may linger. */
-const UNREACHABLE = "herdr-bot 面板未响应";
+const UNREACHABLE = "已在本地断开 herdr-bot；远端注销未确认";
 /** Refusal for a session with no UI at all (`--mode rpc --no-ui`, print/json). */
 const NO_UI_REFUSAL = "当前模式无 UI，不支持接入面板";
 /** The usage error for an unrecognized argument; `offline` is not a form any more. */
@@ -115,7 +115,7 @@ function withCapturedStderr<T>(run: () => T): { readonly diagnostics: string; re
  * answers everything else with an ordinary 2xx.
  */
 function armingPanel(
-	background: (kind: string) => HttpRequestResult | Promise<HttpRequestResult> = () => panelAnswer(200, {}),
+	background: (kind: string) => HttpRequestResult | Promise<HttpRequestResult> = () => panelAnswer(200, { outcome: "accepted" }),
 ): {
 	readonly requests: Request[];
 	readonly request: PanelRequest;
@@ -141,7 +141,7 @@ describe("`off` drops the local switch first and removes the panel row best-effo
 			() =>
 				// The panel is reachable but slow: the answer is held until the test releases it.
 				new Promise<HttpRequestResult>(resolve => {
-					releaseUnregister = () => resolve(panelAnswer(200, {}));
+					releaseUnregister = () => resolve(panelAnswer(200, { outcome: "accepted" }));
 				}),
 		);
 		const double = bound(request);
@@ -181,20 +181,18 @@ describe("`off` drops the local switch first and removes the panel row best-effo
 		expect(double.notifications).toEqual([CONNECTED, DISCONNECTED]);
 	});
 
-	/**
-	 * Any HTTP answer means the panel is reachable, so the row is gone: a 2xx is the ordinary case
-	 * and a `404` is what a restarted herdr-bot answers for a session it has forgotten.
-	 */
-	const reachable: ReadonlyArray<readonly [string, number]> = [
-		["a 2xx answer", 200],
-		["a 404 after a herdr-bot restart", 404],
+	// A mere HTTP response, even a malformed 2xx, is not a release acknowledgement.
+	const replies = [
+		{ status: 200, body: { outcome: "accepted" }, message: DISCONNECTED, level: "info" },
+		{ status: 200, body: {}, message: UNREACHABLE, level: "error" },
+		{ status: 401, body: { code: "invalid-chat-credentials" }, message: UNREACHABLE, level: "error" },
 	];
 
-	for (const [label, status] of reachable) {
-		test(`${label} reports the disconnect`, async () => {
-			const { requests, request } = armingPanel(() => panelAnswer(status, { error: "whatever" }));
+	for (const [index, { status, body, message, level }] of replies.entries()) {
+		test(`session-identity-fork-groups P26: reports only acknowledged release (case ${index})`, async () => {
+			const { requests, request } = armingPanel(() => panelAnswer(status, body));
 			const double = bound(request);
-			const sessionId = `off-reachable-${status}`;
+			const sessionId = `off-reachable-${index}`;
 			const ctx = double.context({ sessionId, cwd: "E:/work/off" });
 
 			const connected = double.nextNotification();
@@ -206,16 +204,16 @@ describe("`off` drops the local switch first and removes the panel row best-effo
 			await announced;
 
 			expect(requests.map(request => envelopeOf(request).kind)).toEqual(["register", "state", "unregister"]);
-			expect(double.notifications).toEqual([CONNECTED, DISCONNECTED]);
-			// The disconnect is information, not an error: the effect happened.
-			expect(double.notificationLevels).toEqual(["info", "info"]);
+			expect(double.notifications).toEqual([CONNECTED, message]);
+			expect(double.notificationLevels).toEqual(["info", level]);
 			// Disconnected either way: the record is dropped and the marker line is removed.
 			expect(botSessions.get(ownerKey(sessionId))).toBeUndefined();
 			expect(double.widgets[double.widgets.length - 1]?.lines).toBeUndefined();
 		});
 	}
 
-	test("a request that never completes reports the panel did not answer, and the session is already off", async () => {
+	// P26 / public extension command: a lost receipt must distinguish local stop from remote release.
+	test("session-identity-fork-groups P26: a lost unregister receipt reports remote release unconfirmed", async () => {
 		const { requests, request } = armingPanel(() => {
 			return { ok: false as const, failure: { kind: "transport" as const, error: new Error("the panel never answered") } };
 		});

@@ -28,19 +28,6 @@ const state = (value: string): ChatEvent => ({ chatId: "chat", kind: "state", da
 /** A 2xx answer, as the wire client reports one. */
 const accepted: PushOutcome = { ok: true, status: 200, body: { outcome: "accepted" } };
 
-test("replaceable traffic cannot evict pending native session records", () => {
-	const queue = new Outbox(2);
-	const first: ChatEvent = { chatId: "chat", kind: "session", data: { sessionId: "native-first" } };
-	const second: ChatEvent = { chatId: "chat", kind: "session", data: { sessionId: "native-second" } };
-	const third: ChatEvent = { chatId: "chat", kind: "session", data: { sessionId: "native-third" } };
-	queue.push(first);
-	queue.push(heartbeat());
-	queue.push(second);
-	queue.push(state("working"));
-	queue.push(third);
-	expect(drain(queue)).toEqual([first, second, third]);
-});
-
 /** Drains a bare queue the way the flusher does, into the order it would send. */
 function drain(outbox: Outbox): ChatEvent[] {
 	const sent: ChatEvent[] = [];

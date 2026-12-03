@@ -25,8 +25,9 @@ function scene(peer: (request: Request) => Promise<Response>) {
 	port.deliverSession({ kind: "owner", key: "chief-test" }, { session: { sessionId, kind: "main", unavailable: [] } });
 	const lifetime = new AbortController();
 	requests.enter(sessionId, lifetime.signal);
-	const authority = openChatConnection(chatCredentials("chief-registered-chat", "chief-test-token"));
+	const authority = openChatConnection(sessionId, chatCredentials("chief-registered-chat", "chief-test-token"));
 	return {
+		sessionId,
 		disconnect: authority.close,
 		call(params: unknown, confirm?: ToolExecutionDelivery["confirm"]) {
 			const tool = CHIEF_TOOLS.find(tool => tool.name === "chief_delegate");
@@ -181,7 +182,7 @@ test("chief previews and pins the requested output IDs for Task and Map", async 
 	} finally { testScene.close(); }
 });
 
-test("disconnect revokes already-open delegation approval without replay under a new Chat", async () => {
+test("session-identity-fork-groups P30/P47: disconnect cancels an open approval without replay on the new admission", async () => {
 	const sent: string[] = [];
 	const sceneUnderTest = scene(async request => {
 		sent.push(new URL(request.url).pathname);
@@ -198,7 +199,7 @@ test("disconnect revokes already-open delegation approval without replay under a
 		sceneUnderTest.disconnect();
 		expect(preview.signal?.aborted).toBe(true);
 		expect(await sceneUnderTest.call(params)).toMatchObject({ isError: true, details: { body: { error: { kind: "chat-unavailable" } } } });
-		replacement = openChatConnection(chatCredentials("different-chat", "different-token"));
+		replacement = openChatConnection(sceneUnderTest.sessionId, chatCredentials("different-chat", "different-token"));
 		approval.resolve(true);
 		expect(await pending).toMatchObject({ details: { body: { sent: false } } });
 		expect(sent).toEqual(["/api/chief/delegations/preview"]);

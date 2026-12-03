@@ -162,8 +162,7 @@ describe("an off invalidates the startup attempt still on the wire (P20)", () =>
 		expect(await waitFor(() => requests.length === 1)).toBe(true);
 		expect(requestKinds(requests)).toEqual(["register"]);
 
-		// The operator closes the connection before the panel has answered. Nothing was connected
-		// yet, so `off` is the existing silent no-op — but the attempt is invalidated now.
+		// Off retires the attempt now; only a later, acknowledged cleanup can confirm release.
 		double.run("connect-bot", "off", ctx);
 		held.release(registeredHttpRequestResult());
 		await settleAll();
@@ -174,7 +173,7 @@ describe("an off invalidates the startup attempt still on the wire (P20)", () =>
 		expect(botSessions.get(ownerKey("startup-off-pending"))).toBeUndefined();
 		expect(double.timers).toEqual([]);
 		expect(lastAreaLines(double)).toBeUndefined();
-		expect(double.notifications).toEqual([]);
+		expect(double.notifications).toEqual(["已断开 herdr-bot 面板"]);
 
 		// The same binding's command is still the way to connect: invalidation is not a disable.
 		const announced = double.nextNotification();
@@ -186,8 +185,8 @@ describe("an off invalidates the startup attempt still on the wire (P20)", () =>
 	});
 });
 
-describe("native owner transfer keeps pending Chat admission", () => {
-	test("a late registration receipt arms the new native owner and publishes its identity", async () => {
+describe("native owner transfer retires pending Chat admission", () => {
+	test("a late registration receipt can only be used for release before the new admission", async () => {
 		const held = heldRequest();
 		const { requests, request } = panel(attempt => (attempt === 1 ? held.promise : registeredHttpRequestResult()));
 		const clock = new ControlledClock();
@@ -203,7 +202,7 @@ describe("native owner transfer keeps pending Chat admission", () => {
 		await settleAll();
 		await clock.advanceBy(HEARTBEAT_INTERVAL_MS);
 
-		expect(requestKinds(requests)).toEqual(["register", "session", "state", "heartbeat"]);
+		expect(requestKinds(requests)).toEqual(["register", "unregister", "register", "state", "heartbeat"]);
 		expect(botSessions.get(ownerKey("startup-transfer-old"))).toBeUndefined();
 		expect(botSessions.get(ownerKey("startup-transfer-next"))?.connection.chatId).toBe("test-chat");
 		expect(double.timers.filter(timer => !timer.cancelled)).toHaveLength(1);
@@ -256,14 +255,14 @@ test("an automatic connection ignores duplicate connect and keeps beating after 
 	double.switchSession(next, "new");
 	await settleAll();
 	await clock.advanceBy(HEARTBEAT_INTERVAL_MS);
-	expect(requestKinds(requests)).toEqual(["register", "state", "session", "heartbeat"]);
+	expect(requestKinds(requests)).toEqual(["register", "state", "unregister", "register", "state", "heartbeat"]);
 	expect(double.timers.filter(timer => !timer.cancelled)).toHaveLength(1);
 	expect(lastAreaLines(double)).toEqual([CONNECT_BOT_MARKER]);
-	expect(double.notifications).toEqual([CONNECTED]);
+	expect(double.notifications).toEqual([CONNECTED, CONNECTED]);
 });
 
 describe("navigation after the first start never applies the entrypoint's startup again (P25)", () => {
-	test("new, resume, fork, a same-owner navigation and a return to the first session register nothing", async () => {
+	test("session-identity-fork-groups P30: new, resume and fork admit only native identities without replay", async () => {
 		const { requests, request } = panel(() => registeredHttpRequestResult());
 		const double = bound(connectBotAuto, request);
 		const first = contextOf(double, "startup-nav-first");
@@ -275,34 +274,21 @@ describe("navigation after the first start never applies the entrypoint's startu
 		double.startSession(first);
 		await connected;
 		expect(requestKinds(requests).filter(kind => kind === "register")).toHaveLength(1);
-		const widgetsAfterFirst = double.widgets.length;
-
-		// A new session: the startup moment was consumed by the first start, so this one begins off.
-		double.switchSession(second, "new");
-		expect(lastAreaLines(double)).toEqual([CONNECT_BOT_MARKER]);
-
-		// A resumed identity and a forked identity are boundaries of their own, and neither applies
-		// the entrypoint's choice or starts a register.
-		double.switchSession(third, "resume");
-		double.switchSession(fourth, "fork");
-		expect(lastAreaLines(double)).toEqual([CONNECT_BOT_MARKER]);
-
-		// Navigation that keeps the current owner — a tree jump and a same-file resume — is no
-		// boundary at all: no session event, no marker publication, no activation.
-		const widgetsBeforeSameOwner = double.widgets.length;
-		double.navigateTree(fourth);
-		double.switchSession(fourth, "resume");
-		expect(double.widgets.length).toBe(widgetsBeforeSameOwner);
-
-		// Returning to the first owner is another transfer: memory State begins anew, so it is off,
-		// and the startup policy is not applied a second time.
+		for (const [destination, reason] of [[second, "new"], [third, "resume"], [fourth, "fork"], [first, "resume"]] as const) {
+			const connected = double.nextNotification();
+			double.switchSession(destination, reason);
+			expect(lastAreaLines(double)).toBeUndefined();
+			await connected;
+		}
+		double.navigateTree(first);
 		double.switchSession(first, "resume");
-		expect(lastAreaLines(double)).toEqual([CONNECT_BOT_MARKER]);
 		await settleAll();
-
-		expect(requestKinds(requests)).toEqual(["register", "state", "session", "session", "session", "session"]);
+		expect(requests.map(envelopeOf).filter(event => event.kind === "register").map(event => event.sessionId)).toEqual([
+			"startup-nav-first", "startup-nav-new", "startup-nav-resume", "startup-nav-fork", "startup-nav-first",
+		]);
+		expect(requestKinds(requests)).toEqual(["register", "state", ...Array.from({ length: 4 }, () => ["unregister", "register", "state"]).flat()]);
+		expect(double.appended).toEqual([]);
 		expect(double.timers.filter(timer => !timer.cancelled)).toHaveLength(1);
-		expect(double.widgets.length).toBeGreaterThan(widgetsAfterFirst);
 	});
 });
 
@@ -337,7 +323,7 @@ describe("the selected policy document is read at binding, not on each observati
 		expect(botSessions.get(ownerKey("startup-policy-first"))).toBeUndefined();
 		expect(botSessions.get(ownerKey("startup-policy-next"))?.connection.chatId).toBe("test-chat");
 		expect(lastAreaLines(double)).toEqual([CONNECT_BOT_MARKER]);
-		expect(requestKinds(requests).filter(kind => kind === "register")).toHaveLength(1);
-		expect(double.notifications).toEqual([CONNECTED]);
+		expect(requestKinds(requests).filter(kind => kind === "register")).toHaveLength(2);
+		expect(double.notifications).toEqual([CONNECTED, CONNECTED]);
 	});
 });

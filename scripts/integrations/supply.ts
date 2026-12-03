@@ -1648,6 +1648,7 @@ const FRAMEWORK_PORT_MEMBERS: Readonly<Record<string, string>> = {
 	"framework:provider-access": "providerAccess",
 	"framework:extension-loading": "subagentIntegration",
 	"framework:session-facts": "onSession",
+	"framework:session-fork-source": "forkSource",
 	"framework:session-lifecycle": "onSession",
 	"framework:session-lifecycle-events": "onSession",
 	"framework:session-observation-read": "onSession",
