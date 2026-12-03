@@ -52,9 +52,11 @@ async function dock(role: "manager" | "node", suiteOnly = false) {
 	const calls: { path: string; body: Record<string, unknown> }[] = [];
 	const sessionEvents: Record<string, unknown>[] = [];
 	const initialState = Promise.withResolvers<void>();
-	const transferred = Promise.withResolvers<void>();
 	const chatId = "pi-workflow-chat";
-	const token = "pi-workflow-test-token";
+	let registration = 0;
+	let token: string | undefined;
+	let needsRoleReadback = false;
+	const roleRoute = role === "manager" ? "/api/workflow/manager/status" : "/api/workflow/node/context";
 	let answer: unknown = { ok: true };
 	let status = 200;
 	let delayMs = 0;
@@ -68,11 +70,13 @@ async function dock(role: "manager" | "node", suiteOnly = false) {
 		const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>;
 		if (request.url === "/api/sessions/events" && body.kind === "register") {
 			sessionEvents.push(body);
+			token = `pi-workflow-test-token-${++registration}`;
+			needsRoleReadback = true;
 			response.writeHead(200, { "content-type": "application/json" });
 			response.end(JSON.stringify({ outcome: "registered", onlineCount: 1, chatId, token, historySaved: true }));
 			return;
 		}
-		if (body.chatId !== chatId || request.headers["x-herdr-chat-id"] !== chatId || request.headers.authorization !== `Bearer ${token}` || "sessionId" in body) {
+		if (!token || body.chatId !== chatId || request.headers["x-herdr-chat-id"] !== chatId || request.headers.authorization !== `Bearer ${token}` || "sessionId" in body) {
 			response.writeHead(401, { "content-type": "application/json" });
 			response.end(JSON.stringify({ code: "invalid-chat-credentials" }));
 			return;
@@ -82,7 +86,13 @@ async function dock(role: "manager" | "node", suiteOnly = false) {
 			response.writeHead(200, { "content-type": "application/json" });
 			response.end(JSON.stringify({ outcome: "accepted" }));
 			if (body.kind === "state") initialState.resolve();
-			if (body.kind === "session") transferred.resolve();
+			return;
+		}
+		if (request.url === roleRoute && needsRoleReadback) {
+			needsRoleReadback = false;
+			response.writeHead(200, { "content-type": "application/json" });
+			response.end(JSON.stringify(role === "manager" ? { snapshot: { id: "fixture-role-run" } }
+				: { runId: "fixture-role-run", nodeId: "fixture-node", executionId: "fixture-execution" }));
 			return;
 		}
 		if (request.url === "/api/workflow/manager/script-output") {
@@ -153,7 +163,7 @@ async function dock(role: "manager" | "node", suiteOnly = false) {
 		try { await Promise.race([initialState.promise, readinessDeadline.promise]); }
 		finally { clearTimeout(deadline); }
 		const running = session;
-		return { session: running, calls, capture, sessionEvents, chatId, transferred: transferred.promise,
+		return { session: running, calls, capture, sessionEvents, chatId,
 			answer(body: unknown, code = 200) { answer = body; status = code; },
 			delayBody(milliseconds: number) { delayMs = milliseconds; },
 			immediateBody() { held = false; delayMs = 0; },
@@ -340,11 +350,13 @@ acceptanceTest("Pi tool AbortSignal releases transport, switch preserves auto st
 		expect(run.calls).toHaveLength(count + 1);
 		const current = await run.session.request({ type: "get_state" });
 		if (!current.data || typeof current.data !== "object" || !("sessionId" in current.data)) throw new Error("Pi get_state did not publish sessionId");
-		await run.transferred;
 		expect(current.data.sessionId).not.toBe(before);
-		expect(run.sessionEvents.find(event => event.kind === "session")).toMatchObject({ chatId: run.chatId, data: { sessionId: current.data.sessionId } });
+		expect(run.sessionEvents.filter(event => event.kind === "register" || event.kind === "unregister")).toEqual([
+			expect.objectContaining({ kind: "register", sessionId: before }),
+			expect.objectContaining({ kind: "unregister", chatId: run.chatId }),
+			expect.objectContaining({ kind: "register", sessionId: current.data.sessionId }),
+		]);
 		expect(run.calls[count]!.body.chatId).toBe(run.chatId);
-		expect(run.sessionEvents.filter(event => event.kind === "register")).toHaveLength(1);
 		// The fresh Owner must not receive a second automatic tools Prompt, either on
 		// the provider wire or in persisted history, despite the native tool being usable.
 		expect(run.capture.requests()[firstNewRequest]!.raw).not.toContain("使用 run 查询当前现场");

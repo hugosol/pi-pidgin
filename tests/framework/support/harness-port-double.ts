@@ -33,7 +33,6 @@ import type {
 	SessionEvent,
 	SessionFacts,
 	TurnOutcome,
-	UserInputDelivery,
 } from "../../../framework/interface/session";
 import type { OwnerReference } from "../../../framework/interface/state";
 import type {
@@ -387,7 +386,7 @@ export interface PortDouble {
 	deliverUserInput(
 		owner: OwnerReference,
 		options?: { readonly hasUI?: boolean; readonly session?: SessionFacts },
-	): UserInputBoundary;
+	): Promise<UserInputBoundary>;
 	/** Delivers one run initiation to every extension bound so far, and waits for it. */
 	initiateRun(
 		owner: OwnerReference,
@@ -471,7 +470,7 @@ export function portDouble(options: PortDoubleOptions = {}): PortDouble {
 	const disposalHandlers: Array<(disposal: SessionDisposal) => void | Promise<void>> = [];
 	const contextHandlers: Array<(observation: SessionContextObservation) => void> = [];
 	const turnHandlers: Array<(facts: TurnSignalFacts) => void> = [];
-	const userInputHandlers: Array<(delivery: UserInputDelivery) => void> = [];
+	const userInputHandlers: Array<Parameters<HarnessPort["onUserInput"]>[0]> = [];
 	const runHandlers: Array<Parameters<HarnessPort["onRunInitiation"]>[0]> = [];
 	const markerUpdates: string[][] = [];
 	/** The callbacks the framework arranged on the harness's next task, oldest first. */
@@ -806,11 +805,11 @@ export function portDouble(options: PortDoubleOptions = {}): PortDouble {
 			}
 			return { hasUI, feedback };
 		},
-		deliverUserInput(owner, options = {}) {
+		async deliverUserInput(owner, options = {}) {
 			const feedback: FeedbackNotice[] = [];
 			const hasUI = options.hasUI ?? true;
 			for (const handler of userInputHandlers) {
-				handler({
+				const disposition = await handler({
 					event: { kind: "user_input" },
 					owner,
 					session: options.session ?? DEFAULT_SESSION,
@@ -821,6 +820,7 @@ export function portDouble(options: PortDoubleOptions = {}): PortDouble {
 						},
 					},
 				});
+				if (disposition === "reject") break;
 			}
 			return { hasUI, feedback };
 		},

@@ -370,9 +370,9 @@ function settleTurn(
  * its consumption are committed by its own existing commit; the main session's Round end is the
  * commit that carries the span. Every interval a commit is to carry has been settled before it.
  */
-function runAssembled(bound: Bound): void {
+async function runAssembled(bound: Bound): Promise<void> {
 	clock = T0;
-	bound.double.deliverUserInput(OWNER, { session: MAIN });
+	await bound.double.deliverUserInput(OWNER, { session: MAIN });
 	bound.double.deliverRound(OWNER, { event: { kind: "round_start" }, session: MAIN });
 	// The main session's own Turn: its request begins nine minutes in, and its response settles exactly
 	// at T0 + MAIN_SPAN_MS — the instant its Round also ends, an ordinary minute after that request went
@@ -480,7 +480,7 @@ afterEach(() => {
 describe("the Total's time is the main session's span, beside its subagents' own runtimes (P9)", () => {
 	test("a ten-minute main span with two parallel six-minute subagents is still ten minutes", async () => {
 		const bound = await bind();
-		runAssembled(bound);
+		await runAssembled(bound);
 		bound.host.publish({ sessionId: MAIN.sessionId, provider: "official", model: "model-alpha" });
 
 		const display = bound.runtime.presentation.of(MAIN_TARGET);
@@ -530,7 +530,7 @@ describe("every change assembled survives a commit and a new process (P24)", () 
 	test("the drawn figures and the restored records are the ones this run's own numbers make", async () => {
 		const first = await bind();
 		await first.double.runToCompletion("budget", { args: "detail" });
-		runAssembled(first);
+		await runAssembled(first);
 		// The run's own commit: the Round end above drives it, and the document the first process wrote
 		// is what the second one reads. Both processes draw the same figures.
 		const document = await savedDocument(
