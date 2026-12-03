@@ -26,11 +26,12 @@ framework creates no provenance store. An adapter without this outlet returns `u
 
 OMP reads the requested session's native header through its live registry or read-only SDK storage.
 Full forks can name a source ID; partial forks can name a source file. A `continuationOf` record is
-not interpreted as a fork. Pi locates sessions in native directories exposed to the binding and
-resolves source file headers. Pi's lineage link also occurs on fresh provider children, so a link
-alone does not prove copied history. The Pi query requires matching native message identity and
-content in the source; empty or otherwise indistinguishable histories remain `unknown`, including
-after restart. Neither adapter invents a source when a file is missing or unreadable.
+not interpreted as a fork. Pi can use its current session manager's own identity-matching header
+to verify a root before the session file is written. A missing file without that evidence is
+`unknown`. For historical queries Pi locates sessions in native directories exposed to the binding.
+Pi's lineage link also occurs on fresh provider children, so a link alone does not prove copied
+history. A `fork` requires matching native message identity and content in the source; empty or
+otherwise indistinguishable histories remain `unknown`, including after restart.
 
 Pi agent parentage requires separate provider launch evidence. A fork source does not itself grant
 an inherited Owner. Without enough evidence to classify a linked session, its Owner is unresolved;

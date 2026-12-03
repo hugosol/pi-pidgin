@@ -5,7 +5,7 @@ import { createInterface } from "node:readline";
 import { isDeepStrictEqual } from "node:util";
 import type { SessionForkSource } from "../../../../../framework/interface/session";
 import type { PiSessionAnchor, PiSessionManager } from "../extensions/types";
-import { PI_SESSION_HEADER_LIMIT, parsePiSessionAnchor, parsePiSessionRecord } from "./ancestry";
+import { PI_SESSION_HEADER_LIMIT, parsePiSessionAnchor, parsePiSessionRecord, piSessionManagerAnchor } from "./ancestry";
 
 interface NativeMessage {
 	readonly id: string;
@@ -67,7 +67,7 @@ async function hasCopiedHistory(file: string, source: string): Promise<boolean> 
 
 export interface PiForkSources {
 	observe(manager: PiSessionManager): void;
-	forkSource(sessionId: string): Promise<SessionForkSource>;
+	forkSource(sessionId: string, current?: PiSessionManager): Promise<SessionForkSource>;
 }
 
 /** Locates native sessions in the directories Pi exposes without switching the binding. */
@@ -85,7 +85,11 @@ export function piForkSources(): PiForkSources {
 			directories.add(dirname(path));
 			files.set(manager.getSessionId(), path);
 		},
-		async forkSource(sessionId: string): Promise<SessionForkSource> {
+		async forkSource(sessionId: string, current?: PiSessionManager): Promise<SessionForkSource> {
+			const live = current === undefined ? undefined : piSessionManagerAnchor(current);
+			const liveAnchor = live?.id === sessionId ? live : undefined;
+			if (liveAnchor !== undefined && liveAnchor.parentSession === undefined) return { kind: "root" };
+
 			let file = files.get(sessionId);
 			let anchor = file === undefined ? undefined : await readAnchor(file);
 			if (anchor?.id !== sessionId) {
@@ -105,6 +109,9 @@ export function piForkSources(): PiForkSources {
 				}
 			}
 			if (file === undefined || anchor === undefined) return { kind: "unknown", reason: "No readable Pi session header for this id" };
+			if (liveAnchor !== undefined && liveAnchor.parentSession !== anchor.parentSession) {
+				return { kind: "unknown", reason: "Pi memory and file headers disagree about the fork source" };
+			}
 			if (anchor.parentSession === undefined) return { kind: "root" };
 			const source = await readAnchor(anchor.parentSession);
 			if (source === undefined || source.id === sessionId) return { kind: "unknown", reason: "No readable, distinct Pi source session" };

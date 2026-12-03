@@ -5,7 +5,7 @@ import { portDouble } from "./support/harness-port-double";
 
 const definition = defineExtension({ id: "fork-query", displayName: "Fork query" });
 
-test("fork provenance is independent of binding transfers and does not cache unknown results", async () => {
+test("session-identity-fork-groups fork provenance is independent of binding transfers and does not cache unknown results", async () => {
 	const sources = new Map<string, SessionForkSource>([
 		["A", { kind: "root" }],
 		["B", { kind: "fork", sessionId: "X" }],
@@ -37,7 +37,7 @@ test("fork provenance is independent of binding transfers and does not cache unk
 	expect(events).toEqual(["start:A", "end:A", "start:B"]);
 });
 
-test("a port without fork provenance reports unknown rather than inventing a root", async () => {
+test("session-identity-fork-groups a port without fork provenance reports unknown rather than inventing a root", async () => {
 	const double = portDouble();
 	let session!: SessionCapability;
 	double.bind(definition, { factory: context => { session = context.session; return {}; } });

@@ -536,7 +536,7 @@ describe("what this integration holds is released with the session it belongs to
 		expect(providerHoldsRequirement(first.sessionId)).toBe(false);
 	});
 
-	test("a child session this process runs holds its own requirement, released with its own end", async () => {
+	test("session-identity-fork-groups P11: a child session this process runs holds its own requirement, released with its own end", async () => {
 		const files = sessionFileDir();
 		files.write("parent.jsonl", { type: "session", id: "pi-int-child-main" });
 		const surface = boundPiSurface({ childEntry: CHILD_ENTRY });
@@ -557,9 +557,12 @@ describe("what this integration holds is released with the session it belongs to
 		expect(await waitForRequirement(child.sessionId, true)).toBe(true);
 		expect(providerHoldsRequirement(main.sessionId)).toBe(true);
 
-		surface.sessionShutsDown(child, "quit");
+		await surface.sessionShutsDown(child, "quit");
 		expect(providerHoldsRequirement(child.sessionId)).toBe(false);
 		expect(providerHoldsRequirement(main.sessionId)).toBe(true);
+		expect(surface.sessions.filter(({ session }) => session.sessionId === main.sessionId).map(({ event }) => event.kind)).toEqual(["session_start"]);
+		await surface.sessionShutsDown(main, "quit");
+		expect(providerHoldsRequirement(main.sessionId)).toBe(false);
 	});
 
 	test("leaving one session for another releases the session being left", async () => {

@@ -1,7 +1,7 @@
 /** Pi session-manager file headers: cached direct parents and ancestry, never provider protocol. */
 import { closeSync, openSync, readSync } from "node:fs";
 import { StringDecoder } from "node:string_decoder";
-import type { PiSessionAnchor } from "../extensions/types";
+import type { PiSessionAnchor, PiSessionManager } from "../extensions/types";
 
 export type PiAnchorReader = (sessionFile: string) => PiSessionAnchor | undefined;
 
@@ -19,13 +19,19 @@ export function parsePiSessionRecord(line: string): Record<string, unknown> | un
 	}
 }
 
+function isSessionAnchor(header: Readonly<{ type?: unknown; id?: unknown; parentSession?: unknown }> | null | undefined): header is PiSessionAnchor {
+	return header?.type === "session" && typeof header.id === "string" && header.id.trim().length > 0
+		&& (header.parentSession === undefined || (typeof header.parentSession === "string" && header.parentSession.trim().length > 0));
+}
+
 export function parsePiSessionAnchor(line: string): PiSessionAnchor | undefined {
 	const header = parsePiSessionRecord(line);
-	if (header?.type !== "session" || typeof header.id !== "string" || !header.id.trim()) return undefined;
-	const link = header.parentSession;
-	if (link === undefined) return { id: header.id };
-	if (typeof link === "string" && link.trim()) return { id: header.id, parentSession: link };
-	return undefined;
+	return isSessionAnchor(header) ? { id: header.id, parentSession: header.parentSession } : undefined;
+}
+
+export function piSessionManagerAnchor(manager: PiSessionManager): PiSessionAnchor | undefined {
+	const header = manager.getHeader?.();
+	return isSessionAnchor(header) && header.id === manager.getSessionId() ? header : undefined;
 }
 
 export function readPiSessionAnchor(sessionFile: string): PiSessionAnchor | undefined {
