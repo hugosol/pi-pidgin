@@ -4,7 +4,7 @@
  *
  * It exists so the dock can observe, in a running harness rather than in a double, the four
  * things the public binding promises: the validated configuration reaching the factory, the
- * one-time initialization the first model request waits for, an `actions` command whose
+ * current Owner entry's initialization the first model request waits for, an `actions` command whose
  * asynchronous action the host's own command chain waits for, and one cleanup when the harness
  * shuts the session down.
  *
@@ -69,17 +69,16 @@ export default function bindingLifecycle(pi: OmpExtensionApi): void {
 				evidence(`loaded config=${String(context.config.marker)} instance=${instance}`);
 				return { instance };
 			},
-			initialize: async state => {
-				evidence(`initialize started instance=${state.instance}`);
+			initialize: async (state, { session, signal }) => {
+				const entry = `instance=${state.instance} session=${session.sessionId}`;
+				evidence(`initialize started ${entry}`);
 				const gateUrl = process.env.DOCK_LIFECYCLE_INIT_GATE_URL;
 				if (gateUrl) {
-					const response = await fetch(gateUrl);
+					const response = await fetch(gateUrl, { signal });
 					if (!response.ok) throw new Error(`initialization gate returned ${response.status}`);
 					await response.text();
-				} else {
-					await Bun.sleep(LIFECYCLE_INITIALIZATION_MS);
 				}
-				evidence(`initialize settled instance=${state.instance}`);
+				evidence(`initialize settled ${entry}`);
 			},
 			cleanup: state => {
 				evidence(`cleanup instance=${state.instance}`);
