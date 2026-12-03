@@ -35,7 +35,7 @@ function bind(initial: Header, sdk: OmpSdkSurface = {}) {
 		hasUI: false,
 		ui: { notify() {}, setWidget() {} },
 	};
-	const emit = (event: OmpSessionEvent): void => handlers.get(event.type)?.(event, context);
+	const emit = (event: OmpSessionEvent, source = context): void => handlers.get(event.type)?.(event, source);
 	ompAdapter(defineExtension({ id: "omp-fork-source", displayName: "OMP fork source" }), {
 		implementation: defineImplementation({
 			create: ctx => {
@@ -53,6 +53,11 @@ function bind(initial: Header, sdk: OmpSdkSurface = {}) {
 	})(api);
 	return {
 		start: () => emit({ type: "session_start" }),
+		startChild: (child: Header) => emit({ type: "session_start" }, {
+			...context,
+			agent: { kind: "sub", id: "sub-agent", parentId: "Main" },
+			sessionManager: { getSessionId: () => child.id, getHeader: () => child, getBranch: () => [] },
+		}),
 		switchTo: (next: Header) => {
 			current = next;
 			emit({ type: "session_switch", reason: "fork" });
@@ -66,7 +71,7 @@ function bind(initial: Header, sdk: OmpSdkSurface = {}) {
 	};
 }
 
-describe("OMP direct fork provenance", () => {
+describe("session-identity-fork-groups OMP direct fork provenance", () => {
 	test("a fork transfers the binding from the previous session, not the fork source", async () => {
 		const previous = header("previous", { parentSession: "previous-parent" });
 		const destination = header("destination", { parentSession: "/sessions/source-copy.jsonl" });
@@ -91,18 +96,29 @@ describe("OMP direct fork provenance", () => {
 		expect(binding.appended).toEqual([]);
 	});
 
-	test("a live subagent's spawning parent is not its fork source", async () => {
+	test("P11: spawning a live subagent is not a fork or a main-session transfer", async () => {
+		const child = header("sub-session");
 		const sub = {
 			id: "sub-agent",
 			parentId: "Main",
-			session: { sessionManager: { getSessionId: () => "sub-session", getHeader: () => header("sub-session") } },
+			session: { sessionManager: { getSessionId: () => child.id, getHeader: () => child } },
 		};
+		const main = { id: "Main", kind: "main", session: { sessionManager: { getSessionId: () => "main-session" } } };
 		const binding = bind(header("main-session"), {
-			AgentRegistry: { global: () => ({ get: () => undefined, list: () => [sub] }) },
+			AgentRegistry: { global: () => ({ get: id => id === main.id ? main : undefined, list: () => [main, sub] }) },
 		});
 		binding.start();
+		binding.startChild(child);
+		binding.switchTo(header("forked-session", { parentSession: "distinct-source" }));
 		expect(await binding.forkSource("sub-session")).toEqual({ kind: "root" });
 		expect(await binding.forkSource("sub-agent")).toMatchObject({ kind: "unknown" });
+		expect(await binding.forkSource("forked-session")).toEqual({ kind: "fork", sessionId: "distinct-source" });
+		expect(binding.deliveries).toEqual([
+			["session_start", "initial", "main-session"],
+			["session_start", "initial", "sub-session"],
+			["session_end", "transferred", "main-session"],
+			["session_start", "fork", "forked-session"],
+		]);
 	});
 
 	test("a custom session directory can contain an old fork under a different file name", async () => {
@@ -132,7 +148,24 @@ describe("OMP direct fork provenance", () => {
 		expect(await binding.forkSource("missing")).toMatchObject({ kind: "unknown" });
 	});
 
-	test("only a readable exact header can establish root, and an unavailable read can recover", async () => {
+	// P10 / P58, public OMP adapter seam: a live identity needs a native session header, not
+	// just a record with the same ID. A readable historical header can still establish provenance.
+	test("P10: OMP accepts only native session headers as evidence", async () => {
+		const nonHeader = (id: string) => ({ type: "message", id }) as unknown as Header;
+		const binding = bind(nonHeader("current"), {
+			AgentRegistry: { global: () => ({ get: () => undefined, list: () => [{
+				id: "sub-agent",
+				session: { sessionManager: { getSessionId: () => "registered", getHeader: () => nonHeader("registered") } },
+			}] }) },
+			findSessionFiles: async id => id === "current" ? ["/sessions/current.jsonl"] : [],
+			visitEntriesFromFileStream: async (_file, visit) => visit(header("current", { parentSession: "actual-source" })),
+		});
+		binding.start();
+		expect(await binding.forkSource("current")).toEqual({ kind: "fork", sessionId: "actual-source" });
+		expect(await binding.forkSource("registered")).toMatchObject({ kind: "unknown" });
+	});
+
+	test("P10: only a readable exact header can establish root, and an unavailable read can recover", async () => {
 		const files = new Map<string, Header>([
 			["prefix.jsonl", header("missing-prefix")],
 			["continuation.jsonl", header("continuation", { parentSession: "root", continuationOf: "root" })],

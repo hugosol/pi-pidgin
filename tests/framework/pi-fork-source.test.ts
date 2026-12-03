@@ -18,26 +18,32 @@ function storedSession(files: PiSessionFileDir, name: string, id: string, parent
 	return { sessionId: id, header, sessionFile };
 }
 
-test("Pi answers the direct native fork source without switching the binding, even after restart", async () => {
+// P11: a spawn and a fork both carry links, but only the true fork has copied history and moves the main binding.
+test("session-identity-fork-groups P10/P11: Pi distinguishes a spawned child from a real fork even after restart", async () => {
 	const files = sessionFileDir();
 	const root = storedSession(files, "a.jsonl", "pi-root", undefined, original);
 	const parent = storedSession(files, "b.jsonl", "pi-source", root.sessionFile, original);
 	const fork = storedSession(files, "c.jsonl", "pi-fork", parent.sessionFile, { ...original, parentId: "different" });
-	const left = storedSession(files, "different-conversation.jsonl", "pi-left");
+	const left = storedSession(files, "different-conversation.jsonl", "pi-left", undefined, { ...original, id: "left" });
+	const child = storedSession(files, "spawned.jsonl", "pi-child", left.sessionFile, { ...original, id: "child" });
 	const surface = boundPiSurface();
 	await surface.sessionStarts(left, "startup");
+	await surface.sessionStarts({ ...child, providerParentSessionId: left.sessionId }, "startup");
+	const query = surface.implemented().session.forkSource;
+	await expect(query(child.sessionId)).resolves.toMatchObject({ kind: "unknown" });
 	await surface.sessionStarts({ ...fork, providerParentSessionId: parent.sessionId }, "fork");
 	await surface.sessionStarts(fork, "fork");
-	const query = surface.implemented().session.forkSource;
 	await expect(query(fork.sessionId)).resolves.toEqual({ kind: "fork", sessionId: parent.sessionId });
 	expect(surface.sessions.map(({ event, session }) => [event, session.sessionId])).toEqual([
 		[{ kind: "session_start", reason: "initial" }, left.sessionId],
+		[{ kind: "session_start", reason: "initial" }, child.sessionId],
 		[{ kind: "session_end", reason: "transferred" }, left.sessionId],
 		[{ kind: "session_start", reason: "fork" }, fork.sessionId],
 	]);
 
 	const restarted = boundPiSurface();
 	await restarted.sessionStarts(left, "startup");
+	await expect(restarted.implemented().session.forkSource(child.sessionId)).resolves.toMatchObject({ kind: "unknown" });
 	await expect(restarted.implemented().session.forkSource(fork.sessionId)).resolves.toEqual({ kind: "fork", sessionId: parent.sessionId });
 	expect(restarted.sessions.map(({ session }) => session.sessionId)).toEqual([left.sessionId]);
 	await restarted.sessionStarts(fork, "resume");
@@ -49,7 +55,7 @@ test("Pi answers the direct native fork source without switching the binding, ev
 	expect(restarted.sessions[restarted.sessions.length - 1]?.session.parentSessionId).toBeUndefined();
 });
 
-test("an ambiguous link is not an agent parent or fork, and cannot suppress a live fork transfer", async () => {
+test("session-identity-fork-groups P10/P11: an ambiguous link is not an agent parent or fork, and cannot suppress a live fork transfer", async () => {
 	const files = sessionFileDir();
 	const left = storedSession(files, "left.jsonl", "pi-left", undefined, original);
 	const fork = storedSession(files, "fresh.jsonl", "pi-fresh", left.sessionFile, { ...original, id: "about-other-history" });
@@ -72,7 +78,7 @@ test("an ambiguous link is not an agent parent or fork, and cannot suppress a li
 	]);
 });
 
-test("a provider's child can carry copied history and its own independent Owner relation", async () => {
+test("session-identity-fork-groups P11: a provider's child can carry copied history and its own independent Owner relation", async () => {
 	const files = sessionFileDir();
 	const root = storedSession(files, "root.jsonl", "pi-parent", undefined, original);
 	const child = storedSession(files, "child.jsonl", "pi-child", root.sessionFile, original);
@@ -85,7 +91,41 @@ test("a provider's child can carry copied history and its own independent Owner 
 	});
 });
 
-test("only readable native root identity returns root; missing source identity stays unknown", async () => {
+// P10, public adapter seam: a header proves an unpersisted root only for its own active
+// identity. Treating absence as root, requiring disk, or reusing a previous header fails here.
+test("session-identity-fork-groups P10: Pi reads the current memory header without guessing from a missing file", async () => {
+	const files = sessionFileDir();
+	const source = storedSession(files, "source.jsonl", "pi-disk-root", undefined, original);
+	const newSession = {
+		sessionId: "pi-live-root", sessionFile: files.path("live.jsonl"),
+		header: { type: "session", id: "pi-live-root" },
+	};
+	const surface = boundPiSurface();
+	await surface.sessionStarts(newSession, "startup");
+	const query = surface.implemented().session.forkSource;
+	await expect(query("pi-live-root")).resolves.toEqual({ kind: "root" });
+	await expect(query("pi-disk-root")).resolves.toEqual({ kind: "root" });
+
+	await surface.sessionShutsDown(newSession, "new");
+	await expect(query("pi-live-root")).resolves.toMatchObject({ kind: "unknown" });
+	const noHeader = { sessionId: "pi-no-header", sessionFile: files.path("no-header.jsonl") };
+	await surface.sessionStarts(noHeader, "new");
+	await expect(query("pi-no-header")).resolves.toMatchObject({ kind: "unknown" });
+	await surface.sessionStarts({
+		sessionId: "pi-mismatched",
+		header: { type: "session", id: "pi-live-root" },
+	}, "new");
+	await expect(query("pi-mismatched")).resolves.toMatchObject({ kind: "unknown" });
+	await expect(query("pi-live-root")).resolves.toMatchObject({ kind: "unknown" });
+	await surface.sessionStarts({
+		sessionId: "pi-link-only",
+		header: { type: "session", id: "pi-link-only", parentSession: source.sessionFile },
+		sessionFile: files.path("link-only.jsonl"),
+	}, "new");
+	await expect(query("pi-link-only")).resolves.toMatchObject({ kind: "unknown" });
+});
+
+test("session-identity-fork-groups P10: only readable native root identity returns root; missing source identity stays unknown", async () => {
 	const files = sessionFileDir();
 	const root = storedSession(files, "unrelated.jsonl", "pi-root");
 	storedSession(files, "missing-source.jsonl", "pi-missing-source", files.path("absent.jsonl"), original);

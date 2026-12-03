@@ -140,7 +140,7 @@ describe("a session's identity, direct parent and Owner are native facts (P11)",
 		]);
 	});
 
-	test("a session pi stood up from another session's entries is a top-level session of its own", () => {
+	test("session-identity-fork-groups P11: a session pi stood up from another session's entries is a top-level session of its own", () => {
 		const files = sessionFileDir();
 		files.write("source.jsonl", { type: "session", id: "pi-sess-source" });
 		const link = { type: "session", id: "pi-sess-copy", parentSession: files.path("source.jsonl") } as const;
@@ -206,7 +206,7 @@ describe("a session's identity, direct parent and Owner are native facts (P11)",
 		expect(delivery.owner).toEqual({ kind: "unresolved" });
 	});
 
-	test("a child session's own start and end are delivered without ending the session this binding serves", async () => {
+	test("session-identity-fork-groups P11: a child session's own start and end are delivered without ending the session this binding serves", async () => {
 		const files = sessionFileDir();
 		files.write("parent.jsonl", { type: "session", id: "pi-sess-main" });
 		const surface = boundPiSurface();

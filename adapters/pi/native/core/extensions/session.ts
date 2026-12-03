@@ -61,6 +61,9 @@ export function observePiSession(context: PiPortContext, lifecycle: PiSessionLif
 			const start = (position: PiSessionPosition): void => {
 				const owner = context.resolvedOwner(position.owner, ctx);
 				const session = context.sessionFactsAt(position, ctx, reason);
+				if (position.kind === "main" || context.state.currentSession === undefined) {
+					context.state.currentSession = { id: session.sessionId, manager: ctx.sessionManager };
+				}
 				const deliverStart = (): void => {
 					deliver({ kind: "session_start", reason }, owner, ctx, session, event.reason === "startup");
 					// Interactive Pi installs the normal editor submit handler before this lifecycle hook.
@@ -122,6 +125,7 @@ export function observePiSession(context: PiPortContext, lifecycle: PiSessionLif
 					feedback,
 				}));
 			}
+			if (context.state.currentSession?.id === session.sessionId) context.state.currentSession = undefined;
 			// Only the owner session this binding serves ends here, by its own identity: a sub
 			// session this process ran is not the owner the extension serves, and its end is not
 			// the owner's end.

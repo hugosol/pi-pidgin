@@ -1,8 +1,8 @@
 /** Pi session-manager identity, native lineage decisions and Owner references. */
-import type { SessionForkSource, SessionStartReason } from "../../../../../framework/interface/session";
+import type { SessionStartReason } from "../../../../../framework/interface/session";
 import type { OwnerReference } from "../../../../../framework/interface/state";
-import type { PiExtensionContext, PiSessionHeader } from "../extensions/types";
-import { piSpawnedRelationsOf, type PiAnchorReader } from "./ancestry";
+import type { PiExtensionContext } from "../extensions/types";
+import { piSessionManagerAnchor, piSpawnedRelationsOf, type PiAnchorReader } from "./ancestry";
 import type { PiForkSources } from "./fork-source";
 
 /**
@@ -38,19 +38,7 @@ export interface PiSessionPositions {
 	 */
 	positionOf(ctx: PiExtensionContext): PiSessionPosition;
 	startPosition(ctx: PiExtensionContext, reason: SessionStartReason): PiSessionPosition | Promise<PiSessionPosition>;
-	forkSource(sessionId: string): Promise<SessionForkSource>;
-}
-
-/** The header pi states for one context's session, when this surface states one. */
-function headerOf(ctx: PiExtensionContext): PiSessionHeader | undefined {
-	const header = ctx.sessionManager.getHeader?.();
-	return header === null || header === undefined ? undefined : header;
-}
-
-/** The lineage link pi's own header carries for one session, when it carries one. */
-function lineageOf(ctx: PiExtensionContext): string | undefined {
-	const link = headerOf(ctx)?.parentSession;
-	return typeof link === "string" && link.length > 0 ? link : undefined;
+	forkSource: PiForkSources["forkSource"];
 }
 
 /**
@@ -65,8 +53,8 @@ export function piSessionPositions(
 
 	const positionOf = (ctx: PiExtensionContext): PiSessionPosition => {
 		const sessionId = ctx.sessionManager.getSessionId();
-		const link = lineageOf(ctx);
 		const kind = known.get(sessionId);
+		const link = kind === "main" ? undefined : piSessionManagerAnchor(ctx.sessionManager)?.parentSession;
 		if (kind !== "sub" || link === undefined) {
 			const ambiguous = link !== undefined && kind === undefined;
 			return {
@@ -89,13 +77,13 @@ export function piSessionPositions(
 			const manager = ctx.sessionManager;
 			files.observe(manager);
 			const sessionId = manager.getSessionId();
-			const link = lineageOf(ctx);
+			const link = piSessionManagerAnchor(manager)?.parentSession;
 			if (reason === "fork" || reason === "new" || link === undefined) {
 				known.set(sessionId, "main");
 			} else if (!known.has(sessionId)) {
 				// The detached provider's launch identity describes startups, not sessions later entered by Pi.
 				if (reason === "initial" && isSpawned(link)) known.set(sessionId, "sub");
-				else return files.forkSource(sessionId).then(source => {
+				else return files.forkSource(sessionId, manager).then(source => {
 					if (source.kind === "fork") known.set(sessionId, "main");
 					return positionOf(ctx);
 				});

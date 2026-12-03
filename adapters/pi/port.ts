@@ -75,6 +75,8 @@ export interface PiPortState {
 	activeOwner?: { readonly key: string; readonly session: SessionFacts };
 	/** The session whose subagent requirement this binding's owner node is asking about. */
 	servingSessionId?: string;
+	/** The current native context, not a cached header for sessions already left. */
+	currentSession?: { readonly id: string; readonly manager: PiExtensionContext["sessionManager"] };
 	/** Whether the unresolved-owner diagnostic was already reported for this binding. */
 	reportedOwnerless: boolean;
 	/** The framework's close-out hook, once the binding registered one. */
@@ -234,7 +236,10 @@ function createPiPortContext(input: PiPortInput): PiPortContext {
 		resolvedOwner,
 		resolveOwner: ctx => resolvedOwner(positionOf(ctx).owner, ctx),
 		startPosition,
-		forkSource,
+		forkSource: sessionId => {
+			const current = state.currentSession;
+			return forkSource(sessionId, current?.id === sessionId ? current.manager : undefined);
+		},
 		sessionFactsOf: ctx => piSessionFactsOf(positionOf(ctx), ctx),
 		sessionFactsAt: piSessionFactsOf,
 	};

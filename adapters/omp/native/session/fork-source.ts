@@ -9,6 +9,20 @@ export interface OmpSessionHeader {
 	readonly continuationOf?: unknown;
 }
 
+function isSessionHeader(value: unknown, sessionId: string): value is OmpSessionHeader {
+	return typeof value === "object" && value !== null && "type" in value && value.type === "session"
+		&& "id" in value && value.id === sessionId;
+}
+
+function liveHeader(
+	manager: Pick<OmpSessionContext["sessionManager"], "getSessionId" | "getHeader"> | undefined,
+	sessionId: string,
+): OmpSessionHeader | undefined {
+	if (manager?.getSessionId() !== sessionId) return undefined;
+	const header = manager.getHeader?.();
+	return isSessionHeader(header, sessionId) ? header : undefined;
+}
+
 async function historicalHeader(
 	sdk: OmpSdkSurface | undefined,
 	sessionDir: string | undefined,
@@ -23,10 +37,7 @@ async function historicalHeader(
 			let header: OmpSessionHeader | undefined;
 			try {
 				await visitEntries(file, entry => {
-					if (typeof entry === "object" && entry !== null && "type" in entry && entry.type === "session"
-						&& "id" in entry && entry.id === sessionId) {
-						header = entry as OmpSessionHeader;
-					}
+					if (isSessionHeader(entry, sessionId)) header = entry;
 				}, { maxRecords: 1, maxBytes: 1024 * 1024 });
 			} catch {
 				continue;
@@ -64,20 +75,18 @@ export async function forkSourceOf(
 ): Promise<SessionForkSource> {
 	if (!sessionId) return { kind: "unknown", reason: "No native session ID was supplied." };
 	const sdk = pi.pi;
-	let header = manager?.getSessionId() === sessionId ? manager.getHeader?.() : undefined;
-	if (header?.id !== sessionId) {
+	let header = liveHeader(manager, sessionId);
+	if (header === undefined) {
 		const registeredFiles = new Set<string>();
 		for (const agent of sdk?.AgentRegistry?.global().list?.() ?? []) {
-			const live = agent.session?.sessionManager;
-			if (live?.getSessionId() === sessionId) {
-				header = live.getHeader?.();
-				if (header?.id === sessionId) break;
-			}
+			header = liveHeader(agent.session?.sessionManager, sessionId);
+			if (header !== undefined) break;
 			if (agent.sessionFile) registeredFiles.add(agent.sessionFile);
 		}
-		if (header?.id !== sessionId) {
-			header = await historicalHeader(sdk, manager?.getSessionDir?.(), registeredFiles, sessionId);
-			if (header === null) return { kind: "unknown", reason: "Native session headers disagree about the fork source." };
+		if (header === undefined) {
+			const historical = await historicalHeader(sdk, manager?.getSessionDir?.(), registeredFiles, sessionId);
+			if (historical === null) return { kind: "unknown", reason: "Native session headers disagree about the fork source." };
+			header = historical;
 		}
 	}
 	if (!header) return { kind: "unknown", reason: "No readable native header for the requested session." };
