@@ -26,7 +26,7 @@
  * written from rather than produced by the code under test.
  */
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
@@ -378,6 +378,22 @@ afterEach(async () => {
 	for (const root of roots.splice(0)) {
 		await rm(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 20 });
 	}
+});
+
+test("session-identity-fork-groups P35 an entry reads quota without publishing its estimate baseline", async () => {
+	const parent = mkdtempSync(path.join(tmpdir(), "model-cost-entry-"));
+	roots.push(parent);
+	const bound = await bindEstimate({ root: path.join(parent, "unused-storage"), answer: () => codexAnswer(10, 2) });
+	expect(existsSync(bound.root)).toBe(false);
+	// The display has the useful read, but the estimate's write-triggering state must not
+	// advance until a real usage event. Otherwise failed initialization can replay a write.
+	expect(bound.runtime.presentation.estimate()).toEqual({ text: "estimating…" });
+	expect(bound.runtime.estimate.state().baseline).toBeUndefined();
+	expect(readDocument(bound)).toBeUndefined();
+	bound.clock.now += 1_000;
+	report(bound, bound.clock.now);
+	await drain();
+	expect(bound.runtime.estimate.state().baseline).toMatchObject({ capturedAt: CLOCK, fiveHourPercent: 10, weeklyPercent: 2 });
 });
 
 describe("a report's own pair is the only thing a sample may come from (P66)", () => {

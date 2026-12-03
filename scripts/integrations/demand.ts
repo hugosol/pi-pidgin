@@ -1654,7 +1654,6 @@ function frameworkTypeRoot(collector: DemandCollector, type: ts.Type): string | 
 		case "CloseOutWait": return "closeOut";
 		case "CatalogPriceSource": return "modelPrices";
 		case "ProviderAccess": return "providerAccess";
-		case "CanAcceptInput": return "canAcceptInput";
 		case "SubagentIntegration": return "subagents";
 		default:
 			return name.endsWith("Delivery") ? "deliveryBody" : undefined;

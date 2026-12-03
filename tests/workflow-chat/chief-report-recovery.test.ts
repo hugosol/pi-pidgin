@@ -21,9 +21,10 @@ function scene(peer: (request: Request) => Promise<Response>) {
 	if (!binding.bound || !requests) { server.stop(true); throw new Error("Fixture binding unavailable"); }
 	const sessionId = "sender-native-18";
 	port.deliverSession({ kind: "owner", key: "recovery-test" }, { session: { sessionId, kind: "main", unavailable: [] } });
-	requests.start(sessionId);
+	const lifetime = new AbortController();
+	requests.enter(sessionId, lifetime.signal);
 	const authority = openChatConnection(chatCredentials("sender-chat-18", "sender-test-token"));
-	return { requests, sessionId, close() { authority.close(); requests!.close(); server.stop(true); } };
+	return { requests, sessionId, endSession: () => lifetime.abort(), close() { authority.close(); lifetime.abort(); server.stop(true); } };
 }
 
 // S3: the approved body keeps textual deliverables independent of named files.
@@ -130,7 +131,7 @@ test("ending the sender Session invalidates a pending resend approval", async ()
 	try {
 		const pending = CHIEF_RESEND_REPORT_TOOL.execute({ requests: s.requests }, { id: report.id }, { sessionId: s.sessionId, callId: "ending", confirm: async () => { shown.resolve(); return approval.promise; } });
 		await shown.promise;
-		s.requests.end(s.sessionId); approval.resolve(true);
+		s.endSession(); approval.resolve(true);
 		expect(await pending).toMatchObject({ details: { body: { sent: false, saved: true } } });
 		expect(methods).toEqual(["GET"]);
 	} finally { approval.resolve(false); s.close(); }
@@ -147,7 +148,7 @@ test("ending a Session after resend submission never claims the external effect 
 	});
 	try {
 		const pending = CHIEF_RESEND_REPORT_TOOL.execute({ requests: s.requests }, { id: report.id }, { sessionId: s.sessionId, callId: "submitted", confirm: async () => true });
-		await arrived.promise; s.requests.end(s.sessionId);
+		await arrived.promise; s.endSession();
 		expect(await pending).toMatchObject({ isError: true, details: { body: { guidance: expect.stringContaining("不表示回滚或未生效") } } });
 		expect(submitted).toBe(1);
 	} finally { release.resolve(); s.close(); }

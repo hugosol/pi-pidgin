@@ -23,25 +23,19 @@ function notDispatched(kind: keyof typeof localMessages): WorkflowResponse {
 	return { isError: true, notSent: true, body: { error: { kind, message: localMessages[kind] } } };
 }
 
-/** Business-neutral request resources, held per actual Session, never per Owner or role globally. */
+/** Business-neutral requests use the framework's attempt lifetime for the entered Session. */
 export class WorkflowRequests {
 	readonly #context: ImplementationContext;
-	readonly #sessions = new Map<string, AbortController>();
+	#entry: { readonly sessionId: string; readonly signal: AbortSignal } | undefined;
 
 	constructor(context: ImplementationContext) { this.#context = context; }
 
-	start(sessionId: string) {
-		if (!this.#sessions.has(sessionId)) this.#sessions.set(sessionId, new AbortController());
-	}
-
-	end(sessionId: string) {
-		this.#sessions.get(sessionId)?.abort(new Error("Session ended"));
-		this.#sessions.delete(sessionId);
-	}
-
-	close() {
-		for (const controller of this.#sessions.values()) controller.abort(new Error("Session ended"));
-		this.#sessions.clear();
+	enter(sessionId: string, signal: AbortSignal): void {
+		const entry = { sessionId, signal };
+		this.#entry = entry;
+		signal.addEventListener("abort", () => {
+			if (this.#entry === entry) this.#entry = undefined;
+		}, { once: true });
 	}
 
 	get reportConfirmationTimeoutMs(): number { return Number(this.#context.config.reportConfirmationTimeoutMs); }
@@ -59,7 +53,9 @@ export class WorkflowRequests {
 	}
 
 	#nativeLifetime(sessionId: string): AbortSignal | undefined {
-		return this.#context.session.observations.read(sessionId)?.session?.sessionId ? this.#sessions.get(sessionId)?.signal : undefined;
+		const entry = this.#entry;
+		return entry?.sessionId === sessionId && this.#context.session.observations.read(sessionId)?.session?.sessionId
+			? entry.signal : undefined;
 	}
 
 	#refuse(sessionId: string): WorkflowResponse {

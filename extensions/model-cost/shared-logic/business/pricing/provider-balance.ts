@@ -156,6 +156,8 @@ type QueryTrigger = "startup-prefetch" | "settled-request" | "boundary-reading";
 
 /** What one balance instance is built from. */
 export interface ProviderBalanceInputs {
+	/** Owner-entry lifetime for background account reads. */
+	readonly signal?: AbortSignal;
 	/** The host's current provider access, or nothing when this harness resolves none. */
 	readonly access?: ProviderAccess;
 	/** The instant source, on the process's own clock. */
@@ -206,7 +208,8 @@ export function createProviderBalance(inputs: ProviderBalanceInputs): ProviderBa
 	 */
 	const runQuery = async (trigger: QueryTrigger): Promise<number | undefined> => {
 		try {
-			const facts = await (inputs.access?.resolve(DEEPSEEK_PROVIDER));
+			const facts = await inputs.access?.resolve(DEEPSEEK_PROVIDER);
+			if (disposed) return undefined;
 			// No access at all, or none this operation can authenticate with: the query fails rather
 			// than borrowing another provider's credential or sending the request unauthenticated.
 			if (facts === undefined || facts.credential === undefined || facts.credential.length === 0) {
@@ -217,6 +220,7 @@ export function createProviderBalance(inputs: ProviderBalanceInputs): ProviderBa
 				method: "GET",
 				headers: { authorization: `Bearer ${facts.credential}` },
 				timeoutMs: BALANCE_TIMEOUT_MS,
+				...(trigger === "boundary-reading" || inputs.signal === undefined ? {} : { signal: inputs.signal }),
 				proxy: false,
 			});
 			if (!result.ok) {

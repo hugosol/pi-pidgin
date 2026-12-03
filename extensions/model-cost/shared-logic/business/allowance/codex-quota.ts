@@ -53,7 +53,7 @@
  */
 import type { ProviderAccess } from "../../../../../framework/interface/provider";
 import { type HttpRequestResult, type HttpRequestOptions, request } from "../../../../../framework/interface/general/http";
-import type { CodexEstimateSink } from "./codex-estimate";
+import type { CodexEstimateSink, CodexPairedReading } from "./codex-estimate";
 import { createProviderRefresh } from "../../foundation/provider-refresh";
 
 /** The provider whose allowance this extension tracks, as this extension's own data names it. */
@@ -181,6 +181,8 @@ export interface CodexQuota {
 
 /** What one quota instance is built from. */
 export interface CodexQuotaInputs {
+	/** Owner-entry lifetime for account reads. */
+	readonly signal?: AbortSignal;
 	/** The host's current provider access, or nothing when this harness resolves none. */
 	readonly access?: ProviderAccess;
 	/** The instant source, on the process's own clock. */
@@ -217,6 +219,7 @@ export function createCodexQuota(inputs: CodexQuotaInputs): CodexQuota {
 	/** The instant of the last attempt that produced at least one window; nothing before one. */
 	let lastAcceptedAt: number | undefined;
 	let started = false;
+	let prefetchedPair: { readonly reading: CodexPairedReading; readonly at: number } | undefined;
 	let disposed = false;
 
 	/** The shared refresh policy: the success TTL, and the one query in flight that later triggers join. */
@@ -230,7 +233,7 @@ export function createCodexQuota(inputs: CodexQuotaInputs): CodexQuota {
 	};
 
 	/** Apply one batch of windows at one instant; answer whether any window actually changed. */
-	const apply = (reported: readonly ReportedWindow[], at: number): boolean => {
+	const apply = (reported: readonly ReportedWindow[], at: number, prefetch: boolean): boolean => {
 		const candidates = windowsOf(reported, at);
 		let changed = false;
 		for (const kind of WINDOW_KINDS) {
@@ -249,10 +252,8 @@ export function createCodexQuota(inputs: CodexQuotaInputs): CodexQuota {
 		const fiveHour = chosenWindow(candidates, "five-hour");
 		const weekly = chosenWindow(candidates, "weekly");
 		if (fiveHour !== undefined && weekly !== undefined) {
-			// The measurement is folded in as the batch is applied, and the write it may start is
-			// deliberately not waited for: a handler's promise is no barrier for the framework
-			// (`framework/interface/details/implementation.ts`), and nothing about this report depends on the file.
-			void inputs.estimate.observe({
+			// Initialization stages the sample; only a settled request may publish it.
+			const reading: CodexPairedReading = {
 				fiveHour: {
 					usedPercent: fiveHour.usedPercent,
 					...(fiveHour.resetsAt === undefined ? {} : { resetsAt: fiveHour.resetsAt }),
@@ -261,15 +262,18 @@ export function createCodexQuota(inputs: CodexQuotaInputs): CodexQuota {
 					usedPercent: weekly.usedPercent,
 					...(weekly.resetsAt === undefined ? {} : { resetsAt: weekly.resetsAt }),
 				},
-			});
+			};
+			if (prefetch) prefetchedPair = { reading, at };
+			else void inputs.estimate.observe(reading);
 		}
 		return changed;
 	};
 
-	const runQuery = async (): Promise<void> => {
+	const runQuery = async (prefetch: boolean): Promise<void> => {
 		const now = inputs.now;
 		try {
 			const facts = await inputs.access?.resolve(CODEX_PROVIDER);
+			if (disposed) return;
 			// No access at all, or none this operation can authenticate with: the query fails rather
 			// than borrowing another provider's credential or sending the request unauthenticated.
 			if (facts === undefined || facts.credential === undefined || facts.credential.length === 0) {
@@ -280,6 +284,7 @@ export function createCodexQuota(inputs: CodexQuotaInputs): CodexQuota {
 				method: "GET",
 				headers: apiHeaders(facts.credential),
 				timeoutMs: CODEX_USAGE_TIMEOUT_MS,
+				...(inputs.signal === undefined ? {} : { signal: inputs.signal }),
 				proxy: CODEX_USAGE_PROXY,
 			});
 			if (!result.ok) {
@@ -297,7 +302,7 @@ export function createCodexQuota(inputs: CodexQuotaInputs): CodexQuota {
 			if (disposed) return;
 			// The answer is reduced to the reported windows this module's one parser reads.
 			const at = now();
-			const accepted = apply(reportedFromDocument(document), at);
+			const accepted = apply(reportedFromDocument(document), at, prefetch);
 			// Only an attempt that really produced a window starts a new success TTL; an answer that
 			// identified none leaves the last accepted instant where it was, so the next trigger asks
 			// again rather than waiting out a TTL this attempt never earned.
@@ -320,18 +325,24 @@ export function createCodexQuota(inputs: CodexQuotaInputs): CodexQuota {
 			...(failure === undefined ? {} : { failure }),
 		}),
 		usageSettled(provider: string): void {
-			if (disposed || provider !== CODEX_PROVIDER) return;
+			if (disposed) return;
+			if (prefetchedPair !== undefined) {
+				const { reading, at } = prefetchedPair;
+				prefetchedPair = undefined;
+				void inputs.estimate.observe(reading, at);
+			}
+			if (provider !== CODEX_PROVIDER) return;
 			// Only a settled request of this provider reaches the check, and only a reading that has
 			// outlived the success TTL begins one; a query already out is joined by the shared policy.
 			if (!refresh.due(lastAcceptedAt)) return;
-			void refresh.begin(runQuery);
+			void refresh.begin(() => runQuery(false));
 		},
 		async startup(): Promise<void> {
 			// One attempt per instance, at initialization: the first query is due because nothing has
 			// been accepted yet, and a later call does nothing rather than re-asking.
 			if (disposed || started) return;
 			started = true;
-			await refresh.begin(runQuery);
+			await refresh.begin(() => runQuery(true));
 		},
 		dispose(): void {
 			disposed = true;

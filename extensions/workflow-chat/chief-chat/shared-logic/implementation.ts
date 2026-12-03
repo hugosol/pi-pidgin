@@ -14,12 +14,8 @@ export function createChiefImplementation() {
 				requests = new WorkflowRequests(context);
 				return { requests };
 			},
-			subscriptions: [{ scope: "owner", events: {
-				session_start: (state, delivery) => state.requests.start(delivery.session.sessionId),
-				session_end: (state, delivery) => state.requests.end(delivery.session.sessionId),
-			} }],
+			initialize: (state, delivery) => state.requests.enter(delivery.session.sessionId, delivery.signal),
 			tools: CHIEF_TOOLS,
-			cleanup: state => state.requests.close(),
 		}),
 		/** Native admission awaits this before any model request. Backend content is
 		 * authoritative; notification text never grants receipt or process rights. */

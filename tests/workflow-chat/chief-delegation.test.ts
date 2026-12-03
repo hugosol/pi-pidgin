@@ -23,7 +23,8 @@ function scene(peer: (request: Request) => Promise<Response>) {
 	if (!binding.bound || !requests) { server.stop(true); throw new Error("Fixture binding unavailable"); }
 	const sessionId = "chief-native-session";
 	port.deliverSession({ kind: "owner", key: "chief-test" }, { session: { sessionId, kind: "main", unavailable: [] } });
-	requests.start(sessionId);
+	const lifetime = new AbortController();
+	requests.enter(sessionId, lifetime.signal);
 	const authority = openChatConnection(chatCredentials("chief-registered-chat", "chief-test-token"));
 	return {
 		disconnect: authority.close,
@@ -32,7 +33,7 @@ function scene(peer: (request: Request) => Promise<Response>) {
 			if (!tool) throw new Error("chief_delegate is not registered");
 			return tool.execute({ requests: requests! }, params, { sessionId, callId: "chief-test", confirm });
 		},
-		close() { authority.close(); requests!.close(); server.stop(true); },
+		close() { authority.close(); lifetime.abort(); server.stop(true); },
 	};
 }
 

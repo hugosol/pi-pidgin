@@ -27,13 +27,14 @@ export function businessRoles(endpoint: string) {
 	port.deliverSession({ kind: "owner", key: "main:workflow-business" }, {
 		session: { sessionId, kind: "main", unavailable: [] },
 	});
-	requests.start(sessionId);
+	const lifetime = new AbortController();
+	requests.enter(sessionId, lifetime.signal);
 	const chatId = "business-chat";
 	const authority = openChatConnection(chatCredentials(chatId, "business-test-token"));
 	return {
 		sessionId, chatId,
 		manager: new ManagerActions(requests),
 		node: new NodeReports(requests),
-		close() { authority.close(); requests!.close(); },
+		close() { authority.close(); lifetime.abort(); },
 	};
 }

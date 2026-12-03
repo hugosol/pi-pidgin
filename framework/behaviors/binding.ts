@@ -24,9 +24,8 @@
  * and normal startup carries none of it.
  *
  * The lifecycle after registration belongs to `framework/behaviors/lifecycle.ts`: the framework
- * calls the implementation's one-time initialization at the owner session node and its one
- * cleanup when the session the instance *serves* is disposed — an ordinary switch only moves that
- * owner — and this module only decides which binding observes which boundary.
+ * enters and leaves per-session initialization at the Owner boundary, and separately cleans up an
+ * instance when the binding that serves it is refused or disposed.
  */
 import { isPlainMapping } from "../core/assembly";
 import type {
@@ -64,7 +63,7 @@ import { findConfigurationViolations } from "../core/violations";
 import { runCommandActions } from "./actions";
 import { runCommandDirected, runCommandToggle } from "./control";
 import { planContribution } from "./injection";
-import { cleanupImplementation, initializeImplementation, servingOwnerKeyOf, initializationPending, startupImplementation } from "./lifecycle";
+import { cleanupImplementation, initializeImplementation, servingOwnerKeyOf, initializationPending, leaveInitialization, retryInitialization, startupImplementation, waitForInitialization } from "./lifecycle";
 import { publishMarkerOnRun, publishMarkerOnViewChange, publishMarkerOnTransition, registerMarker, markerSeat } from "./marker";
 import { createRoundSynthesis, roundLives } from "./round-events";
 import { createSessionActivityAxis, type SessionActivityAxis } from "./session-activity";
@@ -218,7 +217,7 @@ function findInitializationFailure(
  * `factory` is the extension's half of the assembly: called once the configuration validated,
  * handed the validated values, and expected to build the extension's own business instance
  * without sending a remote request or starting a timer. What it returns carries the commands and
- * subscriptions the definition's declarations need and, optionally, the one-time initialization
+ * subscriptions the definition's declarations need and, optionally, the per-entry initialization
  * and cleanup the lifecycle runs. The adapter decides how long the returned implementation lives
  * — an adapter that keeps one per process gives the extension one instance across every session
  * and subagent — while this module decides only when its two entries run.
@@ -574,10 +573,6 @@ export function bindExtension(
 						capability,
 					}, port.reportDiagnostic);
 				}
-				// The owner session node: the first moment of this process in which the extension
-				// serves a session that can hold its business instance, and therefore where its
-				// one-time initialization runs. The run-initiation hook waits for the promise this
-				// creates, so the first model request is issued after the initialization settled.
 				// Admission precedes initialization: a child may report as soon as its first request starts.
 				observationBinding.enter(session.owner.key);
 				ownerTransport = { hasUI: session.hasUI, feedback: session.feedback };
@@ -586,6 +581,7 @@ export function bindExtension(
 					implementation,
 					{
 						owner: session.owner,
+						session: session.session,
 						hasUI: session.hasUI,
 						feedback: session.feedback,
 					},
@@ -601,6 +597,7 @@ export function bindExtension(
 				// the ones its observation was for, and the seat comes back with the owner entered
 				// next rather than being kept for a session that no longer exists.
 				if (observationBinding.leave(session.owner.key)) ownerTransport = undefined;
+				leaveInitialization(definition.id, implementation, session.owner.key, port.reportDiagnostic);
 			}
 
 			if (
@@ -723,14 +720,14 @@ export function bindExtension(
 					publishMarkerOnRun(definition, run, seat);
 					return integration.runInitiation.contribute ? planContribution(definition, state, run) : undefined;
 				};
-				const initialized = initializationPending(implementation);
+				const initialized = run.owner.kind === "unresolved" ? undefined : initializationPending(implementation, run.owner.key);
 				const followed = run.owner.kind === "inherited" && stateInheritance(definition) === "follow"
 					? state.prepareFollowed(run.owner.key)
 					: undefined;
 				if (initialized === undefined && followed === undefined) return plan();
 				// First use joins the bounded initial access, not a per-read request. After it settles,
 				// State keeps answering the pushed value (or the existing default on failure).
-				return Promise.all([initialized, followed]).then(plan);
+				return Promise.all([initialized, followed]).then(([outcome]) => outcome?.status === "cancelled" ? undefined : plan());
 			});
 		}
 		registerMarker(definition, state);
@@ -798,5 +795,8 @@ export function bindExtension(
 		return refuse(failure);
 	}
 
-	return { bound: true, definition };
+	return { bound: true, definition, initialization: {
+		wait: ownerKey => waitForInitialization(implementation, ownerKey),
+		retry: ownerKey => retryInitialization(definition.id, implementation, ownerKey, port.reportDiagnostic),
+	} };
 }

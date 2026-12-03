@@ -88,7 +88,7 @@ export interface CodexEstimateSink {
 	 * write it triggered has settled — or at once when the change triggered none. It never rejects: a
 	 * publication is best-effort, and a failure is reported to nobody.
 	 */
-	observe(reading: CodexPairedReading): Promise<void>;
+	observe(reading: CodexPairedReading, capturedAt?: number): Promise<void>;
 }
 
 /**
