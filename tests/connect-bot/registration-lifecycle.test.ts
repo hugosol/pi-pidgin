@@ -83,11 +83,12 @@ describe("an invalidated registration attempt never creates effects (E7, P28)", 
 		const double = bound(async (url, init = {}) => {
 			const request = { url, init };
 			requests.push(request);
-			return envelopeOf(request).kind === "register" ? held.promise : panelAnswer(200, {});
+			return envelopeOf(request).kind === "register" ? held.promise : panelAnswer(200, { outcome: "accepted" });
 		});
 		const ctx = double.context({ sessionId: "interrupted-off", cwd: "E:/work/registration" });
 		double.startSession(ctx);
 		double.run("connect-bot", "", ctx);
+		await settleAll();
 		expect(requests.map(request => envelopeOf(request).kind)).toEqual(["register"]);
 
 		// The operator asks off before the panel has answered: the attempt is invalidated now, and
@@ -101,21 +102,23 @@ describe("an invalidated registration attempt never creates effects (E7, P28)", 
 		expect(botSessions.get(ownerKey("interrupted-off"))).toBeUndefined();
 		expect(double.timers).toEqual([]);
 		expect(markerShown(double)).toBe(false);
-		expect(double.notifications).toEqual([]);
+		expect(double.notifications).toEqual([DISCONNECTED]);
 	});
 
-	test("a native switch and return do not invalidate the pending Chat admission", async () => {
+	test("session-identity-fork-groups P30: a native switch and return retire the late admission without replay", async () => {
 		const held = heldRequest();
 		const requests: Request[] = [];
 		const double = bound(async (url, init = {}) => {
 			const request = { url, init };
 			requests.push(request);
-			return envelopeOf(request).kind === "register" ? held.promise : panelAnswer(200, {});
+			if (envelopeOf(request).kind !== "register") return panelAnswer(200, { outcome: "accepted" });
+			return requests.length === 1 ? held.promise : panelAnswer(200, registered(1, "test-chat", "fresh-test-token"));
 		});
 		const ctx = double.context({ sessionId: "interrupted-switch", cwd: "E:/work/registration" });
 		double.startSession(ctx);
 		double.run("connect-bot", "", ctx);
 
+		await settleAll();
 		// Another identity takes the session's place while the register is unanswered, and the
 		// session then returns: the attempt still belongs to the life that ended.
 		double.switchSession(double.context({ sessionId: "interrupted-next", cwd: "E:/work/registration" }), "new");
@@ -123,7 +126,10 @@ describe("an invalidated registration attempt never creates effects (E7, P28)", 
 		held.release(panelAnswer(200, registered(1)));
 		await settleAll();
 
-		expect(requests.map(request => envelopeOf(request).kind)).toEqual(["register", "state"]);
+		expect(requests.map(request => envelopeOf(request).kind)).toEqual(["register", "unregister", "register", "state"]);
+		expect(envelopeOf(requests[2]!).sessionId).toBe("interrupted-switch");
+		expect(new Headers(requests[3]!.init.headers).get("authorization")).toBe("Bearer fresh-test-token");
+		expect(double.appended).toEqual([]);
 		expect(botSessions.get(ownerKey("interrupted-switch"))?.connection.chatId).toBe("test-chat");
 		expect(double.timers.filter(timer => !timer.cancelled)).toHaveLength(1);
 		expect(markerShown(double)).toBe(true);
@@ -139,7 +145,7 @@ describe("one registration may be pending for the process", () => {
 		const double = bound(async (url, init = {}) => {
 			const request = { url, init };
 			requests.push(request);
-			if (envelopeOf(request).kind !== "register") return panelAnswer(200, {});
+			if (envelopeOf(request).kind !== "register") return panelAnswer(200, { outcome: "accepted" });
 			registerCount += 1;
 			return registerCount === 1 ? first.promise : panelAnswer(200, registered(2));
 		});
@@ -149,6 +155,7 @@ describe("one registration may be pending for the process", () => {
 		const announced = double.nextNotification();
 		double.run("connect-bot", "", ctx);
 		double.run("connect-bot", "", ctx);
+		await settleAll();
 		expect(requests.map(request => envelopeOf(request).kind)).toEqual(["register"]);
 		first.release(panelAnswer(200, registered(1)));
 		await announced;
@@ -165,7 +172,7 @@ describe("registration completion failures stay owned", () => {
 		const first = heldRequest();
 		let registerCount = 0;
 		const double = bound(async (_url, init = {}) => {
-			if (envelopeOf({ url: "", init }).kind !== "register") return panelAnswer(200, {});
+			if (envelopeOf({ url: "", init }).kind !== "register") return panelAnswer(200, { outcome: "accepted" });
 			registerCount += 1;
 			return registerCount === 1 ? first.promise : panelAnswer(200, registered(registerCount));
 		});
@@ -227,7 +234,7 @@ describe("registration completion failures stay owned", () => {
 		const double = bound(async (_url, init = {}) => {
 			const kind = envelopeOf({ url: "", init }).kind;
 			if (kind === "register") return panelAnswer(200, registered(++registerCount));
-			return kind === "unregister" ? unregister.promise : panelAnswer(200, {});
+			return kind === "unregister" ? unregister.promise : panelAnswer(200, { outcome: "accepted" });
 		});
 		const ctx = double.context({ sessionId: "off-completion-failure", cwd: "E:/work/registration" });
 		double.startSession(ctx);
@@ -244,7 +251,7 @@ describe("registration completion failures stay owned", () => {
 		process.on("unhandledRejection", onUnhandled);
 		try {
 			double.run("connect-bot", "off", ctx);
-			unregister.release(panelAnswer(200, {}));
+			unregister.release(panelAnswer(200, { outcome: "accepted" }));
 			await settleAll();
 			expect(botSessions.get(ownerKey("off-completion-failure"))).toBeUndefined();
 			expect(diagnostics).toHaveBeenCalledTimes(1);
@@ -281,7 +288,7 @@ describe("the disconnecting window refuses a new activation and then reopens (E7
 				registerCount += 1;
 				return panelAnswer(200, registered(registerCount));
 			}
-			return kind === "unregister" ? unregister.promise : panelAnswer(200, {});
+			return kind === "unregister" ? unregister.promise : panelAnswer(200, { outcome: "accepted" });
 		});
 		const ctx = double.context({ sessionId: "window", cwd: "E:/work/registration" });
 		double.startSession(ctx);
@@ -301,7 +308,7 @@ describe("the disconnecting window refuses a new activation and then reopens (E7
 
 		// The unregister settles: the window reopens and the operator may connect again.
 		const disconnected = double.nextNotification();
-		unregister.release(panelAnswer(200, {}));
+		unregister.release(panelAnswer(200, { outcome: "accepted" }));
 		await disconnected;
 		await settleAll();
 		expect(double.notifications).toEqual([CONNECTED(1), DISCONNECTING, DISCONNECTED]);

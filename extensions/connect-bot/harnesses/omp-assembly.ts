@@ -31,7 +31,7 @@ import { defineImplementation } from "../../../framework/interface";
 import { createConnectBotCommand, type ConnectBotActivation } from "../shared-logic/command/command";
 import { CONNECT_BOT } from "../definition";
 import type { ManagedTimers } from "../shared-logic/managed-timer";
-import { PanelRegistrations, type LaunchAdmission } from "../shared-logic/panel/registration";
+import { PanelRegistrations, type LaunchAdmission, type ReleaseResult } from "../shared-logic/panel/registration";
 import { LaunchReports } from "../shared-logic/panel/launch-reports";
 import type { SessionFacts } from "../shared-logic/session/session";
 import { applyRoundEdge } from "../shared-logic/session/state-machine";
@@ -147,7 +147,7 @@ function observeSessionContext(pi: OmpExtensionApi): {
 				const previous = current;
 				current = ctx;
 				try {
-					handler(nativeEvent, ctx);
+					return handler(nativeEvent, ctx);
 				} finally {
 					current = previous;
 				}
@@ -209,19 +209,20 @@ export function connectBotOmp(startupPolicy: string, entrypoint?: string): (pi: 
 			readonly registrations: PanelRegistrations;
 			readonly launch: LaunchReports;
 			readonly command: DirectedCommandImplementation;
-			readonly enable: (delivery: ConnectBotActivation, admission: LaunchAdmission | undefined) => void;
+			readonly enable: (delivery: ConnectBotActivation, admission?: LaunchAdmission, priorRelease?: Promise<ReleaseResult>) => void;
 		}>({
 			// The extension's own half: the business state is the panel registration lifecycle and the
 			// command implementation built around it. One registration lifecycle per binding, so the
 			// command path, the startup path and the session-end path see the same attempts — a
 			// boundary cannot stop effects an in-flight register is about to create. Building either
 			// has no effect of its own, so a refused binding leaves no resource of the extension's behind.
-			create: () => {
+			create: context => {
 				const registrations = new PanelRegistrations();
 				const launch = new LaunchReports();
 				const command = createConnectBotCommand(
 					{
 						sessionFacts: () => sessionFactsOf(observed.current()),
+						readSource: context.session.forkSource,
 						managedTimers: () => managedTimersOf(observed.current()),
 					},
 					registrations,
@@ -233,13 +234,14 @@ export function connectBotOmp(startupPolicy: string, entrypoint?: string): (pi: 
 					// The startup delivery runs inside the native session-start handler, so the context
 					// is captured here as values and as one bound idle query; the register receipt may
 					// land long after that delivery ended, and it must not reach for a newer context.
-					enable: (delivery, admission) => {
+					enable: (delivery, admission, priorRelease) => {
 						const ctx = observed.current();
 						command.enable(delivery, {
 							sessionFacts: sessionFactsOf(ctx),
 							managedTimers: managedTimersOf(ctx),
 							canAcceptInput: () => ctx.isIdle?.(),
 							launch: admission,
+							...(priorRelease ? { priorRelease } : {}),
 						});
 					},
 				};
@@ -251,7 +253,8 @@ export function connectBotOmp(startupPolicy: string, entrypoint?: string): (pi: 
 						session_start: (state, delivery) => {
 							const ctx = observed.current();
 							const facts = sessionFactsOf(ctx);
-							state.registrations.ownerStarted(delivery, facts, () => ctx.isIdle?.(), managedTimersOf(ctx));
+							const priorRelease = state.registrations.ownerEntered(delivery);
+							if (priorRelease) state.enable(delivery, undefined, priorRelease);
 							state.launch.started(delivery, () => ctx.mode === "tui" ? facts : undefined);
 							if (mode === "managed") {
 								const admission = state.launch.takeAdmission();

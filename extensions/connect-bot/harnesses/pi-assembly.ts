@@ -5,7 +5,7 @@ import type { DirectedCommandImplementation } from "../../../framework/interface
 import { CONNECT_BOT } from "../definition";
 import { createConnectBotCommand, type ConnectBotActivation } from "../shared-logic/command/command";
 import type { ManagedTimers } from "../shared-logic/managed-timer";
-import { PanelRegistrations, type LaunchAdmission } from "../shared-logic/panel/registration";
+import { PanelRegistrations, type LaunchAdmission, type ReleaseResult } from "../shared-logic/panel/registration";
 import { LaunchReports } from "../shared-logic/panel/launch-reports";
 import type { SessionFacts } from "../shared-logic/session/session";
 import { applyRoundEdge } from "../shared-logic/session/state-machine";
@@ -59,8 +59,8 @@ function observeSessionContext(pi: PiExtensionApi) {
 	};
 }
 
-// Pi constructs a new extension runtime for native new/resume/fork. Hand off only
-// on the matching native transfer, not on reload or process disposal.
+// A replacement Pi binding inherits activation intent and the previous release barrier,
+// never authority for the new native session.
 const TRANSFER: unique symbol = Symbol.for("pi-pidgin.connect-bot.pi-transfer");
 const processScope = globalThis as typeof globalThis & { [TRANSFER]?: PanelRegistrations };
 
@@ -80,27 +80,29 @@ export function connectBotPi(startupPolicy: string, entrypoint?: string): (pi: P
 			readonly registrations: PanelRegistrations;
 			readonly launch: LaunchReports;
 			readonly command: DirectedCommandImplementation;
-			readonly enable: (delivery: ConnectBotActivation, admission: LaunchAdmission | undefined) => void;
+			readonly enable: (delivery: ConnectBotActivation, admission?: LaunchAdmission, priorRelease?: Promise<ReleaseResult>) => void;
 		}>({
-			create: () => {
+			create: context => {
 				const registrations = processScope[TRANSFER] ?? new PanelRegistrations();
 				delete processScope[TRANSFER];
 				const launch = new LaunchReports();
 				const command = createConnectBotCommand({
 					sessionFacts: () => sessionFactsOf(observed.current()),
+					readSource: context.session.forkSource,
 					managedTimers: () => managedTimers,
 				}, registrations);
 				return {
 					registrations,
 					launch,
 					command: command.command,
-					enable: (delivery, admission) => {
+					enable: (delivery, admission, priorRelease) => {
 						const ctx = observed.current();
 						command.enable(delivery, {
 							sessionFacts: sessionFactsOf(ctx),
 							managedTimers,
 							canAcceptInput: () => ctx.isIdle() && !ctx.hasPendingMessages(),
 							launch: admission,
+							...(priorRelease ? { priorRelease } : {}),
 						});
 					},
 				};
@@ -111,8 +113,9 @@ export function connectBotPi(startupPolicy: string, entrypoint?: string): (pi: P
 					session_start: (state, delivery) => {
 						const ctx = observed.current();
 						const facts = sessionFactsOf(ctx);
-						state.registrations.ownerStarted(delivery, facts, () => ctx.isIdle() && !ctx.hasPendingMessages());
 						if (processScope[TRANSFER] === state.registrations) delete processScope[TRANSFER];
+						const priorRelease = state.registrations.ownerEntered(delivery);
+						if (priorRelease) state.enable(delivery, undefined, priorRelease);
 						state.launch.started(delivery, () => ctx.mode === "tui" ? facts : undefined);
 						if (mode === "managed") {
 							const admission = state.launch.takeAdmission();

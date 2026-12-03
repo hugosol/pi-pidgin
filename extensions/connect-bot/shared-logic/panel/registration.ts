@@ -1,211 +1,245 @@
-import { reportDiagnostic } from "../../../../framework/interface/general/diagnostics";
+import type { CommandDelivery, CanAcceptInput } from "../../../../framework/interface/command";
 import type { FeedbackTransport } from "../../../../framework/interface/feedback";
-import type { CanAcceptInput } from "../../../../framework/interface/command";
-import type { SessionEventDelivery } from "../../../../framework/interface/session";
+import { reportDiagnostic } from "../../../../framework/interface/general/diagnostics";
+import type { SessionCapability, SessionEventDelivery } from "../../../../framework/interface/session";
 import type { OwnerCapabilityHandle } from "../../../../framework/interface/state";
-import type { CommandDelivery } from "../../../../framework/interface/command";
 import { chatCredentials, currentChatConnection, openChatConnection, type ChatCredentials } from "../../../chat-connection";
+import { publishFeedback } from "../feedback";
+import type { ManagedTimers } from "../managed-timer";
+import { botSessions, type BotSession, type SessionFacts, stopLocalEffects } from "../session/session";
+import { reportState } from "../session/state-machine";
 import { eventRejection, pushEvent, readRegisterOutcome } from "./client";
 import { connectBotConfig } from "./config";
 import { disarmLocally } from "./disarm";
 import { initialHealth, pushResultObserver } from "./failure-budget";
-import { publishFeedback } from "../feedback";
 import { startHeartbeat } from "./heartbeat";
-import type { ManagedTimers } from "../managed-timer";
 import { Outbox, OutboxFlusher } from "./outbox";
-import { botSessions, type BotSession, type SessionFacts, stopLocalEffects } from "../session/session";
-import { reportState } from "../session/state-machine";
 
-/**
- * The register body: the session facts the panel's session view renders beyond the envelope's
- * own session id. An optional fact this session does not report is omitted rather than sent as
- * an empty value.
- */
 function registerData(facts: SessionFacts): Record<string, unknown> {
 	const data: Record<string, unknown> = { cwd: facts.cwd, agentType: facts.agentType, pid: process.pid };
 	if (facts.sessionFile) data.sessionFile = facts.sessionFile;
-	if (facts.sessionName !== undefined && facts.sessionName.length > 0) data.sessionName = facts.sessionName;
-	if (facts.model !== undefined && facts.model.length > 0) data.model = facts.model;
+	if (facts.sessionName) data.sessionName = facts.sessionName;
+	if (facts.model) data.model = facts.model;
 	return data;
 }
 
-/** Native facts may move while the request is pending. Off and disposal invalidate the attempt. */
-interface PanelRegistrationAttempt {
-	ownerKey: string;
-	facts: SessionFacts;
-	timers: ManagedTimers;
-	canAcceptInput: () => boolean | undefined;
-	capability: OwnerCapabilityHandle;
-	readonly launch?: LaunchAdmission;
-	valid: boolean;
+type Source =
+	| { readonly kind: "root"; readonly sessionId: string }
+	| { readonly kind: "fork"; readonly sessionId: string; readonly parentSessionId: string }
+	| { readonly kind: "unknown"; readonly sessionId: string; readonly reason: "unreadable" | "queryFailed" };
+
+/** Carry native evidence, not a locally resolved group. The backend checks existing assignments first. */
+async function readSources(read: SessionCapability["forkSource"], sessionId: string, signal: AbortSignal): Promise<Source[]> {
+	const evidence: Source[] = [];
+	const visited = new Set<string>();
+	const deadline = Promise.withResolvers<undefined>();
+	const interrupt = () => deadline.resolve(undefined);
+	signal.addEventListener("abort", interrupt, { once: true });
+	try {
+		// Match the backend's maximum number of identities in one source traversal.
+		while (!signal.aborted && visited.size < 64 && !visited.has(sessionId)) {
+			visited.add(sessionId);
+			try {
+				const source = await Promise.race([read(sessionId), deadline.promise]);
+				if (source?.kind === "fork") {
+					evidence.push({ kind: "fork", sessionId, parentSessionId: source.sessionId });
+					sessionId = source.sessionId;
+					continue;
+				}
+				evidence.push(source?.kind === "root" ? { kind: "root", sessionId }
+					: { kind: "unknown", sessionId, reason: source ? "unreadable" : "queryFailed" });
+			} catch {
+				evidence.push({ kind: "unknown", sessionId, reason: "queryFailed" });
+			}
+			break;
+		}
+		return evidence;
+	} finally {
+		signal.removeEventListener("abort", interrupt);
+	}
 }
 
-/** The delivery facts an activation owns, whether a command or the startup policy began it. */
 export type LaunchAdmission = { readonly launchId: string; readonly targetId: string };
 
 export interface ActivationDelivery {
 	readonly launch?: LaunchAdmission;
-	/** The unified extension feedback channel of the invocation or startup delivery. */
 	readonly feedback: FeedbackTransport;
-	/** The owner-scoped capability the attempt retains for the effects that outlive it. */
 	readonly capability: OwnerCapabilityHandle;
-	/** The idle fact behind the state the successful attempt reports. */
 	readonly canAcceptInput: CanAcceptInput;
+	readonly readSource: SessionCapability["forkSource"];
 }
 
-/** One pending admission per binding. A native owner transfer moves the admission and its effects. */
+// No receipt is owed if no write was sent or the backend definitely rejected admission.
+export type ReleaseResult = "accepted" | "unconfirmed" | "not-needed";
+
+interface Attempt {
+	readonly ownerKey: string;
+	readonly stopped: AbortController;
+	readonly finished: Promise<ReleaseResult>;
+}
+
+/** One binding's admission intent. Native entries never share a credential. */
 export class PanelRegistrations {
-	#attempt: PanelRegistrationAttempt | undefined;
-	#disconnecting = false;
-	#transferring: string | undefined;
+	#attempt: Attempt | undefined;
+	#launch: { readonly ownerKey: string; readonly admission: LaunchAdmission } | undefined;
+	#retiring: Promise<ReleaseResult> | undefined;
+	#transfer: { readonly renew: boolean; readonly release: Promise<ReleaseResult> } | undefined;
 
-	get transferring(): boolean { return this.#transferring !== undefined; }
+	get transferring(): boolean { return this.#transfer !== undefined; }
 
-	activate(delivery: ActivationDelivery, ownerKey: string, facts: SessionFacts, timers: ManagedTimers): void {
-		if (currentChatConnection() !== undefined) return;
-		if (this.#disconnecting || this.#attempt?.valid === false) {
+	ownerEntered(delivery: SessionEventDelivery): Promise<ReleaseResult> | undefined {
+		const transfer = this.#transfer;
+		this.#transfer = undefined;
+		if (transfer?.renew) return transfer.release;
+		// An explicit off may have started before the previous owner was retired.
+		if (transfer) this.#reportRelease(transfer.release, delivery.capability.feedback);
+		return undefined;
+	}
+
+	activate(delivery: ActivationDelivery, ownerKey: string, facts: SessionFacts, timers: ManagedTimers, previousRelease?: Promise<ReleaseResult>): void {
+		if (currentChatConnection() !== undefined || this.#attempt !== undefined) return;
+		if (this.#retiring && !previousRelease) {
 			publishFeedback(delivery.feedback, { trigger: "disconnecting" });
 			return;
 		}
-		if (this.#attempt !== undefined) return;
-		const attempt: PanelRegistrationAttempt = {
-			ownerKey, facts, timers, canAcceptInput: delivery.canAcceptInput, capability: delivery.capability,
-			...(delivery.launch ? { launch: delivery.launch } : {}), valid: true,
-		};
+		if (delivery.launch) this.#launch = { ownerKey, admission: delivery.launch };
+		const stopped = new AbortController();
+		const { promise: finished, resolve } = Promise.withResolvers<ReleaseResult>();
+		const attempt: Attempt = { ownerKey, stopped, finished };
 		this.#attempt = attempt;
-		void this.#register(attempt).catch(() => {
-			reportDiagnostic(`[connect-bot] Registration completion failed`);
+		void this.#register(attempt, delivery, facts, timers, previousRelease).then(resolve, () => {
+			reportDiagnostic("[connect-bot] Registration completion failed");
+			resolve("unconfirmed");
 		}).finally(() => { if (this.#attempt === attempt) this.#attempt = undefined; });
 	}
 
 	deactivate(delivery: CommandDelivery, ownerKey: string): void {
-		if (this.#attempt?.ownerKey === ownerKey) this.#attempt.valid = false;
-		const record = botSessions.get(ownerKey);
-		if (record === undefined) return;
-		this.#disconnecting = true;
-		try {
-			disarmLocally(delivery.capability.state, ownerKey);
-		} finally {
-			void releaseRow(record.connection).finally(() => { this.#disconnecting = false; }).then(panelAnswered => {
-				publishFeedback(delivery.capability.feedback, { trigger: "off", enabledBefore: true, panelAnswered });
-			}).catch(() => reportDiagnostic(`[connect-bot] Unregister completion failed`));
-		}
+		const connection = botSessions.get(ownerKey)?.connection;
+		if (this.#launch?.ownerKey === ownerKey) this.#launch = undefined;
+		const attempt = this.#stopAttempt(ownerKey);
+		disarmLocally(delivery.capability.state, ownerKey);
+		const completion = connection ? releaseRow(connection) : attempt?.finished;
+		if (!completion) return;
+		this.#reportRelease(this.#trackRelease(completion), delivery.capability.feedback);
 	}
 
 	ownerEnded(delivery: SessionEventDelivery): void {
 		if (delivery.event.kind !== "session_end" || delivery.owner.kind !== "owner" || delivery.session.kind !== "main") return;
 		const ownerKey = delivery.owner.key;
-		if (delivery.event.reason === "transferred") {
-			if (botSessions.get(ownerKey) || this.#attempt?.ownerKey === ownerKey || this.#disconnecting) this.#transferring = ownerKey;
-			return;
-		}
-		if (this.#attempt?.ownerKey === ownerKey) this.#attempt.valid = false;
+		const record = botSessions.get(ownerKey);
+		if (this.#launch?.ownerKey === ownerKey) this.#launch = undefined;
+		const attempt = this.#stopAttempt(ownerKey);
 		stopLocalEffects(ownerKey);
+		if (delivery.event.reason !== "transferred") return;
+		const release = record ? this.#trackRelease(releaseRow(record.connection))
+			: this.#retiring ?? (attempt && this.#trackRelease(attempt.finished));
+		if (release) this.#transfer = { renew: record !== undefined || attempt !== undefined, release };
 	}
 
-	ownerStarted(delivery: SessionEventDelivery, facts: SessionFacts, canAcceptInput: CanAcceptInput, timers?: ManagedTimers): void {
-		if (delivery.owner.kind !== "owner" || delivery.session.kind !== "main" || this.#transferring === undefined) return;
-		const oldKey = this.#transferring;
-		this.#transferring = undefined;
-		const newKey = delivery.owner.key;
+	#reportRelease(completion: Promise<ReleaseResult>, feedback: FeedbackTransport): void {
+		void completion.then(release => {
+			if (release !== "not-needed") publishFeedback(feedback, { trigger: "off", enabledBefore: true, releaseConfirmed: release === "accepted" });
+		}).catch(() => reportDiagnostic("[connect-bot] Unregister completion failed"));
+	}
+
+	#stopAttempt(ownerKey: string): Attempt | undefined {
 		const attempt = this.#attempt;
-		if (attempt?.ownerKey === oldKey) {
-			attempt.ownerKey = newKey;
-			attempt.facts = facts;
-			attempt.capability = delivery.capability;
-			attempt.canAcceptInput = canAcceptInput;
-			if (timers !== undefined) attempt.timers = timers;
-		}
-		const record = botSessions.get(oldKey);
-		if (record === undefined) return;
-		record.ownerKey = newKey;
-		record.capability = delivery.capability;
-		if (timers !== undefined) {
-			record.heartbeat?.();
-			record.heartbeat = startHeartbeat(timers, record);
-		}
-		delivery.capability.state.write(true);
-		this.#publishSession(record, facts);
-		const idle = canAcceptInput();
-		const state = idle === true ? "idle" : idle === false ? "working" : record.state;
-		if (state !== record.state) {
-			record.state = state;
-			reportState(record.ownerKey, state);
-		}
+		if (attempt?.ownerKey !== ownerKey) return undefined;
+		this.#attempt = undefined;
+		attempt.stopped.abort();
+		return attempt;
 	}
 
-	/** Read a cancelled admission's receipt only to release its backend row. */
-	async #register(attempt: PanelRegistrationAttempt): Promise<void> {
-		const initialFacts = attempt.facts;
-		const data = registerData(initialFacts);
-		if (attempt.launch) data.launch = attempt.launch;
+	#trackRelease(completion: Promise<ReleaseResult>): Promise<ReleaseResult> {
+		this.#retiring = completion;
+		void completion.then(() => {
+			if (this.#retiring === completion) this.#retiring = undefined;
+		});
+		return completion;
+	}
+
+	async #register(
+		attempt: Attempt,
+		delivery: ActivationDelivery,
+		facts: SessionFacts,
+		timers: ManagedTimers,
+		previousRelease: Promise<ReleaseResult> | undefined,
+	): Promise<ReleaseResult> {
+		const { ownerKey, stopped: { signal } } = attempt;
+		if (previousRelease) {
+			const release = await previousRelease;
+			if (signal.aborted) return release;
+			if (release === "unconfirmed") {
+				this.#attempt = undefined;
+				publishFeedback(delivery.capability.feedback, { trigger: "off", enabledBefore: true, releaseConfirmed: false });
+				return "not-needed";
+			}
+		}
 		const { endpoint, requestTimeoutMs } = connectBotConfig();
-		const outcome = await pushEvent(endpoint, { sessionId: initialFacts.sessionId, kind: "register", data }, requestTimeoutMs).catch(() => undefined);
+		const forkSources = await readSources(delivery.readSource, facts.sessionId, AbortSignal.any([signal, AbortSignal.timeout(requestTimeoutMs)]));
+		if (signal.aborted) return "not-needed";
+		const data = registerData(facts);
+		data.forkSources = forkSources;
+		if (this.#launch?.ownerKey === ownerKey) data.launch = this.#launch.admission;
+		// Do not abort this write on leave. A late successful receipt is needed for unregister.
+		const outcome = await pushEvent(endpoint, { sessionId: facts.sessionId, kind: "register", data }, requestTimeoutMs).catch(() => undefined);
 		const receipt = outcome && readRegisterOutcome(outcome);
 		if (receipt === undefined) {
-			this.#attempt = undefined;
-			if (attempt.valid) publishFeedback(attempt.capability.feedback, { trigger: "arm", register: undefined });
-			return;
+			if (!signal.aborted) {
+				this.#attempt = undefined;
+				const code = outcome && eventRejection(outcome);
+				if (code === "session-ungrouped") publishFeedback(delivery.capability.feedback, { trigger: "ungrouped" });
+				else if (code === "chat-occupied") publishFeedback(delivery.capability.feedback, { trigger: "occupied" });
+				else if (code === "history-save-failed") publishFeedback(delivery.capability.feedback, { trigger: "history-unavailable" });
+				else publishFeedback(delivery.capability.feedback, { trigger: "arm", register: undefined });
+			}
+			return outcome && outcome.status >= 400 && outcome.status < 500 ? "not-needed" : "unconfirmed";
 		}
 		const { chatId, token, ...feedback } = receipt;
 		const credentials = chatCredentials(chatId, token);
-		if (!attempt.valid || currentChatConnection() !== undefined) {
-			await releaseRow(credentials);
-			return;
-		}
+		if (signal.aborted || currentChatConnection() !== undefined) return releaseRow(credentials);
+		this.#launch = undefined;
+
 		let acceptsInput: boolean | undefined;
 		try {
-			acceptsInput = attempt.canAcceptInput();
+			acceptsInput = delivery.canAcceptInput();
 		} catch (error) {
 			await releaseRow(credentials);
 			throw error;
 		}
 		const state = acceptsInput === true ? "idle" : "working";
-		const authority = openChatConnection(credentials);
+		const authority = openChatConnection(facts.sessionId, credentials);
 		const record: BotSession = {
-			ownerKey: attempt.ownerKey, sessionId: initialFacts.sessionId,
-			capability: attempt.capability, state,
+			ownerKey, sessionId: facts.sessionId, capability: delivery.capability, state,
 			connection: authority.connection, closeConnection: authority.close,
 			health: initialHealth(), outbox: new OutboxFlusher(
 				new Outbox(),
-				async queued => {
-					const result = await pushEvent(endpoint, queued, requestTimeoutMs, authority.connection);
-					if (queued.kind !== "session" || result.status !== 409 || eventRejection(result) !== "chat-offline" || authority.connection.signal.aborted) return result;
-					const recovered = await pushEvent(endpoint, { kind: "heartbeat", chatId, data: { value: record.state } }, requestTimeoutMs, authority.connection);
-					if (!recovered.ok || authority.connection.signal.aborted) return recovered;
-					return pushEvent(endpoint, queued, requestTimeoutMs, authority.connection);
-				},
+				queued => pushEvent(endpoint, queued, requestTimeoutMs, authority.connection, authority.connection.signal),
 				pushResultObserver(() => record),
 			),
 		};
 		botSessions.record(record);
 		try {
-			record.heartbeat = startHeartbeat(attempt.timers, record);
-			attempt.capability.state.write(true);
-			this.#publishSession(record, attempt.facts);
-			reportState(record.ownerKey, state);
+			record.heartbeat = startHeartbeat(timers, record);
+			delivery.capability.state.write(true);
+			reportState(ownerKey, state);
 		} catch (error) {
-			stopLocalEffects(record.ownerKey);
+			stopLocalEffects(ownerKey);
 			await releaseRow(credentials);
 			throw error;
 		}
 		this.#attempt = undefined;
-		publishFeedback(attempt.capability.feedback, { trigger: "arm", register: feedback });
-	}
-
-	#publishSession(record: BotSession, facts: SessionFacts): void {
-		if (record.sessionId === facts.sessionId) return;
-		record.sessionId = facts.sessionId;
-		record.outbox.enqueue({ kind: "session", chatId: record.connection.chatId, data: { ...registerData(facts), sessionId: facts.sessionId } });
+		publishFeedback(delivery.capability.feedback, { trigger: "arm", register: feedback });
+		return "not-needed";
 	}
 }
 
-async function releaseRow(connection: ChatCredentials): Promise<boolean> {
+async function releaseRow(connection: ChatCredentials): Promise<ReleaseResult> {
 	const { endpoint, requestTimeoutMs } = connectBotConfig();
 	try {
-		await pushEvent(endpoint, { chatId: connection.chatId, kind: "unregister" }, requestTimeoutMs, connection);
-		return true;
+		const result = await pushEvent(endpoint, { chatId: connection.chatId, kind: "unregister" }, requestTimeoutMs, connection);
+		return result.ok && (result.body as { outcome?: unknown } | null | undefined)?.outcome === "accepted" ? "accepted" : "unconfirmed";
 	} catch {
-		return false;
+		return "unconfirmed";
 	}
 }

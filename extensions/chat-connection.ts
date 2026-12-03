@@ -1,17 +1,23 @@
 const SLOT: unique symbol = Symbol.for("pi-pidgin.herdr-chat-connection");
 
-/** Transport-only authority for one admission. Native session transfer does not replace it. */
+/** Transport-only credentials issued for one admission. */
 export interface ChatCredentials {
 	readonly chatId: string;
 	headers(): Record<string, string>;
+	redact(text: string): string;
 }
 
 export interface ChatConnection extends ChatCredentials {
+	readonly sessionId: string;
 	readonly signal: AbortSignal;
 }
 
 export function chatCredentials(chatId: string, token: string): ChatCredentials {
-	return { chatId, headers: () => ({ "x-herdr-chat-id": chatId, authorization: `Bearer ${token}` }) };
+	return {
+		chatId,
+		headers: () => ({ "x-herdr-chat-id": chatId, authorization: `Bearer ${token}` }),
+		redact: text => text.includes(token) ? text.split(token).join("[redacted]") : text,
+	};
 }
 
 type ProcessScope = typeof globalThis & { [SLOT]?: ChatConnection };
@@ -26,10 +32,10 @@ export interface ChatConnectionLease {
 	close(): void;
 }
 
-export function openChatConnection(credentials: ChatCredentials): ChatConnectionLease {
+export function openChatConnection(sessionId: string, credentials: ChatCredentials): ChatConnectionLease {
 	if (scope[SLOT] !== undefined) throw new Error("Chat connection is already active");
 	const lifetime = new AbortController();
-	const connection: ChatConnection = { ...credentials, signal: lifetime.signal };
+	const connection: ChatConnection = { ...credentials, sessionId, signal: lifetime.signal };
 	scope[SLOT] = connection;
 	return {
 		connection,

@@ -107,10 +107,6 @@ export function pushResultObserver(readSession: () => BotSession): PushResultObs
 			publishFeedback(session.capability.feedback, { trigger: "connection-revoked" });
 			return;
 		}
-		if (code === "history-save-failed") {
-			publishFeedback(session.capability.feedback, { trigger: "native-history-failed" });
-			return;
-		}
 		if (outcome?.ok) {
 			resetHealth(session.health);
 			return;

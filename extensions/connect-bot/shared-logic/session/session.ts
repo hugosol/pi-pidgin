@@ -25,10 +25,10 @@ export interface SessionFacts {
 	readonly sessionName?: string | undefined;
 }
 
-/** One Chat admission, with the owner-scoped capability of its current native Session. */
+/** One native Session admission and its owner-scoped local effects. */
 export interface BotSession {
-	ownerKey: string;
-	sessionId: string;
+	readonly ownerKey: string;
+	readonly sessionId: string;
 	readonly connection: ChatConnection;
 	readonly closeConnection: () => void;
 	/**
@@ -36,7 +36,7 @@ export interface BotSession {
 	 * outside a delivery (a heartbeat, an outbound flusher). It writes the declared value and
 	 * publishes feedback exactly as the delivery did, and it is inert once the owner retires.
 	 */
-	capability: OwnerCapabilityHandle;
+	readonly capability: OwnerCapabilityHandle;
 	/**
 	 * The agent state this owner reports now. The heartbeat carries it verbatim, so what the panel
 	 * reads on the wire is what the extension holds and nothing is derived twice.

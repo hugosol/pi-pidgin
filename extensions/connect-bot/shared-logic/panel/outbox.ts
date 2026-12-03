@@ -33,13 +33,11 @@ export class Outbox {
 		this.#limit = limit;
 	}
 
-	/** Shed replaceable state and heartbeat events first. Native record changes are not replaceable. */
+	/** Shed the oldest heartbeat first, or the oldest queued state when there are no beats. */
 	push(envelope: ChatEvent): void {
 		if (this.#pending.length >= this.#limit) {
 			const heartbeat = this.#pending.findIndex(item => item.kind === "heartbeat");
-			const expendable = heartbeat >= 0 ? heartbeat : this.#pending.findIndex(item => item.kind !== "session");
-			if (expendable >= 0) this.#pending.splice(expendable, 1);
-			else if (envelope.kind !== "session") return;
+			this.#pending.splice(Math.max(0, heartbeat), 1);
 		}
 		this.#pending.push(envelope);
 	}

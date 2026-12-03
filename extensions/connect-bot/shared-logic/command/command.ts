@@ -25,11 +25,12 @@ import type {
 	DirectedCommandImplementation,
 	RecognizedDirective,
 } from "../../../../framework/interface/command";
+import type { SessionCapability } from "../../../../framework/interface/session";
 import type { StartupDelivery } from "../../../../framework/interface";
 import { publishFeedback } from "../feedback";
 import { commandGate } from "./guard";
 import type { ManagedTimers } from "../managed-timer";
-import type { LaunchAdmission, PanelRegistrations } from "../panel/registration";
+import type { LaunchAdmission, PanelRegistrations, ReleaseResult } from "../panel/registration";
 import type { SessionFacts } from "../session/session";
 
 /** What this command needs from the harness assembly that assembled it. */
@@ -42,6 +43,7 @@ export interface ConnectBotHarness {
 	 * deliberately carries no native context of its own.
 	 */
 	readonly sessionFacts: () => SessionFacts;
+	readonly readSource: SessionCapability["forkSource"];
 	/**
 	 * The managed timer surface of this invocation, as the harness provides it.
 	 *
@@ -64,6 +66,7 @@ export interface ConnectBotActivationSession {
 	readonly managedTimers: ManagedTimers;
 	readonly canAcceptInput: CanAcceptInput;
 	readonly launch?: LaunchAdmission | undefined;
+	readonly priorRelease?: Promise<ReleaseResult>;
 }
 
 /**
@@ -135,10 +138,11 @@ export function createConnectBotCommand(
 		const gate = admit(delivery);
 		if (!gate.allowed) return;
 		registrations.activate(
-			{ feedback: delivery.feedback, capability: delivery.capability, canAcceptInput: session.canAcceptInput, ...(session.launch ? { launch: session.launch } : {}) },
+			{ feedback: delivery.feedback, capability: delivery.capability, canAcceptInput: session.canAcceptInput, readSource: harness.readSource, ...(session.launch ? { launch: session.launch } : {}) },
 			gate.ownerKey,
 			session.sessionFacts,
 			session.managedTimers,
+			session.priorRelease,
 		);
 	};
 
