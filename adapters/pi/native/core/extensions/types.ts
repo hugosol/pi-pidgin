@@ -22,23 +22,11 @@ export interface PiSessionManager {
 	getSessionId(): string;
 	getSessionName(): string | undefined;
 	getBranch(): readonly PiSessionEntry[];
-	/**
-	 * The header pi writes for this session, when this surface publishes one.
-	 *
-	 * It is pi's own statement about the session: the identity it was created under and the session
-	 * file it was built from, when it was built from one. A surface that reports none leaves a
-	 * session's lineage, and so its direct parent, unavailable rather than guessed.
-	 */
+	getSessionDir?(): string;
+	getSessionFile?(): string | undefined;
 	getHeader?(): PiSessionHeader | null;
 }
-/**
- * The header pi writes for one session, as far as this adapter reads it.
- *
- * `parentSession` is the native lineage link pi states for a session it stood up from another one:
- * the *session file* the session was built from, which is where a direct parent's own identity is
- * read from. It is a file the way pi states it, never an id, and this adapter resolves the id from
- * that file's own header rather than from its name.
- */
+/** Pi's native header. The lineage link is a file path and does not say why it was written. */
 export interface PiSessionHeader {
 	readonly type?: string;
 	readonly id?: string;
@@ -46,7 +34,7 @@ export interface PiSessionHeader {
 }
 /** One session file's own anchor: the identity and the lineage link its header states. */
 export interface PiSessionAnchor {
-	readonly id?: string;
+	readonly id: string;
 	readonly parentSession?: string;
 }
 /**

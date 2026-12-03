@@ -9,7 +9,7 @@
 import { reportDiagnostic as publishDiagnostic } from "../../framework/core/diagnostics";
 import { defineAdapterPort, unavailablePortMember } from "../../framework/runtime/adapter-authoring";
 import type { ExtensionDefinition } from "../../framework/interface/details/definition";
-import type { SessionFacts, SessionStartReason } from "../../framework/interface/session";
+import type { SessionFacts, SessionForkSource, SessionStartReason } from "../../framework/interface/session";
 import type { OwnerReference } from "../../framework/interface/state";
 import type { SubagentIntegration } from "../../framework/interface/subagent";
 import type { HarnessPort, SessionDisposal } from "../../framework/runtime/port";
@@ -98,10 +98,11 @@ export interface PiPortContext {
 	reportMissingFact(fact: string): undefined;
 	reportUnread(reason: string): void;
 	catalogued(ctx: PiExtensionContext): PiExtensionContext;
-	resolvedOwner(owner: OwnerReference): OwnerReference;
+	resolvedOwner(owner: OwnerReference, ctx: PiExtensionContext): OwnerReference;
 	resolveOwner(ctx: PiExtensionContext): OwnerReference;
-	positionOf(ctx: PiExtensionContext, reason?: SessionStartReason): PiSessionPosition;
-	sessionFactsOf(ctx: PiExtensionContext, reason?: SessionStartReason): SessionFacts;
+	startPosition: PiSessionPositions["startPosition"];
+	forkSource(sessionId: string): Promise<SessionForkSource>;
+	sessionFactsOf(ctx: PiExtensionContext): SessionFacts;
 	sessionFactsAt(position: PiSessionPosition, ctx: PiExtensionContext, reason?: SessionStartReason): SessionFacts;
 }
 
@@ -131,6 +132,7 @@ export const PI_PORT = defineAdapterPort<PiPortContext>({
 		return integration === undefined ? undefined : () => integration.settle(context.state.servingSessionId);
 	},
 	onSession: context => onPiSession(context),
+	forkSource: context => context.forkSource,
 	nextTask: () => callback => {
 		// The harness's next task: a macrotask that runs after this callback returned and after
 		// everything already queued — pi's own unwinding and any message it drained — has had its
@@ -186,11 +188,13 @@ function createPiPortContext(input: PiPortInput): PiPortContext {
 	const endedSessions = new Set<string>();
 	const reportedMissingFacts = new Set<string>();
 	const reportDiagnostic = (message: string): void => { publishDiagnostic(`${state.label}: ${message}`); };
-	const positionOf: PiPortContext["positionOf"] = (ctx, reason) => input.positions.positionOf(ctx, reason);
-	const resolvedOwner: PiPortContext["resolvedOwner"] = owner => {
+	const { positionOf, startPosition, forkSource } = input.positions;
+	const resolvedOwner: PiPortContext["resolvedOwner"] = (owner, ctx) => {
 		if (owner.kind === "unresolved" && !state.reportedOwnerless) {
 			state.reportedOwnerless = true;
-			reportDiagnostic("this session reports no identity; the extension stays off for it");
+			reportDiagnostic(ctx.sessionManager.getSessionId()
+				? "Pi cannot establish this session's Owner; the extension stays off for it"
+				: "this session reports no identity; the extension stays off for it");
 		}
 		return owner;
 	};
@@ -228,9 +232,10 @@ function createPiPortContext(input: PiPortInput): PiPortContext {
 			return ctx;
 		},
 		resolvedOwner,
-		resolveOwner: ctx => resolvedOwner(positionOf(ctx).owner),
-		positionOf,
-		sessionFactsOf: (ctx, reason) => piSessionFactsOf(positionOf(ctx, reason), ctx, reason),
+		resolveOwner: ctx => resolvedOwner(positionOf(ctx).owner, ctx),
+		startPosition,
+		forkSource,
+		sessionFactsOf: ctx => piSessionFactsOf(positionOf(ctx), ctx),
 		sessionFactsAt: piSessionFactsOf,
 	};
 }

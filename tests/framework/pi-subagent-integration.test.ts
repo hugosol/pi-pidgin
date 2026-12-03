@@ -543,6 +543,7 @@ describe("what this integration holds is released with the session it belongs to
 		const main = session("pi-int-child-main");
 		const child: PiSurfaceSession = {
 			...session("pi-int-child"),
+			providerParentSessionId: main.sessionId,
 			header: { type: "session", id: "pi-int-child", parentSession: files.path("parent.jsonl") },
 		};
 

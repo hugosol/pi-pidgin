@@ -111,6 +111,7 @@ export const TEST_PORT = defineAdapterPort<FixtureContext>({
 	onSession: context => handler => observeSessions(context, handler),
 	onRound: context => observer => observeRounds(context, observer),
 	onSessionContext: context => handler => {},
+	forkSource: unavailablePortMember("fixture has no native fork records"),
 	onDisposal: unavailablePortMember("fixture has no awaitable disposal position"),
 	sessionObservationAccess: unavailablePortMember("fixture observes in-process sessions"),
 	nextTask: () => callback => {},
@@ -147,6 +148,7 @@ export const TEST_PORT = defineAdapterPort<FixtureContext>({
 		}));
 	},
 	onSessionContext: context => handler => {},
+	forkSource: unavailablePortMember("fixture has no native fork records"),
 	onDisposal: unavailablePortMember("fixture"),
 	sessionObservationAccess: unavailablePortMember("fixture"),
 	nextTask: () => callback => {},
@@ -177,6 +179,7 @@ export const TEST_PORT = defineAdapterPort<FixtureContext>({
 	},
 	onRound: context => observer => {},
 	onSessionContext: context => handler => {},
+	forkSource: unavailablePortMember("fixture has no native fork records"),
 	onDisposal: unavailablePortMember("fixture"),
 	sessionObservationAccess: unavailablePortMember("fixture"),
 	nextTask: () => callback => {},
@@ -204,6 +207,7 @@ export const TEST_PORT = defineAdapterPort<FixtureContext>({
 	onSession: context => handler => {},
 	onRound: context => observer => {},
 	onSessionContext: context => handler => {},
+	forkSource: unavailablePortMember("fixture has no native fork records"),
 	onDisposal: unavailablePortMember("fixture"),
 	sessionObservationAccess: unavailablePortMember("fixture"),
 	nextTask: () => callback => {},
@@ -399,6 +403,7 @@ export interface SubagentIntegration {
 	readonly state: "ready" | "none" | "failed";
 }
 export interface HarnessPort {
+	forkSource?: (sessionId: string) => Promise<unknown>;
 	setLabel(label: string): void;
 	reportDiagnostic(message: string): void;
 	onSession(handler: (session: SessionDelivery) => void): void;

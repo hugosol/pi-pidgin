@@ -30,6 +30,7 @@ function fixtureRoot(): string {
 		"export interface SessionCapability {",
 		"  readonly observations: SessionObservationReader;",
 		"  recordCommit(sessionId: string): void;",
+		"  forkSource(sessionId: string): Promise<unknown>;",
 		"}",
 		"export interface CatalogPriceSource { priceOf(provider: string, model: string): unknown; }",
 		"export interface ProviderAccess { resolve(provider: string): Promise<unknown>; }",
@@ -115,6 +116,21 @@ function contract(result: DemandResult, id: string) {
 }
 
 describe("offline demand analysis", () => {
+	test("recognizes fork provenance queries through context and typed Session helpers", () => {
+		const root = fixtureRoot();
+		write(root, "extensions/demo/definition.ts", `import { defineExtension } from "../../framework/interface";
+export const DEMO = defineExtension({ id: "demo", displayName: "Demo" });`);
+		write(root, "extensions/demo/implementation.ts", `import { defineImplementation } from "../../framework/interface/details/implementation";
+import type { SessionCapability, ImplementationContext } from "../../framework/interface";
+function source(session: SessionCapability) { return session.forkSource("old-session"); }
+export const implementation = defineImplementation({ create(context: ImplementationContext) {
+  void context.session.forkSource("new-session"); void source(context.session); return {};
+} });`);
+		const result = analyzeDemand({ root, extension: "demo" });
+		expect(result.diagnostics).toEqual([]);
+		expect(contract(result, "port:forkSource")?.requirement).toBe("optional");
+		expect(contractIds(result)).toContain("framework:session-fork-source");
+	});
 	test("derives tool registration from static declarations without evaluating parameter builders", () => {
 		const root = fixtureRoot();
 		write(root, "extensions/demo/definition.ts", `import { defineExtension } from "../../framework/interface";

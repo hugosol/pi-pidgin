@@ -400,6 +400,7 @@ export interface PortDouble {
  * which is the member being absent rather than an empty query.
  */
 export interface PortDoubleOptions {
+	readonly forkSource?: HarnessPort["forkSource"];
 	readonly registerTool?: HarnessPort["registerTool"];
 	readonly modelPrices?: CatalogPriceSource;
 	/**
@@ -578,6 +579,7 @@ export function portDouble(options: PortDoubleOptions = {}): PortDouble {
 	});
 
 	const port: HarnessPort = {
+		...(options.forkSource === undefined ? {} : { forkSource: options.forkSource }),
 		...(options.registerTool === undefined ? {} : { registerTool: options.registerTool }),
 		setLabel: label => {
 			labels.push(label);

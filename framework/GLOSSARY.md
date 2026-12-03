@@ -80,6 +80,14 @@ _Avoid_: turn, model response, separately billed model request
 One per-session period of agent activity, from starting execution until it has no pending automatic continuation and awaits new input, or its activity terminates by explicit cancellation or terminal failure. It may contain multiple model-response turns, tool executions, retries, queued-input consumption and dedicated approval interactions; known automatic continuations remain in the same round, while a newly observed execution start may truncate an unfinished prior round when its ending or continuation evidence is missing. Recovery or reloading may truncate an unfinished round and begin a new one for observed ongoing activity; truncation does not establish that the activity itself has completed.
 _Avoid_: native agent run, turn (one model-response cycle), per-message interaction, whole task, semantically inferred task boundary
 
+**Fork source（分叉来源）**:
+The direct source session whose history a session was forked from. It is distinct from an agent's spawning parent and from the session a binding previously served; an unknown source is not proof of no source.
+_Avoid_: parent agent, previous session, shared Chat identity
+
+**Session transfer（会话切换）**:
+A binding leaving one native session and entering another without renaming either identity or reassigning previously admitted work. The session entered need not have been forked from the session left.
+_Avoid_: fork provenance, identity merge, session disposal
+
 **Session disposal（会话处置）**:
 One actual session's end, reported by its harness at an awaitable exit position. The framework closes that session's Round and waits within a bounded close-out budget for its subscribers. A transfer, rename or view change is not disposal. A write that was not confirmed remains unconfirmed. Timing and delivery rules belong to the [Session capability reference](docs/framework-capabilities.md).
 _Avoid_: session switch, transferred session, rename, process exit, task completion, observed Round end

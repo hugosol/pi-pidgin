@@ -10,6 +10,7 @@ import * as path from "node:path";
 import { piAdapter, type PiCommandRegistration, type PiExtensionApi, type PiExtensionContext, type PiSessionEntry, type PiSessionHeader } from "../../adapters/pi";
 import { defineExtension, defineImplementation, type ExtensionDefinition } from "../../framework/interface";
 import type { FeedbackLevel } from "../../framework/interface/feedback";
+import { withPiProviderParent } from "./support/pi-session-files";
 
 function host() {
 	const handlers = new Map<string, Array<(event: unknown, ctx: PiExtensionContext) => unknown>>();
@@ -39,13 +40,17 @@ function host() {
 		isIdle: () => true,
 		hasPendingMessages: () => false,
 	});
-	const emit = async (event: string, payload: unknown, ctx: PiExtensionContext, late = false) => {
+	const emit = async (event: string, payload: unknown, ctx: PiExtensionContext, late = false, providerParentId?: string) => {
 		const results: unknown[] = [];
-		for (const handler of [...((late ? retained : handlers).get(event) ?? [])]) results.push(await handler(payload, ctx));
+		for (const handler of [...((late ? retained : handlers).get(event) ?? [])]) {
+			results.push(await (providerParentId === undefined
+				? handler(payload, ctx)
+				: withPiProviderParent(providerParentId, () => handler(payload, ctx))));
+		}
 		return results;
 	};
 	return { api, widgets, notices, entries, context, emit,
-		start: (ctx: PiExtensionContext, late = false) => emit("session_start", { type: "session_start", reason: "startup" }, ctx, late),
+		start: (ctx: PiExtensionContext, late = false, providerParentId?: string) => emit("session_start", { type: "session_start", reason: "startup" }, ctx, late, providerParentId),
 		run: (ctx: PiExtensionContext, late = false) => emit("before_agent_start", { type: "before_agent_start", messageType: "user" }, ctx, late),
 		command: (name: string, ctx: PiExtensionContext) => commands.get(name)!.handler("", ctx),
 	};
@@ -129,7 +134,7 @@ describe("Pi delivery-position Marker area (P7/P10)", () => {
 		await native.start(owner);
 		expect(native.widgets[native.widgets.length - 1]?.lines).toEqual(["◈ follows", "◈ owner only"]);
 		const child = native.context("pi-ui-lineage-child", { header: { type: "session", id: "pi-ui-lineage-child", parentSession: parentFile } });
-		await native.start(child);
+		await native.start(child, false, "pi-ui-lineage-owner");
 		// A child start owns no State transition; its enabled run is the publication boundary.
 		await native.run(child);
 		expect(native.widgets[native.widgets.length - 1]?.lines).toEqual(["◈ follows"]);

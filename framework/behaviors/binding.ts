@@ -296,6 +296,9 @@ export function bindExtension(
 	// and the one statement it may make. The source's mutation methods are never handed out, and the
 	// notice a confirmed write produces takes the same hand-over path a reading does.
 	const session: SessionCapability = Object.freeze({
+		forkSource: port.forkSource ?? (async () => ({
+			kind: "unknown" as const, reason: "Adapter does not provide fork provenance",
+		})),
 		observations: Object.freeze({
 			read: (sessionId: string) => observations.read(sessionId),
 			snapshot: () => observations.snapshot(),

@@ -14,6 +14,7 @@ import type { OmpUiContext } from "./ui";
 import type { OmpSessionEvent, OmpSessionEventType } from "./lifecycle";
 import type { OmpAgentRegistry } from "../../registry/agent-registry";
 import type { OmpSessionEntry } from "../../session/session-manager";
+import type { OmpSessionHeader } from "../../session/fork-source";
 
 
 /**
@@ -37,6 +38,8 @@ export interface OmpSessionContext {
 	/** The session manager, read for the session identity and the branch entries. */
 	readonly sessionManager: {
 		getSessionId(): string;
+		getHeader?(): OmpSessionHeader | null;
+		getSessionDir?(): string;
 		/** The entries on the current branch, root to leaf. */
 		getBranch(): readonly OmpSessionEntry[];
 		/**
@@ -419,10 +422,17 @@ export type OmpRunInitiationHandler = (
 /**
  * The injected SDK surface the loader attaches to the extension API (`pi.pi`).
  *
- * This is the adapter's escape hatch, and the only one it uses: resolving an owner needs
- * the harness's own agent graph rather than a framework-side copy of it. Nothing outside
- * `adapters/` may name this surface.
+ * The adapter reads OMP's agent registry and session storage without opening a session.
+ * Nothing outside `adapters/` may use this surface.
  */
 export interface OmpSdkSurface {
 	readonly AgentRegistry?: { global(): OmpAgentRegistry };
+	readonly FileSessionStorage?: new () => { listFilesSync(sessionDir: string, pattern: string): readonly string[] };
+	findSessionFiles?(idPrefix: string): Promise<readonly string[]>;
+	readSessionHeaderId?(file: string): Promise<string | undefined>;
+	visitEntriesFromFileStream?(
+		file: string,
+		visit: (entry: unknown) => void,
+		options: { readonly maxRecords: number; readonly maxBytes: number },
+	): Promise<unknown>;
 }

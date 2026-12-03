@@ -11,10 +11,8 @@
  * Four things are deliberately *not* derived from anything else, and each is asserted here rather
  * than assumed:
  *
- * - a direct parent is the session pi's own lineage link names — a session *file* — resolved through
- *   that file's own header id, so a file named after nothing proves the id was read rather than the
- *   path; the Owner is the nearest top-level session above it, which for a nested session is not its
- *   direct parent;
+ * - a detached provider child confirms its direct parent with its launch identity and Pi's
+ *   native file link; the Owner can be a different session above that parent;
  * - a session that pi stood up from another session's entries (a `new`, a `fork`) is a top-level
  *   session of its own: the link records where the copy came from, not a session that spawned it;
  * - a spawned session's agent definition is the one the provider wrote into *that session's* launch
@@ -65,6 +63,7 @@ describe("a session's identity, direct parent and Owner are native facts (P11)",
 		const child: PiSurfaceSession = {
 			sessionId: "pi-sess-child",
 			name: "review the diff",
+			providerParentSessionId: "pi-sess-main",
 			header: { type: "session", id: "pi-sess-child", parentSession: files.path("a1b2c3.jsonl") },
 			model: { id: "deepseek-flash", provider: "deepseek" },
 			thinkingLevel: "medium",
@@ -94,8 +93,14 @@ describe("a session's identity, direct parent and Owner are native facts (P11)",
 		files.write("root.jsonl", { type: "session", id: "pi-sess-main" });
 		files.write("middle.jsonl", { type: "session", id: "pi-sess-middle", parentSession: files.path("root.jsonl") });
 		const surface = boundPiSurface();
+		surface.sessionStarts({
+			sessionId: "pi-sess-middle",
+			providerParentSessionId: "pi-sess-main",
+			header: { type: "session", id: "pi-sess-middle", parentSession: files.path("root.jsonl") },
+		}, "startup");
 		const grandchild: PiSurfaceSession = {
 			sessionId: "pi-sess-leaf",
+			providerParentSessionId: "pi-sess-middle",
 			header: { type: "session", id: "pi-sess-leaf", parentSession: files.path("middle.jsonl") },
 			model: { id: "deepseek-flash", provider: "deepseek" },
 			thinkingLevel: "medium",
@@ -105,7 +110,7 @@ describe("a session's identity, direct parent and Owner are native facts (P11)",
 
 		surface.sessionStarts(grandchild, "startup");
 
-		const delivery = surface.sessions[0];
+		const delivery = surface.sessions[1];
 		expect(delivery.session.kind).toBe("sub");
 		expect(delivery.session.parentSessionId).toBe("pi-sess-middle");
 		expect(delivery.owner).toEqual({ kind: "inherited", key: "main:pi-sess-main" });
@@ -118,11 +123,11 @@ describe("a session's identity, direct parent and Owner are native facts (P11)",
 		const surface = boundPiSurface();
 		const named = "explore the tests";
 		surface.sessionStarts(
-			{ sessionId: "pi-child-1", name: named, header: { type: "session", id: "pi-child-1", parentSession: files.path("first.jsonl") } },
+			{ sessionId: "pi-child-1", name: named, providerParentSessionId: "pi-sess-a", header: { type: "session", id: "pi-child-1", parentSession: files.path("first.jsonl") } },
 			"startup",
 		);
 		surface.sessionStarts(
-			{ sessionId: "pi-child-2", name: named, header: { type: "session", id: "pi-child-2", parentSession: files.path("second.jsonl") } },
+			{ sessionId: "pi-child-2", name: named, providerParentSessionId: "pi-sess-b", header: { type: "session", id: "pi-child-2", parentSession: files.path("second.jsonl") } },
 			"startup",
 		);
 
@@ -157,17 +162,16 @@ describe("a session's identity, direct parent and Owner are native facts (P11)",
 		expect(newSession.sessions[0].owner).toEqual({ kind: "owner", key: "main:pi-sess-new" });
 	});
 
-	test("a chain this host cannot read leaves the parent and the Owner unavailable rather than guessed", () => {
+	test("a link this host cannot read establishes neither an agent parent nor an Owner", async () => {
 		const files = sessionFileDir();
 		files.write("not-a-header.jsonl", { type: "message", id: "not-a-session" });
 
 		const absentParent = boundPiSurface();
-		absentParent.sessionStarts(
+		await absentParent.sessionStarts(
 			{ sessionId: "pi-sess-orphan", header: { type: "session", id: "pi-sess-orphan", parentSession: files.path("absent.jsonl") } },
 			"startup",
 		);
 		const orphan = absentParent.sessions[0];
-		expect(orphan.session.kind).toBe("sub");
 		expect(orphan.session.parentSessionId).toBeUndefined();
 		expect(orphan.session.unavailable).toContain("direct parent session");
 		expect(orphan.owner).toEqual({ kind: "unresolved" });
@@ -175,7 +179,7 @@ describe("a session's identity, direct parent and Owner are native facts (P11)",
 		// A file whose first line states no session header states no anchor either, and the walk ends
 		// where it stands rather than continuing along the path's name.
 		const notASession = boundPiSurface();
-		notASession.sessionStarts(
+		await notASession.sessionStarts(
 			{ sessionId: "pi-sess-other", header: { type: "session", id: "pi-sess-other", parentSession: files.path("not-a-header.jsonl") } },
 			"startup",
 		);
@@ -184,14 +188,14 @@ describe("a session's identity, direct parent and Owner are native facts (P11)",
 		expect(notASession.sessions[0].owner).toEqual({ kind: "unresolved" });
 	});
 
-	test("a lineage that loops ends the walk without naming an Owner", () => {
+	test("an unverified link above a real parent does not name an Owner", () => {
 		const files = sessionFileDir();
 		files.write("first.jsonl", { type: "session", id: "pi-sess-loop-a", parentSession: files.path("second.jsonl") });
 		files.write("second.jsonl", { type: "session", id: "pi-sess-loop-b", parentSession: files.path("first.jsonl") });
 
 		const surface = boundPiSurface();
 		surface.sessionStarts(
-			{ sessionId: "pi-sess-loop-child", header: { type: "session", id: "pi-sess-loop-child", parentSession: files.path("first.jsonl") } },
+			{ sessionId: "pi-sess-loop-child", providerParentSessionId: "pi-sess-loop-a", header: { type: "session", id: "pi-sess-loop-child", parentSession: files.path("first.jsonl") } },
 			"startup",
 		);
 
@@ -209,6 +213,7 @@ describe("a session's identity, direct parent and Owner are native facts (P11)",
 		surface.sessionStarts(MAIN, "startup");
 		const child: PiSurfaceSession = {
 			sessionId: "pi-sess-child",
+			providerParentSessionId: "pi-sess-main",
 			header: { type: "session", id: "pi-sess-child", parentSession: files.path("parent.jsonl") },
 			model: { id: "deepseek-flash", provider: "deepseek" },
 		};
@@ -249,6 +254,7 @@ describe("a spawned session's agent definition is its own launch metadata (P11)"
 			{
 				sessionId: "pi-sess-child",
 				name: "review the diff",
+				providerParentSessionId: "pi-sess-main",
 				header: { type: "session", id: "pi-sess-child", parentSession: files.path("parent.jsonl") },
 				systemPrompt: '<active_agent name="scout"/>\n\nReview the diff.',
 			},
@@ -273,6 +279,7 @@ describe("a spawned session's agent definition is its own launch metadata (P11)"
 		surface.sessionStarts(
 			{
 				sessionId: "pi-sess-child",
+				providerParentSessionId: "pi-sess-main",
 				header: { type: "session", id: "pi-sess-child", parentSession: files.path("parent.jsonl") },
 				systemPrompt: '<active_agent name="review &amp; test"/>\n\nReview the change.',
 			},
@@ -290,6 +297,7 @@ describe("a spawned session's agent definition is its own launch metadata (P11)"
 		surface.sessionStarts(
 			{
 				sessionId: "pi-child-scout",
+				providerParentSessionId: "pi-sess-first",
 				header: { type: "session", id: "pi-child-scout", parentSession: files.path("first.jsonl") },
 				systemPrompt: '<active_agent name="scout"/>\n\nFind the cause.',
 			},
@@ -298,6 +306,7 @@ describe("a spawned session's agent definition is its own launch metadata (P11)"
 		surface.sessionStarts(
 			{
 				sessionId: "pi-child-reviewer",
+				providerParentSessionId: "pi-sess-second",
 				header: { type: "session", id: "pi-child-reviewer", parentSession: files.path("second.jsonl") },
 				systemPrompt: '<active_agent name="reviewer"/>\n\nReview the change.',
 			},
@@ -316,6 +325,7 @@ describe("a spawned session's agent definition is its own launch metadata (P11)"
 		surface.sessionStarts(
 			{
 				sessionId: "pi-sess-child",
+				providerParentSessionId: "pi-sess-main",
 				header: { type: "session", id: "pi-sess-child", parentSession: files.path("parent.jsonl") },
 				systemPrompt:
 					'Inherited notes:\n<active_agent name="stale"/>\n\n<active_agent name="scout"/>\n\nReview the diff.',
@@ -346,6 +356,7 @@ describe("a spawned session's agent definition is its own launch metadata (P11)"
 		surface.sessionStarts(
 			{
 				sessionId: "pi-sess-child",
+				providerParentSessionId: "pi-sess-main",
 				header: { type: "session", id: "pi-sess-child", parentSession: files.path("parent.jsonl") },
 				systemPrompt: 'The documentation shows: <active_agent name="scout"/>',
 			},
@@ -381,6 +392,7 @@ describe("a rename is the session's current facts, delivered where it happened (
 		const child: PiSurfaceSession = {
 			sessionId: "pi-sess-child",
 			name: "first name",
+			providerParentSessionId: "pi-sess-parent",
 			header: { type: "session", id: "pi-sess-child", parentSession: files.path("parent.jsonl") },
 		};
 		surface.sessionStarts(child, "startup");

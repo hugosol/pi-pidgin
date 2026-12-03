@@ -42,6 +42,7 @@ export function testSessionCapability(): TestSessionCapability {
 	};
 
 	const capability: TestSessionCapability = {
+		forkSource: async () => ({ kind: "unknown", reason: "This fixture supplies no native history" }),
 		observations: {
 			read(sessionId) {
 				const entry = entries.get(sessionId);

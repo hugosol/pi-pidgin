@@ -60,6 +60,7 @@ const FRAMEWORK_SEMANTICS = {
 	sessionObservationRead: "session-observation-read",
 	sessionObservationSnapshot: "session-observation-snapshot",
 	sessionRecordCommit: "session-record-commit",
+	sessionForkSource: "session-fork-source",
 } as const;
 
 type DeliveryKind =
@@ -1392,7 +1393,7 @@ function unsupportedContextMember(value: string): string | undefined {
 	const base = value.slice(0, separator);
 	const member = value.slice(separator + 1);
 	const allowed = base === "context" ? ["config", "session", "modelPrices", "providerAccess"]
-		: base === "context.session" || base === "session" ? ["observations", "recordCommit"]
+		: base === "context.session" || base === "session" ? ["observations", "recordCommit", "forkSource"]
 		: base === "context.session.observations" || base === "session.observations" ? ["read", "snapshot"]
 		: undefined;
 	return allowed !== undefined && !allowed.includes(member) ? value : undefined;
@@ -1452,6 +1453,11 @@ function recordTrackedPath(
 	}
 	if (path.startsWith("context.session.observations.snapshot")) {
 		recordObservationRead(collector, FRAMEWORK_SEMANTICS.sessionObservationSnapshot, origin, role, "context.session.observations.snapshot");
+		return;
+	}
+	if (path.startsWith("context.session.forkSource")) {
+		addFrameworkUse(collector, FRAMEWORK_SEMANTICS.sessionForkSource, "optional", origin, role, path);
+		addContract(collector, { id: "port:forkSource", requirement: "optional", origins: [origin], paths: [[...role.chain, path]] });
 		return;
 	}
 	if (path.startsWith("context.session.recordCommit")) {
@@ -1685,6 +1691,11 @@ function recordCanonicalPath(
 	}
 	if (path.startsWith("context.session.observations.snapshot")) {
 		recordObservationRead(collector, FRAMEWORK_SEMANTICS.sessionObservationSnapshot, origin, role, path);
+		return;
+	}
+	if (path === "context.session.forkSource" || path === "session.forkSource") {
+		addFrameworkUse(collector, FRAMEWORK_SEMANTICS.sessionForkSource, "optional", origin, role, path);
+		addContract(collector, { id: "port:forkSource", requirement: "optional", origins: [origin], paths: [[...role.chain, path]] });
 		return;
 	}
 	if (path === "context.session.recordCommit" || path === "session.recordCommit") {

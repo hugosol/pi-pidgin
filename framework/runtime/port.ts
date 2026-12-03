@@ -21,6 +21,7 @@ import type {
 	SessionContextReading,
 	SessionEvent,
 	SessionFacts,
+	SessionForkSource,
 	TurnOutcome,
 	TurnUsage,
 	UserInputDelivery,
@@ -606,6 +607,11 @@ export interface TurnSignalFacts {
 
 /** The registration and feedback surface a harness adapter must provide. */
 export interface HarnessPort {
+	/** Query direct native fork provenance by session identity, independently of the current binding.
+	 * Resolve unavailable records as unknown; absence of this outlet also means unknown.
+	 * Do not use the previously active session or an agent's spawning parent as a fork source.
+	 */
+	forkSource?: (sessionId: string) => Promise<SessionForkSource>;
 	/** Sets the extension's display label for this binding. */
 	setLabel(label: string): void;
 	/**

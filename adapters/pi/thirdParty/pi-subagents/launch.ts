@@ -1,5 +1,12 @@
 /** pi-subagents launch metadata, not a native Pi prompt contract. */
 import type { PiExtensionContext } from "../../native/core/extensions/types";
+import type { PiAnchorReader } from "../../native/core/session-manager/ancestry";
+
+/** pi-subagents publishes this parent identity only for its detached runner. */
+export function isPiSubagentSession(link: string, readAnchor: PiAnchorReader): boolean {
+	const parentId = process.env.PI_SUBAGENT_PARENT_SESSION;
+	return process.env.PI_SUBAGENT_CHILD === "1" && Boolean(parentId) && readAnchor(link)?.id === parentId;
+}
 
 /**
  * The `active_agent` element pi-subagents prepends to the system prompt of a session it spawns.

@@ -33,6 +33,7 @@ import type { OmpExtensionApi, OmpSessionContext } from "./native/extensibility/
 import type { OmpProviderFacts } from "./native/config/model-registry";
 import { observeRunInitiation } from "./native/extensibility/extensions/prompts";
 import { stateEntryOf, type OmpStateEntry } from "./native/session/session-manager";
+import { forkSourceOf } from "./native/session/fork-source";
 import {
 	observeRoundEvents,
 	observeSessionEvents,
@@ -87,6 +88,7 @@ export const OMP_PORT = defineAdapterPort<OmpPortContext>({
 	modelPrices: context => context.providerFacts.prices,
 	providerAccess: context => context.providerFacts.access,
 	viewedSession: context => createViewedSession(context.pi, context.context, markerTransport).viewedSession,
+	forkSource: context => sessionId => forkSourceOf(context.pi, context.context.latest()?.sessionManager, sessionId),
 	// This harness integrates subagent observations itself; the native registry mapping answers how that
 	// integration stands, so the port carries no inline capability fact of its own.
 	subagentIntegration: () => subagentIntegrationOf,

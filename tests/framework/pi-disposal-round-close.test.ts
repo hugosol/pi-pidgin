@@ -15,6 +15,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "bun:test";
 import type { RoundDelivery } from "../../framework/interface/session";
 import type { PiSurface, PiSurfaceSession } from "./support/pi-surface-double";
 import { boundPiSurface } from "./support/pi-surface-double";
+import { disposeSessionFiles, sessionFileDir } from "./support/pi-session-files";
 
 // The adapter's one scheduling act is the end candidate's re-check on the host's next task; the suite
 // keeps that task on a deterministic clock so a candidate is confirmed where the disposal is reported
@@ -24,6 +25,7 @@ beforeEach(() => {
 });
 afterEach(() => {
 	vi.useRealTimers();
+	disposeSessionFiles();
 });
 
 /** The session this binding serves: a top-level session with no lineage of its own. */
@@ -31,16 +33,6 @@ const MAIN: PiSurfaceSession = {
 	sessionId: "pi-disposal-main",
 	name: "pi disposal main",
 	model: { id: "deepseek-flash", provider: "deepseek" },
-	idle: false,
-	pending: false,
-};
-
-/** One session pi spawned: its own identity, with pi's lineage link naming the file it came from. */
-const CHILD: PiSurfaceSession = {
-	sessionId: "pi-disposal-child",
-	name: "pi disposal child",
-	model: { id: "deepseek-flash", provider: "deepseek" },
-	header: { type: "session", id: "pi-disposal-child", parentSession: "C:/sessions/pi-disposal-main.jsonl" },
 	idle: false,
 	pending: false,
 };
@@ -79,9 +71,17 @@ describe("pi's own session end closes that session's round (P27, P28)", () => {
 	});
 
 	test("the end that is closed is the one session the host reported, not the session being served", async () => {
+		const files = sessionFileDir();
+		files.write("main.jsonl", { type: "session", id: MAIN.sessionId });
+		const CHILD: PiSurfaceSession = {
+			...MAIN,
+			sessionId: "pi-disposal-child",
+			providerParentSessionId: MAIN.sessionId,
+			header: { type: "session", id: "pi-disposal-child", parentSession: files.path("main.jsonl") },
+		};
 		const surface = boundPiSurface();
 		surface.sessionStarts(MAIN, "startup");
-		surface.sessionStarts(CHILD, "startup");
+		await surface.sessionStarts(CHILD, "startup");
 		surface.runStarts(MAIN);
 		surface.runStarts(CHILD);
 
