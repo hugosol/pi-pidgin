@@ -152,6 +152,7 @@ interface ImplementationScan {
 	readonly events: SubscriptionEventScan[];
 	readonly unknownEvents: readonly { readonly kind: string; readonly origin: SourceLocation }[];
 	initialize: boolean;
+	inputReadiness: boolean;
 	cleanup: boolean;
 	tools: boolean;
 }
@@ -376,6 +377,7 @@ function analyzeSelectedDemand(
 		prompts: definition?.prompts === true,
 		marker: definition?.marker === true,
 		initialize: implementation.initialize,
+		inputReadiness: implementation.inputReadiness,
 		cleanup: implementation.cleanup,
 		tools: implementation.tools,
 		commands: planCommands,
@@ -395,7 +397,8 @@ function analyzeSelectedDemand(
 		switch (declaration) {
 			case "prompts": return definitionPromptOrigin === undefined ? baselineOrigin : [definitionPromptOrigin];
 			case "marker": return definitionMarkerOrigin === undefined ? baselineOrigin : [definitionMarkerOrigin];
-			case "initialize": return implementationSlotOrigins(collector.analysis, implementation, "initialize", baselineOrigin);
+			case "initialize":
+			case "inputReadiness": return implementationSlotOrigins(collector.analysis, implementation, declaration, baselineOrigin);
 			case "cleanup": return implementationSlotOrigins(collector.analysis, implementation, "cleanup", baselineOrigin);
 			case "commands": return planCommands.length > 0 ? planCommands.map(command => command.origin) : baselineOrigin;
 			case "tools": return implementation.views.flatMap(view => view.tools.map(tool => tool.origin));
@@ -797,6 +800,7 @@ function collectImplementations(analysis: AuthoringSourceAnalysis): Implementati
 		events,
 		unknownEvents,
 		initialize: views.some(view => view.initialize !== undefined),
+		inputReadiness: views.some(view => view.inputReadiness !== undefined),
 		cleanup: views.some(view => view.cleanup !== undefined),
 		tools: views.some(view => view.tools.length > 0),
 	};
@@ -1831,12 +1835,12 @@ function implementationOrigin(implementation: ImplementationScan): SourceLocatio
 function implementationSlotOrigins(
 	analysis: AuthoringSourceAnalysis,
 	implementation: ImplementationScan,
-	slot: "initialize" | "cleanup",
+	slot: "initialize" | "inputReadiness" | "cleanup",
 	fallback: readonly SourceLocation[],
 ): SourceLocation[] {
 	const originList: SourceLocation[] = [];
 	for (const view of implementation.views) {
-		const handler = slot === "initialize" ? view.initialize : view.cleanup;
+		const handler = view[slot];
 		if (handler !== undefined) originList.push(toLocation(analysis.location(handler)));
 	}
 	return originList.length === 0 ? [...fallback] : originList;

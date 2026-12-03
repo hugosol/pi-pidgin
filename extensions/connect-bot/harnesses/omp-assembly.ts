@@ -205,6 +205,7 @@ export function connectBotOmp(startupPolicy: string, entrypoint?: string): (pi: 
 		const mode = connectBotStartupMode(entrypoint);
 		if (mode === "skip") return;
 		const observed = observeSessionContext(pi);
+		let readiness: { retry(): void; close(): void } | undefined;
 		const implementation = defineImplementation<{
 			readonly registrations: PanelRegistrations;
 			readonly launch: LaunchReports;
@@ -271,9 +272,15 @@ export function connectBotOmp(startupPolicy: string, entrypoint?: string): (pi: 
 					},
 				},
 			],
+			inputReadiness: { stage: "admission", wait: (state, delivery) => state.registrations.waitForInput(delivery.session.sessionId, delivery.signal) },
 			commands: {
 				"connect-bot": {
-					run: (state, directive, delivery) => state.command.run(directive, delivery),
+					run: (state, directive, delivery) => {
+						state.command.run(directive, delivery);
+						if (delivery.owner.kind !== "owner" || !delivery.hasUI) return;
+						if (directive.kind === "deactivate") readiness?.close();
+						else readiness?.retry();
+					},
 					unrecognized: (state, argument, delivery) => state.command.unrecognized?.(argument, delivery),
 				},
 			},
@@ -284,7 +291,7 @@ export function connectBotOmp(startupPolicy: string, entrypoint?: string): (pi: 
 				if (mode === "normal") state.enable(delivery, state.launch.takeAdmission());
 			},
 		});
-		ompAdapter(CONNECT_BOT, {
+		const binding = ompAdapter(CONNECT_BOT, {
 			// Where the framework resolves the definition's relative configuration path: the
 			// repository this assembly's own module lives in, so the extension's declared
 			// `extensions/connect-bot/config.yaml` is read wherever the process was started.
@@ -294,6 +301,7 @@ export function connectBotOmp(startupPolicy: string, entrypoint?: string): (pi: 
 			...(mode === "normal" ? { startupPolicy } : {}),
 			implementation,
 		})(observed.api);
+		if (binding.bound) readiness = binding.inputReadiness;
 	};
 
 	return bindConnectBot;

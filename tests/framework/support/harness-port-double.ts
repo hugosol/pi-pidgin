@@ -827,12 +827,12 @@ export function portDouble(options: PortDoubleOptions = {}): PortDouble {
 		async initiateRun(owner, options = {}) {
 			const markers: string[][] = [];
 			for (const handler of runHandlers) {
-				const contribution = await handler({
+				const prepared = await handler({
 					owner,
 					contributionIdentities: options.contributionIdentities ?? [],
 					markers: markerTransport(markers),
 				});
-				if (contribution !== undefined) return { contribution, markers };
+				if (prepared?.contribution !== undefined) return { contribution: prepared.contribution, markers };
 			}
 			return { contribution: undefined, markers };
 		},

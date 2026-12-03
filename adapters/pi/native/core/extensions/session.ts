@@ -46,6 +46,7 @@ export function observePiSession(context: PiPortContext, lifecycle: PiSessionLif
 			if (event.kind !== "session_ready") context.catalogued(ctx);
 			const feedback = feedbackTransport(ctx);
 			handler(defineAdapterDelivery("session", {
+				inputScope: ctx.sessionManager,
 				event, session, owner,
 				...(processStart === undefined ? {} : { processStart }),
 				statePayloads: event.kind === "session_ready" ? [] : piStatePayloadsOf(ctx, context.stateEntryType),
@@ -144,13 +145,9 @@ export function observePiSession(context: PiPortContext, lifecycle: PiSessionLif
 
 /** The input axis of one binding's port: the submissions pi itself attributed to the user. */
 export function onPiUserInput(context: PiPortContext): NonNullable<HarnessPort["onUserInput"]> {
-	return handler => {
-		// The adapter's whole job on this axis: read the one fact pi states about who submitted the
-		// input, and report the submission as the user's when it is the user's. A submission an
-		// extension made on its own behalf is deliberately not one — pi distinguishes the two, and
-		// reading that distinction is what keeps an agent's own input from being reported as the user's.
+	return (handler, admission) => {
 		context.keepSubscription(context.pi.on("input", (event, ctx) => {
-			if (event.source === "extension") return;
+			if (event.source === "extension" && !admission) return;
 			const feedback = feedbackTransport(ctx);
 			const delivery = defineAdapterDelivery("input", {
 				event: { kind: "user_input" },
@@ -159,7 +156,9 @@ export function onPiUserInput(context: PiPortContext): NonNullable<HarnessPort["
 				hasUI: ctx.hasUI,
 				feedback,
 			});
-			handler(delivery);
+			const result = handler(delivery, event.source !== "extension");
+			return result instanceof Promise ? result.then(value => value === "reject" ? { action: "handled" } as const : undefined)
+				: result === "reject" ? { action: "handled" } : undefined;
 		}));
 	};
 }

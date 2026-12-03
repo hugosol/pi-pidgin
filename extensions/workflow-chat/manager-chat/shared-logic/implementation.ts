@@ -1,5 +1,6 @@
 import { defineImplementation } from "../../../../framework/interface";
 import { WorkflowRequests } from "../../common/requests";
+import { waitForRole } from "../../common/role-readiness";
 import { ManagerActions } from "./actions";
 import { MANAGER_TOOLS } from "./tools";
 
@@ -14,5 +15,6 @@ export const MANAGER_IMPLEMENTATION = defineImplementation<ManagerState>({
 		return { requests, operations: new ManagerActions(requests) };
 	},
 	initialize: (state, delivery) => state.requests.enter(delivery.session.sessionId, delivery.signal),
+	inputReadiness: { stage: "role", wait: (state, delivery) => waitForRole(state.requests, "manager", delivery) },
 	tools: MANAGER_TOOLS,
 });

@@ -23,7 +23,7 @@ function scene(peer: (request: Request) => Promise<Response>) {
 	port.deliverSession({ kind: "owner", key: "recovery-test" }, { session: { sessionId, kind: "main", unavailable: [] } });
 	const lifetime = new AbortController();
 	requests.enter(sessionId, lifetime.signal);
-	const authority = openChatConnection(sessionId, chatCredentials("sender-chat-18", "sender-test-token"));
+	const authority = openChatConnection(sessionId, chatCredentials("sender-chat-18", "sender-test-token"), "transport-only");
 	return { requests, sessionId, endSession: () => lifetime.abort(), close() { authority.close(); lifetime.abort(); server.stop(true); } };
 }
 

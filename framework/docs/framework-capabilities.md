@@ -478,14 +478,25 @@ the first attempt), `initialization.retryDelayMs` (250 ms), and `initialization.
 The one deadline includes attempt execution, cleanup before a retry and retry delays. Retry count or
 time can run out first. Edits take effect on the next process start.
 
+**Input admission is separate from initialization.** The native `input` hook waits on one entry-wide
+budget (`inputReadinessTimeoutMs`, default 15,000 ms, maximum 25,000 ms). It joins read-only
+initialization, then the declared `inputReadiness` stages: `admission` waits for current business
+qualification, and `role` reads applicable role facts for that qualification. A successful check can
+return `validWhile` and request-only `systemContext`. The framework drops this context on native
+transfer, retry, close or lease invalidation. It does not append it to history. Hooks must honor their
+abort signal; they must not replay business input or run a model. Failure, timeout or native transfer
+returns a native handled result and publishes local feedback. The barrier covers model-bound
+submissions crossing `input`, including compaction triggered by that input, not internal continuations
+or arbitrary extension traffic.
+
 **Startup activation is an intent, and it is not awaited.** An implementation that declares `startup`
 receives one `StartupDelivery` at the process's first owner session start, and only when the selected
 startup policy's effective target is enabling. It is the same authority a command delivery carries for
 that owner — the declared-value seam, the retainable capability, the feedback channel and the UI fact —
 so an extension whose activation is a live external effect realizes the policy through the same business
-operation its `/command` runs. The framework calls it outside initialization and does not wait for it: a
-register that is still on the wire is not a reason to hold the session's first model request, and the
-declared value is not written by declaring the entry. An extension whose activation is a pure State write
+operation its `/command` runs. The framework calls it outside initialization and does not wait for the
+startup callback. If the implementation declares an admission check, that separate check can hold
+native input until the registration succeeds. Declaring the startup entry does not write the State value. An extension whose activation is a pure State write
 declares nothing here, because the framework's own State rule already applies the choice. A throw or a
 rejection is reported once on the adapter's diagnostic channel and changes nothing the framework already
 did.
@@ -1182,7 +1193,9 @@ The factory returns a `BindingResult` ([`port.ts`](../runtime/port.ts)):
 
 ```ts
 type BindingResult =
-  | { readonly bound: true; readonly definition: ExtensionDefinition; readonly initialization: InitializationHandle }
+  | { readonly bound: true; readonly definition: ExtensionDefinition;
+      readonly initialization: InitializationHandle;
+      readonly inputReadiness: { retry(): void; close(): void } }
   | { readonly bound: false; readonly failures: readonly BindingFailure[] };
 ```
 
@@ -1191,6 +1204,13 @@ On a bound result, `initialization.wait(ownerKey)` reports `ready`, `failed` (re
 it neither admits an input nor proves an external registration. `initialization.retry(ownerKey)` begins a
 fresh budget only if that Owner's current entry failed. It joins a pending budget and keeps a successful
 entry intact. It does not replay input or a business operation.
+
+`inputReadiness.retry()` is the entry-wide management action: it cancels any held submission,
+restarts pending or failed initialization (without overlapping the old attempt), and lets the next
+submission use a new input budget. `inputReadiness.close()` cancels the held submission and removes
+the managed input restriction and role context from this entry. The caller owns business effects
+such as releasing admission; neither framework action submits input. Management handlers themselves
+do not wait for readiness.
 
 An unbound result carries its `BindingFailure[]`. `BindingFailure`
 ([`port.ts`](../runtime/port.ts)) is a closed union of two kinds:

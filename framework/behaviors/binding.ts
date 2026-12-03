@@ -53,7 +53,7 @@ import {
 	type BindingResult,
 	type ObservationSource,
 	type ObservedSession,
-	type PromptContribution,
+	type RunPreparation,
 } from "../runtime/port";
 import type { StateStore } from "../core/state";
 import { handOverReading, type SessionObservations } from "../core/observations";
@@ -64,6 +64,7 @@ import { runCommandActions } from "./actions";
 import { runCommandDirected, runCommandToggle } from "./control";
 import { planContribution } from "./injection";
 import { cleanupImplementation, initializeImplementation, servingOwnerKeyOf, initializationPending, leaveInitialization, retryInitialization, startupImplementation, waitForInitialization } from "./lifecycle";
+import { inputSessionChanged, joinInputReadiness, type InputReadinessEntry } from "./input-readiness";
 import { publishMarkerOnRun, publishMarkerOnViewChange, publishMarkerOnTransition, registerMarker, markerSeat } from "./marker";
 import { createRoundSynthesis, roundLives } from "./round-events";
 import { createSessionActivityAxis, type SessionActivityAxis } from "./session-activity";
@@ -495,12 +496,16 @@ export function bindExtension(
 	// and installs none of the three hooks below.
 	const groups = implementation.subscriptions ?? [];
 	const implementations = implementation.commands ?? {};
+	const checksReadiness = implementation.initialize !== undefined || implementation.inputReadiness !== undefined;
+	let readyEntry: InputReadinessEntry | undefined;
+	let readyOwnerKey: string | undefined;
 	const integration = planIntegration({
 		events: (Object.keys(INTEGRATION_EVENT_AXIS) as IntegrationEventKind[])
 			.filter(kind => subscribesAny(groups, [kind])),
 		prompts: (definition.prompts ?? []).length > 0,
 		marker: definition.marker !== undefined,
 		initialize: implementation.initialize !== undefined,
+		inputReadiness: implementation.inputReadiness !== undefined,
 		cleanup: implementation.cleanup !== undefined,
 		commands: (definition.commands ?? []).map(command => ({ name: command.name, control: command.type })),
 		tools: tools.length > 0,
@@ -534,6 +539,11 @@ export function bindExtension(
 		port.setLabel(definition.displayName);
 		port.onSession(session => {
 			if (!delivering) return;
+			if (session.event.kind === "session_end" && session.owner.kind === "owner" && session.owner.key === readyOwnerKey) {
+				readyEntry?.leave();
+				readyEntry = undefined;
+				readyOwnerKey = undefined;
+			}
 			if (session.event.kind === "session_ready") {
 				dispatchSessionEvent(definition, state, session, groups, seat, port.reportDiagnostic);
 				return;
@@ -554,9 +564,8 @@ export function bindExtension(
 
 			if (session.event.kind === "session_start" && session.owner.kind === "owner") {
 				// The startup intent belongs to the same node: an extension whose activation is an
-				// external effect is handed the intent now, before the initialization the first model
-				// request waits for. It is not awaited — a pending register is not a reason to hold
-				// the session — and a pure State consumer declares no such entry and needs none.
+				// external effect is handed the intent now. The startup callback isn't awaited;
+				// any required business outcome is checked separately at native input.
 				if (startup?.enabled === true) {
 					const ownerKey = session.owner.key;
 					const capability = state.capability({
@@ -588,6 +597,16 @@ export function bindExtension(
 					port.reportDiagnostic,
 					port.subagentIntegration,
 				);
+				if (checksReadiness && session.owner.key !== readyOwnerKey) {
+					readyEntry?.leave();
+					const owner = session.owner;
+					readyOwnerKey = owner.key;
+					readyEntry = joinInputReadiness(session.inputScope ?? port, { session: session.session }, {
+						initialize: () => waitForInitialization(implementation, owner.key),
+						retry: () => retryInitialization(definition.id, implementation, owner.key, port.reportDiagnostic, true),
+						...(implementation.inputReadiness ? { check: implementation.inputReadiness } : {}),
+					});
+				}
 				return;
 			}
 
@@ -691,21 +710,27 @@ export function bindExtension(
 				turns.observe(facts);
 			});
 		}
-		// The input hook is subscribed only when a group observes it. There is no framework behavior
-		// behind it — a submission crosses no boundary, so nothing the framework owns moves — so the
-		// delivery reaches its subscribers exactly as the adapter resolved it.
 		if (integration.input.required) {
-			port.onUserInput(input => {
+			const observesInput = subscribesAny(groups, ["user_input"]);
+			port.onUserInput((input, userSubmitted = true) => {
 				if (!delivering) return;
-				dispatchToGroups(
-					definition.id,
-					groups,
-					input.event.kind,
-					input.owner,
-					() => ({ delivery: input }),
-					port.reportDiagnostic,
-				);
-			});
+				const observe = () => {
+					if (!userSubmitted || !observesInput || !delivering) return;
+					dispatchToGroups(definition.id, groups, input.event.kind, input.owner,
+						() => ({ delivery: input }), port.reportDiagnostic);
+				};
+				if (!checksReadiness || input.owner.kind === "inherited") return observe();
+				const entry = readyEntry;
+				const finish = (message: string | undefined) => {
+					const refusal = message ?? (entry !== readyEntry || !entry?.readiness.isReady() ? inputSessionChanged : undefined);
+					if (refusal === undefined) return observe();
+					try { input.feedback.notify("warning", refusal); } catch { /* A feedback failure never admits input. */ }
+					return "reject" as const;
+				};
+				if (entry === undefined || input.owner.kind !== "owner" || input.owner.key !== readyOwnerKey) return finish(inputSessionChanged);
+				const result = entry.readiness.admit();
+				return result instanceof Promise ? result.then(finish) : finish(result);
+			}, checksReadiness);
 		}
 		// The run-initiation hook is subscribed when the definition participates in a run at
 		// all — a slot to contribute, a marker to re-assert, or an initialization the request
@@ -715,12 +740,20 @@ export function bindExtension(
 		if (integration.runInitiation.required) {
 			port.onRunInitiation(run => {
 				if (!delivering) return undefined;
-				const plan = (): PromptContribution | undefined => {
+				const plan = (): RunPreparation | undefined => {
 					if (!delivering) return undefined;
 					publishMarkerOnRun(definition, run, seat);
-					return integration.runInitiation.contribute ? planContribution(definition, state, run) : undefined;
+					const contribution = integration.runInitiation.contribute ? planContribution(definition, state, run) : undefined;
+					const entry = readyEntry;
+					const systemContext = entry && run.owner.kind === "owner" && run.owner.key === readyOwnerKey
+						? entry.readiness.prompt(entry.participant) : undefined;
+					return contribution === undefined && systemContext === undefined ? undefined : {
+						...(contribution === undefined ? {} : { contribution }),
+						...(systemContext === undefined ? {} : { systemContext }),
+					};
 				};
-				const initialized = run.owner.kind === "unresolved" ? undefined : initializationPending(implementation, run.owner.key);
+				const initialized = run.owner.kind === "unresolved" || readyEntry?.readiness.closed
+					? undefined : initializationPending(implementation, run.owner.key);
 				const followed = run.owner.kind === "inherited" && stateInheritance(definition) === "follow"
 					? state.prepareFollowed(run.owner.key)
 					: undefined;
@@ -798,5 +831,8 @@ export function bindExtension(
 	return { bound: true, definition, initialization: {
 		wait: ownerKey => waitForInitialization(implementation, ownerKey),
 		retry: ownerKey => retryInitialization(definition.id, implementation, ownerKey, port.reportDiagnostic),
+	}, inputReadiness: {
+		retry: () => readyEntry?.readiness.retry(),
+		close: () => readyEntry?.readiness.close(),
 	} };
 }

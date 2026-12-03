@@ -13,7 +13,7 @@ import type { PiPortContext } from "../../../port";
 /** The run-initiation axis of one binding's port. */
 export function onPiRunInitiation(context: PiPortContext): NonNullable<HarnessPort["onRunInitiation"]> {
 	return handler => {
-		context.keepSubscription(context.pi.on("before_agent_start", async (_event, ctx) => {
+		context.keepSubscription(context.pi.on("before_agent_start", async (event, ctx) => {
 			const planned = await handler(defineAdapterDelivery("run", {
 				owner: context.resolveOwner(ctx),
 				contributionIdentities: ctx.sessionManager.getBranch()
@@ -23,9 +23,15 @@ export function onPiRunInitiation(context: PiPortContext): NonNullable<HarnessPo
 							: []),
 				markers: markerTransport(ctx),
 			}));
-			// pi's custom-message form carries the identity and display decision the plan stated.
-			return planned === undefined ? undefined : {
-				message: { customType: planned.identity, content: planned.content, display: planned.display },
+			if (planned === undefined) return undefined;
+			const { contribution, systemContext } = planned;
+			return {
+				...(contribution === undefined ? {} : { message: {
+					customType: contribution.identity, content: contribution.content, display: contribution.display,
+				} }),
+				...(systemContext === undefined || event?.systemPrompt === undefined ? {} : {
+					systemPrompt: `${event.systemPrompt}\n\n${systemContext}`,
+				}),
 			};
 		}));
 	};

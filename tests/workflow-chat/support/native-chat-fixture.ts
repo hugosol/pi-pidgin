@@ -45,7 +45,7 @@ export default function(host) {
 		const receipt = receiptFile === null ? { chatId: ${JSON.stringify(fixtureChatPrefix)} + sessionId, token: "controlled-workflow-token" }
 			: existsSync(receiptFile) && readFileSync(receiptFile, "utf8").split(/\\r?\\n/).filter(Boolean).map(line => JSON.parse(line)).reverse().find(row => row.sessionId === sessionId);
 		if (!receipt) return;
-		lease = openChatConnection(sessionId, chatCredentials(receipt.chatId, receipt.token));
+		lease = openChatConnection(sessionId, chatCredentials(receipt.chatId, receipt.token), "transport-only");
 	}
 	host.on("before_agent_start", admit);
 	host.on("input", admit);

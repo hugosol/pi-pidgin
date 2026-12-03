@@ -10,6 +10,8 @@ export interface ChatCredentials {
 export interface ChatConnection extends ChatCredentials {
 	readonly sessionId: string;
 	readonly signal: AbortSignal;
+	/** Managed launch expects the roles loaded by the launcher; later entries discover current roles. */
+	readonly roleReadiness: "required" | "discover" | "transport-only";
 }
 
 export function chatCredentials(chatId: string, token: string): ChatCredentials {
@@ -32,10 +34,10 @@ export interface ChatConnectionLease {
 	close(): void;
 }
 
-export function openChatConnection(sessionId: string, credentials: ChatCredentials): ChatConnectionLease {
+export function openChatConnection(sessionId: string, credentials: ChatCredentials, roleReadiness: ChatConnection["roleReadiness"]): ChatConnectionLease {
 	if (scope[SLOT] !== undefined) throw new Error("Chat connection is already active");
 	const lifetime = new AbortController();
-	const connection: ChatConnection = { ...credentials, sessionId, signal: lifetime.signal };
+	const connection: ChatConnection = { ...credentials, sessionId, signal: lifetime.signal, roleReadiness };
 	scope[SLOT] = connection;
 	return {
 		connection,

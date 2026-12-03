@@ -628,7 +628,7 @@ export function boundPiSurface(
 				await handler({ type: "session_shutdown", reason } satisfies PiSessionShutdownEvent, contextOf(session));
 			}
 		},
-		submits: (session, source) => deliver("input", { type: "input", source } satisfies PiInputEvent, session),
+		submits: (session, source) => deliver("input", { type: "input", source, text: "test input" } satisfies PiInputEvent, session),
 		agentStarts: (session, messageType) =>
 			deliver("before_agent_start", { type: "before_agent_start", messageType } satisfies PiBeforeAgentStartEvent, session),
 		nextTask: () => vi.runAllTimers(),

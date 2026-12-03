@@ -70,6 +70,7 @@ export function connectBotPi(startupPolicy: string, entrypoint?: string): (pi: P
 		const mode = connectBotStartupMode(entrypoint);
 		if (mode === "skip") return;
 		const observed = observeSessionContext(pi);
+		let readiness: { retry(): void; close(): void } | undefined;
 		const managedTimers: ManagedTimers = {
 			every: (intervalMs, callback) => {
 				const timer = setInterval(callback, intervalMs).unref();
@@ -132,9 +133,15 @@ export function connectBotPi(startupPolicy: string, entrypoint?: string): (pi: P
 					round_end: (_state, delivery) => applyRoundEdge(delivery.owner, "round_end"),
 				},
 			}],
+			inputReadiness: { stage: "admission", wait: (state, delivery) => state.registrations.waitForInput(delivery.session.sessionId, delivery.signal) },
 			commands: {
 				"connect-bot": {
-					run: (state, directive, delivery) => state.command.run(directive, delivery),
+					run: (state, directive, delivery) => {
+						state.command.run(directive, delivery);
+						if (delivery.owner.kind !== "owner" || !delivery.hasUI) return;
+						if (directive.kind === "deactivate") readiness?.close();
+						else readiness?.retry();
+					},
 					unrecognized: (state, argument, delivery) => state.command.unrecognized?.(argument, delivery),
 				},
 			},
@@ -144,10 +151,11 @@ export function connectBotPi(startupPolicy: string, entrypoint?: string): (pi: P
 
 		});
 		// connect-bot observes and controls only its owner; it declares no child integration.
-		piAdapter(CONNECT_BOT, {
+		const binding = piAdapter(CONNECT_BOT, {
 			configBaseDir: EXTENSION_REPOSITORY_ROOT,
 			...(mode === "normal" ? { startupPolicy } : {}),
 			implementation,
 		})(observed.api);
+		if (binding.bound) readiness = binding.inputReadiness;
 	};
 }

@@ -1,5 +1,6 @@
 import { defineImplementation } from "../../../../framework/interface";
 import { WorkflowRequests } from "../../common/requests";
+import { waitForRole } from "../../common/role-readiness";
 import { NodeReports } from "./report";
 import { NODE_TOOLS } from "./tools";
 
@@ -14,5 +15,6 @@ export const NODE_IMPLEMENTATION = defineImplementation<NodeState>({
 		return { requests, operations: new NodeReports(requests) };
 	},
 	initialize: (state, delivery) => state.requests.enter(delivery.session.sessionId, delivery.signal),
+	inputReadiness: { stage: "role", wait: (state, delivery) => waitForRole(state.requests, "node", delivery) },
 	tools: NODE_TOOLS,
 });
