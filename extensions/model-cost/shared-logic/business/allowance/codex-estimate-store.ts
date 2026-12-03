@@ -34,8 +34,8 @@
  * before this one's at the same initialization: the file module publishes into an existing
  * directory, and a root that holds no estimate document is this measurement's first run.
  */
-import { readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { mkdir, readFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { updateFile } from "../../../../../framework/interface/general/files";
 import {
 	BASELINE_FUTURE_TOLERANCE_MS,
@@ -247,9 +247,9 @@ export class CodexEstimateStore implements CodexEstimate, CodexEstimateSink {
 	 * write this change triggered has settled, and at once when it triggered none. It never rejects,
 	 * so a caller that does not wait for it — every delivery in production — is not disturbed either.
 	 */
-	async observe(reading: CodexPairedReading): Promise<void> {
+	async observe(reading: CodexPairedReading, capturedAt = this.#now()): Promise<void> {
 		const now = this.#now();
-		const next = observePairedReading(this.#state, reading, now);
+		const next = observePairedReading(this.#state, reading, capturedAt);
 		// An unchanged measurement — a reading that carried one window, a skipped sample or a reading
 		// that only re-anchored — is not a write trigger.
 		if (next === this.#state) return;
@@ -299,6 +299,7 @@ export class CodexEstimateStore implements CodexEstimate, CodexEstimateSink {
 		const anchoredAt = this.#publishedAt;
 		this.#publishedAt = now;
 		try {
+			await mkdir(dirname(this.estimateFile), { recursive: true });
 			await updateFile(this.estimateFile, current => {
 				const onDisk = measuredFrom(current, now);
 				if (onDisk !== undefined && onDisk.baseline.capturedAt > settled.baseline.capturedAt) {

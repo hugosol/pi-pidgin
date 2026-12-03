@@ -714,9 +714,8 @@ export interface HarnessPort {
 	 * contribution instead of advancing anything.
 	 *
 	 * The handler may return a promise, and an adapter must hand the harness a hook that waits
-	 * for it: this is the framework's one awaitable position before a model request, which is
-	 * where a one-time initialization is settled so that the request it was started for is
-	 * issued with the initialization's result rather than beside it.
+	 * for it. Waiting here lets the contributions read prepared facts; run initiation does not
+	 * itself decide whether user input is allowed.
 	 */
 	onRunInitiation(
 		handler: (run: RunDelivery) => PromptContribution | undefined | Promise<PromptContribution | undefined>,
@@ -829,12 +828,20 @@ export type BindingFailure =
 			readonly detail: string;
 	  };
 
-/**
- * What binding a definition to a harness concluded.
- *
- * An unbound result carries the reported failures; the extension contributes nothing
- * — no commands, no injections, no marker — and the harness keeps running.
- */
+/** Outcome of this extension's read-only preparation, not an input admission or registration. */
+export type InitializationOutcome =
+	| { readonly status: "ready" }
+	| { readonly status: "cancelled" }
+	| { readonly status: "failed"; readonly reason: "retries-exhausted" | "timeout" | "configuration"; readonly message: string };
+
+/** The adapter waits on the entry it observed, not whichever entry serves the key later. */
+export interface InitializationHandle {
+	wait(ownerKey: string): Promise<InitializationOutcome>;
+	/** A failed entry gets a fresh budget; a pending or ready entry is left intact. */
+	retry(ownerKey: string): Promise<InitializationOutcome>;
+}
+
+/** An unbound extension contributes nothing; the harness keeps running. */
 export type BindingResult =
-	| { readonly bound: true; readonly definition: ExtensionDefinition }
+	| { readonly bound: true; readonly definition: ExtensionDefinition; readonly initialization: InitializationHandle }
 	| { readonly bound: false; readonly failures: readonly BindingFailure[] };

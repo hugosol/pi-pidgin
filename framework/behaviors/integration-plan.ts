@@ -74,7 +74,7 @@ export interface IntegrationUsage {
 	readonly prompts?: boolean;
 	/** Whether the definition declares a marker line. */
 	readonly marker?: boolean;
-	/** Whether the implementation declares the one-time initialization slot. */
+	/** Whether the implementation declares the per-entry initialization slot. */
 	readonly initialize?: boolean;
 	/** Whether the implementation declares the one-time cleanup slot. */
 	readonly cleanup?: boolean;

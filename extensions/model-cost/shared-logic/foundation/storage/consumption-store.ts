@@ -60,7 +60,7 @@
  * same document does; a file that could not be read at all is reported as such without pausing it.
  */
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile } from "node:fs/promises";
+import { mkdir, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import type { FeedbackLevel } from "../../../../../framework/interface/feedback";
 import { SafeFileUpdateError, type SafeFileUpdateFailureKind, updateFile } from "../../../../../framework/interface/general/files";
@@ -272,13 +272,24 @@ function emptyActivity(period: ConsumptionPeriod): ConsumptionDocument {
 	};
 }
 
+// An absent root is created only by a writer. Sharing the pending creation preserves the order
+// in which same-process writers can join the document's normal coordination queue.
+const creatingStorage = new Map<string, Promise<unknown>>();
+function createStorageDirectory(directory: string): Promise<unknown> {
+	const pending = creatingStorage.get(directory);
+	if (pending !== undefined) return pending;
+	const creating = mkdir(directory, { recursive: true }).finally(() => { creatingStorage.delete(directory); });
+	creatingStorage.set(directory, creating);
+	return creating;
+}
+
 /**
  * The extension's active consumption document, as one instance of the extension sees it.
  *
  * Construction takes the already-resolved absolute storage root: resolving the declared
  * `storageDir` is the configuration entry's business (`storage-root.ts`), and this class never
- * sees a relative path, a `~` or a working directory. It creates no file and writes nothing until a
- * session's snapshot is committed.
+ * sees a relative path, a `~` or a working directory. Only a business write creates the directory or publishes
+ * a document.
  */
 export class ConsumptionStore {
 	/** The absolute root every file of this extension's data lives under. */
@@ -289,6 +300,7 @@ export class ConsumptionStore {
 	#period: ConsumptionPeriod | undefined;
 	#records = new Map<string, Map<string, SessionRecord>>();
 	#pauseReason: string | undefined;
+	#storageExists = false;
 
 	constructor(storageDirectory: string) {
 		this.storageDirectory = storageDirectory;
@@ -335,19 +347,22 @@ export class ConsumptionStore {
 	 * Load the baseline a normal initialization runs with: the document the file holds now, or a
 	 * fresh period when the root holds no document yet.
 	 *
-	 * The root directory is created when it does not exist, because the framework's file module
-	 * publishes into an existing directory and never creates one — a first save must have a place to
-	 * land. A document that exists but cannot be read, cannot be parsed, or is not this extension's
-	 * schema pauses the instance and is answered with the reason; nothing is written to it, and the
+	 * Loading does not create the root or write anything. A document that exists but cannot be
+	 * read, cannot be parsed, or uses another schema pauses accounting; nothing is written to it, and the
 	 * in-memory baseline is left empty rather than guessed.
 	 */
 	async load(): Promise<BaselineLoad> {
 		let text: string;
 		try {
-			await mkdir(this.storageDirectory, { recursive: true });
 			text = await readFile(this.consumptionFile, "utf8");
+			this.#storageExists = true;
 		} catch (error) {
 			if (isMissingFile(error)) {
+				try {
+					this.#storageExists = (await stat(this.storageDirectory)).isDirectory();
+				} catch (directoryError) {
+					if (!isMissingFile(directoryError)) return this.#pause(`无法读取（${directoryError instanceof Error ? directoryError.message : String(directoryError)}）`);
+				}
 				this.#adoptFresh();
 				return { kind: "fresh" };
 			}
@@ -373,7 +388,7 @@ export class ConsumptionStore {
 	 * process of this one, commits its own sessions into the same document, and an instance that is
 	 * asked to synchronize reads that document and makes it the baseline its read-only answers come
 	 * from. It is deliberately not {@link ConsumptionStore.load}: a load is an initialization, it
-	 * creates the root and treats a root holding no document as a fresh period, and a failure it
+	 * treats a root holding no document as a fresh period, and a failure it
 	 * meets pauses the instance until the next initialization. A synchronization is a read of a
 	 * running instance, so it creates nothing, reads no document as a fresh period, and leaves what
 	 * this instance already holds exactly where it is when the file holds nothing at all.
@@ -490,6 +505,10 @@ export class ConsumptionStore {
 		/** The document the coordinated scope read, which a refusal makes this instance's baseline. */
 		let current: unknown;
 		try {
+			if (!this.#storageExists) {
+				await createStorageDirectory(this.storageDirectory);
+				this.#storageExists = true;
+			}
 			const document = await updateFile<ConsumptionDocument>(
 				this.consumptionFile,
 				read => {
@@ -565,6 +584,10 @@ export class ConsumptionStore {
 		/** The archive this coordinated scope has written, which a failed publish leaves in place. */
 		let archive: string | undefined;
 		try {
+			if (!this.#storageExists) {
+				await createStorageDirectory(this.storageDirectory);
+				this.#storageExists = true;
+			}
 			const document = await updateFile<ConsumptionDocument>(this.consumptionFile, async current => {
 				const read = readConsumptionDocument(current);
 				// A document this instance cannot read is not a period to close: the scope refuses

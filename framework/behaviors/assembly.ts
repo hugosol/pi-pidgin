@@ -11,7 +11,7 @@ import type { BindingResult, HarnessPort } from "../runtime/port";
 import { StateStore } from "../core/state";
 import { createSubagentAccess } from "../core/subagent-access";
 import { bindExtension } from "./binding";
-import { isImplementationDisposed } from "./lifecycle";
+import { inheritInitializationLane, isImplementationDisposed } from "./lifecycle";
 
 /** Internal adapter-facing interface, not an extension authoring entry. */
 export function createAssemblyBinding(
@@ -31,7 +31,9 @@ export function createAssemblyBinding(
 		// Cleanup spends an implementation. A later binding starts a fresh instance rather than
 		// delivering to the resources the previous instance already closed.
 		if (implementation === undefined || isImplementationDisposed(implementation)) {
-			implementation = options.implementation === undefined ? {} : options.implementation(context);
+			const next = options.implementation === undefined ? {} : options.implementation(context);
+			if (implementation !== undefined) inheritInitializationLane(implementation, next);
+			implementation = next;
 		}
 		return implementation;
 	};

@@ -461,14 +461,22 @@ instance rather than delivering to a closed one. An assembly that wants the inst
 creates its adapter once, at module load, as the entrypoints do; that is what makes an ordinary model,
 session, tree or view change harmless.
 
-**Initialization runs once, and the first request waits for it.** The framework calls `initialize` at the
-owner session node — the first session that is its own owner, and therefore the first moment of the process in
-which the extension serves a session that can hold its instance — and the run-initiation hook hands the
-harness the initialization's promise, so the first model request is issued after it settled with the
-contribution planned from the facts as they then stand ([`lifecycle.ts#L66`](../behaviors/lifecycle.ts#L89)).
-A rejection is reported once on the adapter's diagnostic channel and does not fail the request. Later
-requests are not made to wait for work that is already done
-([`lifecycle.ts#L104`](../behaviors/lifecycle.ts#L128)).
+**Initialization is read-only, per entry.** The framework calls `initialize` each time the binding enters an
+Owner. A → B → A creates three lifecycles; navigation without an identity change creates none. The
+extension may read native facts and prepare local resources. It must not register an external effect,
+create a group, persist business data or submit input here. Business commands, startup activation and
+business handlers keep their own authority and are not replayed by initialization.
+
+Register each attempt's resource release with `delivery.onCleanup(release)` before exposing or awaiting
+the resource. Use `delivery.signal` to cancel I/O and do not publish results after it is aborted. The
+framework aborts and releases the scope on failure or exit; it waits for the previous attempt and its
+releases to finish before starting another for the same extension. Successful extensions stay ready
+while other extensions retry. A cleanup failure is diagnosed; it does not prove a remote release.
+
+The shared [configuration file](../config.yaml) sets `initialization.maxRetries` (default 2, excluding
+the first attempt), `initialization.retryDelayMs` (250 ms), and `initialization.timeoutMs` (15,000 ms).
+The one deadline includes attempt execution, cleanup before a retry and retry delays. Retry count or
+time can run out first. Edits take effect on the next process start.
 
 **Startup activation is an intent, and it is not awaited.** An implementation that declares `startup`
 receives one `StartupDelivery` at the process's first owner session start, and only when the selected
@@ -482,19 +490,11 @@ declares nothing here, because the framework's own State rule already applies th
 rejection is reported once on the adapter's diagnostic channel and changes nothing the framework already
 did.
 
-**Cleanup runs once, and then the binding delivers nothing.** The session the instance is *serving* ending —
-`session_end` marked `disposed`, naming that owner — stops this binding's delivery and runs `cleanup` exactly
-once ([`lifecycle.ts#L140`](../behaviors/lifecycle.ts#L140)). An ordinary switch is not that end: it delivers
-`session_end(transferred)` for the session being left and `session_start` for the one taking over, so the same
-business instance keeps serving the session that took over and nothing is cleaned up. The stop is total for
-the extension's own code: its handlers, its run-initiation contributions and the injected implementations of
-its commands are reached no more, because a command registration, once the host holds it, cannot be withdrawn
-either (the framework's own `toggle` path is local State rather than the extension's code and stays reachable).
-A subagent binding never initializes and never delivers that end, so a child's traffic can never tear down the
-CLI's instance, and a disposed instance is never handed out again: a binding that arrives after the cleanup
-builds a new one. A throw or a rejection from either entry is reported once and is not rethrown; nothing the
-framework does here waits for the extension's work, which is what keeps an ending session from being held by a
-remote call.
+**Entry cleanup is distinct from final disposal.** Transfer closes the attempt for the Owner being left;
+the same business instance can serve the next Owner with new resources. Disposal also stops the
+binding's extension handlers, tools and commands and calls its optional `cleanup` once for the business
+instance. A later binding builds a fresh instance. Subagent traffic neither opens nor ends the Owner's
+initialization, and an old attempt cannot mark a new entry ready.
 
 **Handlers may be asynchronous.** A session or round handler may return a promise, and the framework does not
 wait for it: a save or a refresh the extension started must not become a barrier for the events and input that
@@ -1182,9 +1182,15 @@ The factory returns a `BindingResult` ([`port.ts`](../runtime/port.ts)):
 
 ```ts
 type BindingResult =
-  | { readonly bound: true; readonly definition: ExtensionDefinition }
+  | { readonly bound: true; readonly definition: ExtensionDefinition; readonly initialization: InitializationHandle }
   | { readonly bound: false; readonly failures: readonly BindingFailure[] };
 ```
+
+On a bound result, `initialization.wait(ownerKey)` reports `ready`, `failed` (reason and message), or
+`cancelled` for the entry being left. That result concerns only this extension's read-only preparation;
+it neither admits an input nor proves an external registration. `initialization.retry(ownerKey)` begins a
+fresh budget only if that Owner's current entry failed. It joins a pending budget and keeps a successful
+entry intact. It does not replay input or a business operation.
 
 An unbound result carries its `BindingFailure[]`. `BindingFailure`
 ([`port.ts`](../runtime/port.ts)) is a closed union of two kinds:

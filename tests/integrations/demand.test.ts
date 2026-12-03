@@ -567,11 +567,14 @@ export const MISSING = defineExtension({
 			"port:onRound",
 			"port:registerCommand",
 			"framework:session-lifecycle",
-			"delivery:session.feedback.notify",
+			"delivery:session.capability.state.write",
 			"delivery:command.feedback.notify",
+			"delivery:command.canAcceptInput",
 		]) {
 			expect(connectBotIds).toContain(id);
 		}
+		// The session-start idle query comes from the extension's native context, not this delivery.
+		expect(connectBotIds).not.toContain("delivery:session.canAcceptInput");
 	}, 30_000);
 
 	test("accepts an extension directory or a source file without a discovery entry", () => {

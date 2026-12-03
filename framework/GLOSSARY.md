@@ -205,12 +205,12 @@ An extension's declared subscription scopes, event handlers, command handlers an
 _Avoid_: manually duplicated requirements, already-running business instance, arbitrary runtime handler bag
 
 **Implementation factory（实现工厂）**:
-The function one extension's assembly supplies for the harness adapter to call: it is called once the extension's declared configuration was read and validated, is handed those validated values, and returns the implementation — the command implementations, the semantic lifecycle handlers and, optionally, the one-time initialization and cleanup — that the framework connects to the definition's declarations. Building must have no effect of its own: no remote request and no timer, because the binding can still be refused afterwards.
+The function one extension's assembly supplies for the harness adapter to call: it is called once the extension's declared configuration was read and validated, is handed those validated values, and returns the implementation — the command implementations, the semantic lifecycle handlers and, optionally, per-entry initialization and final cleanup — that the framework connects to the definition's declarations. Building must have no effect of its own: no remote request and no timer, because the binding can still be refused afterwards.
 _Avoid_: registration or dependency-injection container, per-session constructor, handler bag assembled at authoring time
 
 **Implementation lifecycle（实现生命周期）**:
-The two entries an implementation may carry and the framework's rules for running them: `initialize` is called at most once per process, at the owner session node, and the first model request waits for it to settle; `cleanup` is called at most once, when the session the instance is *serving* is disposed — an ordinary switch ends the session being left as `transferred` and starts another, moving the served owner without disposing anything — and the binding delivers nothing to the extension afterwards, including through a command the host still holds a registration for. A disposed implementation is spent: a binding that comes after its cleanup builds a new instance instead of reusing the closed one. A refusal that follows a successful factory call runs the same single cleanup, and a subagent binding can neither initialize nor tear down the CLI's instance.
-_Avoid_: per-binding construction, re-initialization per session or round, automatic retry or rollback, hot reload
+The framework-managed lifetimes of an extension's read-only preparation and business instance. Each Owner entry has its own preparation and resources, distinct from startup activation and from final disposal of the business instance.
+_Avoid_: process-once initialization, tree navigation as an entry, retry of business writes
 
 **Parameter setting（参数设置）**:
 An extension subfeature that assigns a supplied value to a parameter; it does not inherently activate or deactivate the extension.
