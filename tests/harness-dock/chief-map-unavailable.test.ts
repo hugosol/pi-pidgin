@@ -18,9 +18,9 @@ for (const host of ["omp", "pi"] as const) {
 			const body = await request.json();
 			requests.push({ route, body });
 			return Response.json({ previewId: "unavailable-map-preview-13", facts: { request: body,
-				bot: { id: input.botId, name: "CSV reviewer", map_file: "review-13.json" }, task: { id: input.managerTaskId },
+				bot: { id: input.botId, name: "CSV reviewer", map_file: "review-13.json" }, task: { id: input.managerTaskId, name: "Approved manager" },
 				cwd: "C:/owned/manager", name: "Owned Map manager", materials: [{ id: "source", zoneId: "accept/materials", path: "C:/owned/materials/corrected.csv" }],
-				map: { file: "review-13.json", zoneBindings: { "accept/node": "C:/owned/node" } }, prompt: input.input,
+				map: { mapTitle: "CSV review", file: "review-13.json", zoneBindings: { "accept/node": "C:/owned/node" } }, prompt: input.input,
 				businessInputs: { userInput: input.input, materials: input.materials } } });
 		} });
 		try {

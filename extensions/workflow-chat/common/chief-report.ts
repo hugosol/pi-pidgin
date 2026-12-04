@@ -20,7 +20,7 @@ export interface ChiefReport {
 const text = (value: unknown): value is string => typeof value === "string" && !!value.trim();
 const strings = (value: unknown): value is string[] => Array.isArray(value) && value.every(item => typeof item === "string");
 
-function isReportBody(value: unknown): value is ChiefReport["body"] {
+export function isReportBody(value: unknown): value is ChiefReport["body"] {
 	if (!value || typeof value !== "object" || Array.isArray(value)) return false;
 	const body = value as Record<string, unknown>;
 	return text(body.background) && text(body.execution) && text(body.summary)

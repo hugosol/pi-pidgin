@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { launchMap } from "../workflow-chat/support/map-launch";
 import { workflowBackend } from "../workflow-chat/support/backend";
 import { nodeDock, toolText } from "../workflow-chat/support/node-dock";
 
@@ -29,7 +30,7 @@ test("P15/P16 actual node report is backend-attributed, saved and retrievable de
 		writeFileSync(join(backend.root.path, "maps/work.json"), JSON.stringify({ title: "Node report interop", description: "not injected", nodes: { A: { title: "A", bot_id: "worker", input: "node input", zone: "test/node", blocked_by: [], output_rule: [{ id: "sample" }] } } }));
 		const managerId = "interop-manager-not-an-owner-key";
 		backend.behavior(managerId, backend.root.path);
-		const started = await backend.post("/api/scheduler/maps/work.json/runs", { managerTaskId: tasks.manager, zone: "test/manager", userInput: "Independent backend report acceptance" });
+		const started = await launchMap(backend.endpoint, "work.json", { managerTaskId: tasks.manager, zone: "test/manager", userInput: "Independent backend report acceptance" });
 		await backend.agentPost("/api/workflow/manager/prepare_inputs", managerId, { fileInputs: [], confirmed: true, reason: "已审阅本场景文本输入，无文件要求" });
 		backend.behavior(nativeId, dock.root.workDir);
 		const dispatched = await backend.agentPost("/api/workflow/manager/dispatch", managerId, { nodes: ["A"] });

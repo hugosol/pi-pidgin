@@ -65,14 +65,16 @@ export async function delegate(requests: WorkflowRequests, params: unknown, deli
 	if (!record(body) || !text(body.previewId) || !record(facts) || !record(facts.request)
 		|| !isDeepStrictEqual({ outputRule: [], ...facts.request }, { ...input, outputRule: outputRule ?? [], chatId: interaction?.chatId })
 		|| !record(facts.bot) || !text(facts.bot.name) || !record(facts.task) || !text(facts.cwd) || !text(facts.name)
-		|| !Array.isArray(facts.materials) || !text(facts.prompt) || (isMap && !record(facts.map))
+		|| !Array.isArray(facts.materials) || !text(facts.prompt) || (isMap && (!record(facts.map) || !text(facts.map.mapTitle) || !text(facts.task.name)))
 		|| !record(facts.businessInputs) || facts.businessInputs.userInput !== input.input) {
 		return workflowToolResult({ isError: true, body: { error: { kind: "protocol", message: "后端未返回与本次真实 Session 和业务参数一致的完整委派预览；未请求批准或启动。" }, response: preview.body } });
 	}
 	const location = escapeControls(`${facts.request.zoneId} (${facts.cwd})`);
+	const mapTarget = isMap && record(facts.map)
+		? `Map：${escapeControls(String(facts.map.mapTitle))}\n管理者 Task：${escapeControls(String(facts.task.name))} (${escapeControls(String(facts.request.managerTaskId))})\n` : "";
 	const result: WorkflowResponse = await requests.postConfirmed(delivery.sessionId, "/api/chief/delegations", { previewId: body.previewId }, {
 		title: "确认 Bot 委派启动",
-		message: `Bot：${escapeControls(facts.bot.name)}\n类型：${isMap ? "Map型·发起流程" : "Task型·发起对话"}\n${isMap ? "管理者执行位置" : "执行位置"}：${location}\n\n业务输入：\n${formatBusinessInputs(facts.businessInputs)}`,
+		message: `Bot：${escapeControls(facts.bot.name)}\n类型：${isMap ? "Map型·发起流程" : "Task型·发起对话"}\n${mapTarget}${isMap ? "管理者执行位置" : "执行位置"}：${location}\n\n业务输入：\n${formatBusinessInputs(facts.businessInputs)}`,
 		includePayload: false,
 	}, signal, delivery.confirm);
 	if (!result.isError && !result.notSent && (!record(result.body) || !text(result.body.id)

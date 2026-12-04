@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { launchMap } from "../workflow-chat/support/map-launch";
 import { workflowBackend } from "../workflow-chat/support/backend";
 import { roleContractDock, type RoleContractDock } from "../workflow-chat/support/role-contract-dock";
 
@@ -33,7 +34,7 @@ for (const host of ["omp", "pi"] as const) test(`${host}: P7/P8/P26 report rejec
 		// External Herdr is controlled in S1; only the node's Session comes from the real host.
 		const manager = "contract-dock-manager";
 		backend.behavior(manager, backend.root.path);
-		const started = await backend.post("/api/scheduler/maps/contract.json/runs", { managerTaskId: tasks.manager, zone: "test/manager", userInput: "Contract dock" });
+		const started = await launchMap(backend.endpoint, "contract.json", { managerTaskId: tasks.manager, zone: "test/manager", userInput: "Contract dock" });
 		await backend.agentPost("/api/workflow/manager/prepare_inputs", manager, { fileInputs: [], confirmed: true, reason: "已审阅本场景文本输入，无文件要求" });
 		writeFileSync(join(backend.root.path, "behavior.json"), JSON.stringify({ native_session: { source: `herdr:${host}`, agent: host, kind: "id", value: nativeId }, native_cwd: dock.root.workDir }));
 		const dispatched = await backend.agentPost("/api/workflow/manager/dispatch", manager, { nodes: ["A"] });

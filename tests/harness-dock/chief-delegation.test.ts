@@ -52,10 +52,10 @@ for (const host of ["omp", "pi"] as const) {
 					"userInput: |\n  Summarize the approved draft\n  Keep the author's wording",
 					'path: "draft.txt"', 'id: "published-summary"',
 				]) expect(dialog.message).toContain(line);
-				if (kind === "map") for (const line of ["clone_request:", 'repositoryUrl: "https://github.com/example/drafts"',
+				if (kind === "map") for (const line of ["Map：Approved Map", "管理者 Task：Approved manager (literal-manager)", "clone_request:", 'repositoryUrl: "https://github.com/example/drafts"',
 					'parentDirectory: "E:/isolated/clones"', "includeAppendix: false", "maxRetries: 0", '- "summary"', '- "appendix"',
 				]) expect(dialog.message).toContain(line);
-				for (const hidden of [work.botId, "literal-manager", "literal-target", "Literal Chat", "Private routing description",
+				for (const hidden of [work.botId, "literal-target", "Literal Chat", "Private routing description",
 					"Fixed business instructions", "E:/isolated/source/", "work/node", "internal-review-map.json", "clone_request.json", "完整 HTTP JSON",
 					"previewId", "chatId", `literal-preview-${kind}`, chatId,
 				]) expect(dialog.message).not.toContain(hidden);
@@ -201,9 +201,9 @@ for (const host of ["omp", "pi"] as const) for (const kind of ["task", "map"] as
 
 function controlledFacts(request: { input: string }, kind: "task" | "map") {
 	return {
-		request, bot: { id: "literal-bot", name: "Draft reviewer" }, task: { id: "literal-target" }, cwd: "E:/isolated/worker",
+		request, bot: { id: "literal-bot", name: "Draft reviewer" }, task: { id: "literal-target", name: "Approved manager" }, cwd: "E:/isolated/worker",
 		name: "Literal Chat", materials: [], prompt: "Fixed internal instructions", businessInputs: { userInput: request.input },
-		...(kind === "map" ? { map: { file: "internal-review-map.json", zoneBindings: { "work/node": "E:/isolated/node" } } } : {}),
+		...(kind === "map" ? { map: { mapTitle: "Approved Map", file: "internal-review-map.json", zoneBindings: { "work/node": "E:/isolated/node" } } } : {}),
 	};
 }
 

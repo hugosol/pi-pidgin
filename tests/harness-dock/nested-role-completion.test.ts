@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { launchMap } from "../workflow-chat/support/map-launch";
 import { workflowBackend } from "../workflow-chat/support/backend";
 import { dualRoleDock } from "../workflow-chat/support/dual-role-dock";
 
@@ -76,7 +77,7 @@ for (const host of ["omp", "pi"] as const) for (const chiefDelegated of [false, 
 			await backend.post("/api/scheduler/bots/save", { id: "outer", revision: null, content: JSON.stringify({ name: "Outer", when: "", description: "", input_rule: "", output_rule: "", map_file: "outer.json" }) });
 			const preview = await backend.agentPost("/api/chief/delegations/preview", "P18-chief", { botId: "outer", managerTaskId: tasks.manager, zoneId: "test/outer", input: "Nested native mechanism", materials: [] });
 			outer = await backend.agentPost("/api/chief/delegations", "P18-chief", { previewId: preview.previewId });
-		} else outer = await backend.post("/api/scheduler/maps/outer.json/runs", { managerTaskId: tasks.manager, zone: "test/outer", userInput: "Nested native mechanism" });
+		} else outer = await launchMap(backend.endpoint, "outer.json", { managerTaskId: tasks.manager, zone: "test/outer", userInput: "Nested native mechanism" });
 		await backend.agentPost("/api/workflow/manager/prepare_inputs", "outer-manager", { fileInputs: [], confirmed: true, reason: "已审阅外层文本输入，无文件要求" });
 		identify(nativeId, dock.root.workDir);
 		const dispatched = await backend.agentPost("/api/workflow/manager/dispatch", "outer-manager", { nodes: ["call"] });

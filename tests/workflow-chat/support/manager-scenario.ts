@@ -1,5 +1,6 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { launchMap } from "./map-launch";
 import { workflowBackend } from "./backend";
 import { type ManagerDock, managerDock } from "./manager-dock";
 import { collectTransport } from "./collect-transport";
@@ -28,7 +29,7 @@ export async function managerScenario(budgets: { requestTimeoutMs?: number; coll
 			C: { title: "C", bot_id: "worker", input: "combine", zone: "test/manager", blocked_by: ["A", "B"] },
 		} }));
 		backend.behavior(managerId, backend.root.path);
-		const started = await backend.post("/api/scheduler/maps/fan-in.json/runs", { managerTaskId: tasks.manager, zone: "test/manager", userInput: "Independent A B C handoff acceptance" });
+		const started = await launchMap(backend.endpoint, "fan-in.json", { managerTaskId: tasks.manager, zone: "test/manager", userInput: "Independent A B C handoff acceptance" });
 		await backend.agentPost("/api/workflow/manager/prepare_inputs", managerId, { fileInputs: [], confirmed: true, reason: "已审阅本场景文本输入，无文件要求" });
 		return { backend, dock, transport, calls, managerId, handoff, runId: started.id,
 			async dispatch(nodeId: string) {

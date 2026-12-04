@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { launchMap } from "./support/map-launch";
 import { workflowBackend } from "./support/backend";
 import { promptDock, providerMessages, roleGuidance } from "./support/prompt-dock";
 
@@ -30,7 +31,7 @@ test("P27 actual role input preserves backend fixed/work sections and adds only 
 		writeFileSync(join(backend.root.path, "bots/input-worker.json"), JSON.stringify({ id: "input-worker", name: "worker", when: "BOT-WHEN-27", description: "BOT-DESCRIPTION-27", input_rule: "BOT-INPUT-RULE-27", output_rule: "BOT-OUTPUT-RULE-27", task_id: tasks.node }));
 		writeFileSync(join(backend.root.path, "maps/input-map.json"), JSON.stringify({ title: "MAP-TITLE-27", description: "FULL-MAP-DOCUMENT-27", nodes: { A: { title: "A handoff", bot_id: "input-worker", input: "NODE-CURRENT-WORK-27\n保持工作内容", zone: "test/node", blocked_by: [] } } }));
 		backend.behavior(managerId, backend.root.path);
-		await backend.post("/api/scheduler/maps/input-map.json/runs", { managerTaskId: tasks.manager, zone: "test/manager", userInput: "RUN-USER-INPUT-27" });
+		await launchMap(backend.endpoint, "input-map.json", { managerTaskId: tasks.manager, zone: "test/manager", userInput: "RUN-USER-INPUT-27" });
 		await backend.agentPost("/api/workflow/manager/prepare_inputs", managerId, { fileInputs: [], confirmed: true, reason: "已审阅本场景文本输入，无文件要求" });
 		backend.behavior(nodeId, node.root.workDir);
 		await backend.agentPost("/api/workflow/manager/dispatch", managerId, { nodes: ["A"] });

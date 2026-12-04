@@ -42,7 +42,7 @@ function scene(peer: (request: Request) => Promise<Response>, scope: ChatScope =
 function previewFacts(request: { input: string }) {
 	return {
 		request,
-		bot: { name: "Draft reviewer" }, task: {}, cwd: "E:/work", name: "Internal launch name",
+		bot: { name: "Draft reviewer" }, task: { name: "Approved manager" }, cwd: "E:/work", name: "Internal launch name",
 		materials: [], prompt: "Fixed internal prompt",
 		businessInputs: { userInput: request.input },
 	};
@@ -77,7 +77,7 @@ test("chief displays complete nested values without executing terminal controls"
 	const testScene = scene(async request => {
 		const body = await request.json();
 		return Response.json({ previewId: "literal-preview", facts: {
-			...previewFacts(body), map: {},
+			...previewFacts(body), map: { mapTitle: "Approved Map" },
 			businessInputs: { userInput: body.input, parameters: {
 				settings: { values: [false, "false", 0, "0", null, "null", "", [], {}, [true], { "odd\x9bkey\n": "kept" }] },
 				instructions: "Line one\n  Line two\tindented",
@@ -90,6 +90,8 @@ test("chief displays complete nested values without executing terminal controls"
 			async ({ message }) => { prompts.push(message); return false; });
 		expect(prompts).toHaveLength(1);
 		const [prompt] = prompts;
+		expect(prompt).toContain("Map：Approved Map");
+		expect(prompt).toContain("管理者 Task：Approved manager (manager)");
 		expect(prompt).toContain([
 			"userInput: |", "  ", "    Keep this indentation", "  Second line\\u001b[2J\\u000dstill here", "  ", "  ",
 			"parameters:", "  settings:", "    values:", "      - false", '      - "false"', "      - 0", '      - "0"',
@@ -116,7 +118,7 @@ for (const kind of ["task", "map"] as const) test(`${kind} approval pins all inp
 			return Response.json({ previewId: `literal-preview-${previews.length}`, facts: {
 				...previewFacts(body), cwd: "E:/original",
 				businessInputs: { userInput: body.input, materials: body.materials },
-				...(kind === "map" ? { map: { zoneBindings: { "work/node": "E:/node" } } } : {}),
+				...(kind === "map" ? { map: { mapTitle: "Approved Map", zoneBindings: { "work/node": "E:/node" } } } : {}),
 			} });
 		}
 		sent.push(body); return Response.json(kind === "map" ? { id: "literal-run", run: { nodes: {} } } : { id: "literal-start", stage: "starting" }, { status: kind === "map" ? 201 : 202 });
@@ -166,7 +168,7 @@ test("chief previews and pins the requested output IDs for Task and Map", async 
 			previewId: "output-preview", facts: {
 				...previewFacts(body),
 				request: substitute ? { ...body, outputRule: [{ id: "unexpected-result" }] } : body,
-				...(body.managerTaskId ? { map: {} } : {}),
+				...(body.managerTaskId ? { map: { mapTitle: "Approved Map" } } : {}),
 				businessInputs: { userInput: body.input, outputRule: body.outputRule },
 			},
 		});
