@@ -1,16 +1,35 @@
 import { expect, test } from "bun:test";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, watch, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { managerScenario } from "../workflow-chat/support/manager-scenario";
 
 // S1/P10/P12: actual loaded manager + backend. The controlled external CLI returns
-// one native identity: A and B receive different Chats; C is dependency-rejected.
+// one distinct native identity per launch: A and B receive different Chats; C is dependency-rejected.
 // A wrapper flattening the batch or discarding effects fails here.
 test("P12 dispatch preserves distinct Chat admissions and prerequisite refusal in one batch", async () => {
-	const scene = await managerScenario();
+	const scene = await managerScenario({ requestTimeoutMs: 8000 });
+	const release = join(scene.backend.root.path, "release-batch-a");
 	try {
-		scene.backend.behavior("batch-native-A", scene.backend.root.path);
-		const batch = await scene.dock.call({ action: "dispatch", nodes: ["A", "C", "B"] });
+		const behavior = join(scene.backend.root.path, "behavior.json");
+		writeFileSync(behavior, JSON.stringify({ native_session: { source: "herdr:omp", agent: "omp", kind: "id", value: "batch-native-A" },
+			native_cwd: scene.backend.root.path, prompt_gate: { match: "Node ID: A", wait_for_file: release, timeout_ms: 5000 } }));
+		const calls = join(scene.backend.root.path, "calls.jsonl");
+		const arrived = Promise.withResolvers<void>();
+		const deadline = AbortSignal.timeout(5000);
+		deadline.addEventListener("abort", () => arrived.reject(new Error("Node A never reached the owned input gate")), { once: true });
+		const changes = watch(calls, () => {
+			if (readFileSync(calls, "utf8").includes("Node ID: A")) arrived.resolve();
+		});
+		changes.on("error", arrived.reject);
+		const changeIdentity = arrived.promise.then(() => scene.backend.behavior("batch-native-B", scene.backend.root.path))
+			.finally(() => { changes.close(); writeFileSync(release, "release"); });
+		const [request, changed] = await Promise.allSettled([
+			scene.dock.call({ action: "dispatch", nodes: ["A", "C", "B"] }), changeIdentity,
+		]);
+		if (changed.status === "rejected") throw changed.reason;
+		if (request.status === "rejected") throw request.reason;
+		const batch = request.value;
+		expect(batch).toHaveProperty("results");
 		expect(batch.results.map((item: { status: string }) => item.status)).toEqual(["running", "rejected", "running"]);
 		expect(batch.results[0].nodeId).toBe("A");
 		expect(batch.results[0].effects).toMatchObject({ agentStarted: true, inputSubmitted: true, associationSaved: true });
@@ -21,8 +40,8 @@ test("P12 dispatch preserves distinct Chat admissions and prerequisite refusal i
 		const secondChat = batch.snapshot.nodes.B.execution.chat.chatId;
 		expect(firstChat).not.toBe(secondChat);
 		const history = await fetch(`${scene.backend.endpoint}/api/chats/history`).then(response => response.json());
-		for (const chatId of [firstChat, secondChat]) {
-			expect(history.sessions.find((entry: { chatId: string }) => entry.chatId === chatId)?.records).toContainEqual(expect.objectContaining({ sessionId: "batch-native-A" }));
+		for (const [chatId, sessionId] of [[firstChat, "batch-native-A"], [secondChat, "batch-native-B"]]) {
+			expect(history.sessions.find((entry: { chatId: string }) => entry.chatId === chatId)?.records).toContainEqual(expect.objectContaining({ sessionId }));
 		}
 		expect((await scene.detail()).run).toEqual(batch.snapshot);
 		const before = readFileSync(join(scene.backend.root.path, "calls.jsonl"), "utf8");
@@ -133,14 +152,20 @@ test("P14 reconciliation preserves uncertain then absence and verifies created o
 		writeFileSync(join(scene.backend.root.path, "behavior.json"), JSON.stringify({ native_session: { source: "herdr:omp", agent: "omp", kind: "id" } }));
 		const unknown = await scene.dock.call({ action: "dispatch", nodes: ["B"] });
 		expect(unknown.results[0]).toMatchObject({ status: "failed", failure: { stage: "identity" }, effects: { agentStarted: true } });
-		const original = unknown.snapshot.nodes.B.execution;
 		const unverified = await scene.dock.call({ action: "reconcile_dispatch", nodeId: "B", finding: "created", reason: "已查看原目标，身份读取仍不可用" });
 		expect(unverified.code).toBe("dispatch-chat-unverified");
 		expect((await scene.detail()).run).toEqual(unknown.snapshot);
-		scene.backend.behavior("reconciled-original-B", scene.backend.root.path);
+		const nativeId = "reconciled-original-A";
+		writeFileSync(join(scene.backend.root.path, "behavior.json"), JSON.stringify({
+			fail_agent_get_on_read: 4, native_session: { source: "herdr:omp", agent: "omp", kind: "id", value: nativeId }, native_cwd: scene.backend.root.path,
+		}));
+		const admitted = await scene.dock.call({ action: "dispatch", nodes: ["A"] });
+		const admittedChat = scene.backend.chatId(nativeId);
+		expect(admitted.results[0]).toMatchObject({ status: "failed", failure: { stage: "identity" }, effects: { chatId: admittedChat, inputAttempted: false } });
+		const admittedExecution = admitted.snapshot.nodes.A.execution;
 		const before = readFileSync(join(scene.backend.root.path, "calls.jsonl"), "utf8").trim().split("\n");
-		const created = await scene.dock.call({ action: "reconcile_dispatch", nodeId: "B", finding: "created", reason: "人工已定位原 agent，确认原 Chat 可跟踪" });
-		expect(created).toMatchObject({ changed: true, snapshot: { nodes: { B: { status: "running", failure: null, execution: { id: original.id, taskId: original.taskId, zone: original.zone, chat: { sessionId: "reconciled-original-B", agentName: unknown.results[0].effects.agentName } } } } } });
+		const created = await scene.dock.call({ action: "reconcile_dispatch", nodeId: "A", finding: "created", reason: "人工已定位原 agent，确认原 Chat 可跟踪" });
+		expect(created).toMatchObject({ changed: true, snapshot: { nodes: { A: { status: "running", failure: null, execution: { id: admittedExecution.id, taskId: admittedExecution.taskId, zone: admittedExecution.zone, chat: { chatId: admittedChat, agentName: admitted.results[0].effects.agentName } } } } } });
 		expect((await scene.detail()).run).toEqual(created.snapshot);
 		const after = readFileSync(join(scene.backend.root.path, "calls.jsonl"), "utf8").trim().split("\n");
 		expect(after.slice(0, before.length)).toEqual(before);
