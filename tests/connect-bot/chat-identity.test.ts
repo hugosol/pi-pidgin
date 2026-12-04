@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import connectBotAuto from "../../entrypoints/omp-auto/connect-bot";
 import connectBotManual from "../../entrypoints/omp/connect-bot";
 import connectBotPi from "../../entrypoints/pi-auto/connect-bot";
+import { nativeSessionScope } from "../../framework/behaviors/input-readiness";
 import { currentChatConnection } from "../../extensions/chat-connection";
 import type { PiExtensionApi, PiExtensionContext } from "../../adapters/pi";
 import { boundPiSurface } from "../framework/support/pi-surface-double";
@@ -41,7 +42,7 @@ test("session-identity-fork-groups P02/P09/P58: Pi reconnects on switching to an
 	try {
 		await second.sessionStarts(fork, "resume");
 		await expect(observations.nextState).resolves.toBeUndefined();
-		expect(currentChatConnection()?.sessionId).toBe(fork.sessionId);
+		expect(currentChatConnection(nativeSessionScope(second.contextOf(fork).sessionManager), fork.sessionId)?.sessionId).toBe(fork.sessionId);
 		const registrations = observations.events.filter(event => event.kind === "register");
 		expect(registrations).toHaveLength(2);
 		expect(registrations[1]).toMatchObject({
@@ -93,22 +94,22 @@ test("session-identity-fork-groups P24/P30/P47: managed admission uses launch pr
 		host.startSession(ctx);
 		await observations.firstState;
 		expect(observations.events.find(event => event.kind === "register")).toEqual({
-			kind: "register", sessionId: "resume-native", data: { agentType: "omp", cwd: "E:/owned/resume", pid: process.pid,
+			kind: "register", sessionId: "resume-native", data: { agentType: "omp", cwd: "E:/owned/resume", pid: process.pid, business: false,
 				sessionFile: "E:/owned/resume/history.jsonl", forkSources: [{ kind: "unknown", sessionId: "resume-native", reason: "unreadable" }], launch: { launchId: "toolkit-owned-launch", targetId: "toolkit-owned-target" } },
 		});
-		const old = currentChatConnection();
+		const old = currentChatConnection(nativeSessionScope(ctx.sessionManager), "resume-native");
 		expect(old?.chatId).toBe("persistent-chat");
 		host.run("connect-bot", "", ctx);
 		const disconnected = host.nextNotification();
 		host.run("connect-bot", "off", ctx);
-		expect(currentChatConnection()).toBeUndefined();
+		expect(currentChatConnection(nativeSessionScope(ctx.sessionManager), "resume-native")).toBeUndefined();
 		expect(old?.signal.aborted).toBe(true);
 		await observations.unregistered;
 		await disconnected;
 		host.run("connect-bot", "", ctx);
 		await observations.nextState;
-		expect(currentChatConnection()?.chatId).toBe("persistent-chat");
-		expect(currentChatConnection()).not.toBe(old);
+		expect(currentChatConnection(nativeSessionScope(ctx.sessionManager), "resume-native")?.chatId).toBe("persistent-chat");
+		expect(currentChatConnection(nativeSessionScope(ctx.sessionManager), "resume-native")).not.toBe(old);
 		expect(JSON.stringify(host.notifications)).not.toContain("token-1");
 		expect(host.appended).toEqual([]);
 		const registers = observations.events.filter(event => event.kind === "register");
@@ -153,7 +154,7 @@ test("session-identity-fork-groups P58: an explicit retry submits newly proven f
 		const refused = host.nextNotification();
 		host.run("connect-bot", "", native);
 		expect(await refused).toContain("未确定 Chat 分组");
-		expect(currentChatConnection()).toBeUndefined();
+		expect(currentChatConnection(nativeSessionScope(native.sessionManager), "leaf")).toBeUndefined();
 		expect(registrations).toEqual([expect.objectContaining({ forkSources: [{ kind: "unknown", sessionId: "leaf", reason: "unreadable" }] })]);
 		parent = "root-of-leaf";
 		const admitted = host.nextNotification();
@@ -163,7 +164,7 @@ test("session-identity-fork-groups P58: an explicit retry submits newly proven f
 		expect(registrations[1]).toMatchObject({ forkSources: [
 			{ kind: "fork", sessionId: "leaf", parentSessionId: "root-of-leaf" }, { kind: "root", sessionId: "root-of-leaf" },
 		] });
-		expect(currentChatConnection()?.chatId).toBe("recovered-group");
+		expect(currentChatConnection(nativeSessionScope(native.sessionManager), "leaf")?.chatId).toBe("recovered-group");
 	} finally { host.shutdown(native); }
 });
 
@@ -218,16 +219,16 @@ test("session-identity-fork-groups P30/P58: Pi replacement reuses Chat with fres
 	const fork = { sessionId: "pi-fork-native", idle: true, pending: false };
 	first.sessionStarts(original, "startup");
 	await observations.firstState;
-	const authority = currentChatConnection();
+	const authority = currentChatConnection(nativeSessionScope(first.contextOf(original).sessionManager), original.sessionId);
 	expect(authority?.chatId).toBe("persistent-chat");
 	await first.sessionShutsDown(original, "fork");
 	const second = piRuntime();
 	try {
 		second.sessionStarts(fork, "fork");
 		await observations.nextState;
-		expect(currentChatConnection()).not.toBe(authority);
-		expect(currentChatConnection()?.sessionId).toBe("pi-fork-native");
-		expect(currentChatConnection()?.chatId).toBe("persistent-chat");
+		const replacement = currentChatConnection(nativeSessionScope(second.contextOf(fork).sessionManager), fork.sessionId);
+		expect(replacement).not.toBe(authority);
+		expect(replacement?.chatId).toBe("persistent-chat");
 		expect(authority?.signal.aborted).toBe(true);
 		expect(second.widgets[second.widgets.length - 1]?.content).toEqual(["◐ connectBot"]);
 		expect(observations.events.map(event => [event.kind, event.sessionId ?? event.chatId])).toEqual([
@@ -237,5 +238,5 @@ test("session-identity-fork-groups P30/P58: Pi replacement reuses Chat with fres
 	} finally {
 		await second.sessionShutsDown(fork, "quit");
 	}
-	expect(currentChatConnection()).toBeUndefined();
+	expect(currentChatConnection(nativeSessionScope(second.contextOf(fork).sessionManager), fork.sessionId)).toBeUndefined();
 });

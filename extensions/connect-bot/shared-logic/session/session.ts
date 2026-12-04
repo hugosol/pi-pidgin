@@ -59,25 +59,21 @@ export interface BotSession {
 }
 
 /**
- * The armed owners of this process, keyed by the owner key the framework resolved.
+ * The active effects for each live binding. The binding keeps its exact record; different native runtimes may report the same owner key.
  *
  * It is process-scoped like the framework's own State store, so the record an arm created is
  * the one a later boundary finds; a session that never armed has no record and no entry is
  * invented for it.
  */
-class BotSessionStore {
-	#current: BotSession | undefined;
-
-	get current(): BotSession | undefined { return this.#current; }
-
-	record(session: BotSession): void { this.#current = session; }
-
+class BotSessionStore extends Set<BotSession> {
 	get(ownerKey: string): BotSession | undefined {
-		return this.#current?.ownerKey === ownerKey ? this.#current : undefined;
-	}
-
-	clear(ownerKey: string): void {
-		if (this.#current?.ownerKey === ownerKey) this.#current = undefined;
+		let found;
+		for (const session of this) {
+			if (session.ownerKey !== ownerKey) continue;
+			if (found) return undefined;
+			found = session;
+		}
+		return found;
 	}
 }
 
@@ -99,10 +95,8 @@ export const botSessions = (processScope[STORE] ??= new BotSessionStore());
  * Stopping an owner that never armed is a no-op: there is no timer to cancel, no queue to drop
  * and no entry invented for one.
  */
-export function stopLocalEffects(ownerKey: string): void {
-	const session = botSessions.get(ownerKey);
-	if (session === undefined) return;
-	botSessions.clear(ownerKey);
+export function stopLocalEffects(session: BotSession | undefined): void {
+	if (!session || !botSessions.delete(session)) return;
 	session.closeConnection();
 	session.heartbeat?.();
 	session.outbox.stop();

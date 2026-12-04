@@ -31,10 +31,10 @@ import { defineImplementation } from "../../../framework/interface";
 import { createConnectBotCommand, type ConnectBotActivation } from "../shared-logic/command/command";
 import { CONNECT_BOT } from "../definition";
 import type { ManagedTimers } from "../shared-logic/managed-timer";
+import type { InputReadinessHandle } from "../../../framework/interface";
 import { PanelRegistrations, type LaunchAdmission, type ReleaseResult } from "../shared-logic/panel/registration";
 import { LaunchReports } from "../shared-logic/panel/launch-reports";
 import type { SessionFacts } from "../shared-logic/session/session";
-import { applyRoundEdge } from "../shared-logic/session/state-machine";
 import { EXTENSION_REPOSITORY_ROOT, connectBotStartupMode } from "./startup-modes";
 
 /**
@@ -205,7 +205,7 @@ export function connectBotOmp(startupPolicy: string, entrypoint?: string): (pi: 
 		const mode = connectBotStartupMode(entrypoint);
 		if (mode === "skip") return;
 		const observed = observeSessionContext(pi);
-		let readiness: { retry(): void; close(): void } | undefined;
+		let readiness: InputReadinessHandle | undefined;
 		const implementation = defineImplementation<{
 			readonly registrations: PanelRegistrations;
 			readonly launch: LaunchReports;
@@ -224,6 +224,7 @@ export function connectBotOmp(startupPolicy: string, entrypoint?: string): (pi: 
 					{
 						sessionFacts: () => sessionFactsOf(observed.current()),
 						readSource: context.session.forkSource,
+						roleTools: sessionId => readiness?.roleTools(sessionId),
 						managedTimers: () => managedTimersOf(observed.current()),
 					},
 					registrations,
@@ -267,12 +268,12 @@ export function connectBotOmp(startupPolicy: string, entrypoint?: string): (pi: 
 							state.launch.ended(delivery);
 							state.registrations.ownerEnded(delivery);
 						},
-						round_start: (_state, delivery) => applyRoundEdge(delivery.owner, "round_start"),
-						round_end: (_state, delivery) => applyRoundEdge(delivery.owner, "round_end"),
+						round_start: (state, delivery) => state.registrations.roundEdge(delivery.owner, "round_start"),
+						round_end: (state, delivery) => state.registrations.roundEdge(delivery.owner, "round_end"),
 					},
 				},
 			],
-			inputReadiness: { stage: "admission", wait: (state, delivery) => state.registrations.waitForInput(delivery.session.sessionId, delivery.signal) },
+			inputReadiness: { stage: "admission", wait: (state, delivery) => state.registrations.waitForInput(delivery.session.sessionId, delivery.signal, readiness?.roleTools(delivery.session.sessionId)) },
 			commands: {
 				"connect-bot": {
 					run: (state, directive, delivery) => {

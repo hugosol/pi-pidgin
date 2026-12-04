@@ -28,7 +28,7 @@ import type {
 } from "../interface/session";
 import type { DeclaredValueSeam, OwnerCapabilityHandle, OwnerReference } from "../interface/state";
 import type { SubagentIntegration } from "../interface/subagent";
-import type { ExtensionImplementation } from "../interface/details/implementation";
+import type { ExtensionImplementation, InputReadinessHandle } from "../interface/details/implementation";
 import type { ConfigurationViolation } from "../core/violations";
 
 /** A materialized tool bound to the implementation's one state and lifetime. */
@@ -838,5 +838,5 @@ export interface InitializationHandle {
 /** An unbound extension contributes nothing; the harness keeps running. */
 export type BindingResult =
 	| { readonly bound: true; readonly definition: ExtensionDefinition; readonly initialization: InitializationHandle;
-		readonly inputReadiness: { retry(): void; close(): void } }
+		readonly inputReadiness: InputReadinessHandle }
 	| { readonly bound: false; readonly failures: readonly BindingFailure[] };

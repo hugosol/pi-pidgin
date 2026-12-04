@@ -1,6 +1,5 @@
 import { setTimeout as delay } from "node:timers/promises";
 import type { InputReadinessDelivery, InputReadinessResult } from "../../../framework/interface";
-import { currentChatConnection } from "../../chat-connection";
 import type { WorkflowRequests } from "./requests";
 
 type Role = "chief" | "manager" | "node" | "delegated";
@@ -39,8 +38,8 @@ const ROLE_ROUTES = { chief: "/api/chief/qualify", manager: "/api/workflow/manag
 
 export async function waitForRole(requests: WorkflowRequests, role: Role, delivery: InputReadinessDelivery): Promise<InputReadinessResult> {
 	const sessionId = delivery.session.sessionId;
-	const connection = currentChatConnection();
-	if (connection?.sessionId !== sessionId || connection.roleReadiness === "transport-only") return true;
+	const connection = requests.businessConnection(sessionId);
+	if (!connection || connection.roleReadiness === "transport-only") return true;
 	const signal = AbortSignal.any([delivery.signal, connection.signal]);
 	while (!signal.aborted) {
 		const result = role === "delegated"

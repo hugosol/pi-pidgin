@@ -8,7 +8,7 @@ import { portDouble } from "../../framework/support/harness-port-double";
 let fixtureId = 0;
 
 /** Real framework configuration and Session observations, without any native tool schema. */
-export function businessRoles(endpoint: string, admission: "fixture" | "connect-bot" = "fixture") {
+export function businessRoles(endpoint: string, native?: { readonly scope: object; readonly sessionId: string }) {
 	const port = portDouble();
 	let requests: WorkflowRequests | undefined;
 	const binding = port.bind(defineExtension({
@@ -23,14 +23,15 @@ export function businessRoles(endpoint: string, admission: "fixture" | "connect-
 		},
 	});
 	if (!binding.bound || !requests) throw new Error(`Business fixture binding failed: ${port.diagnostics.join("; ")}`);
-	const sessionId = "business-native-session";
+	const sessionId = native?.sessionId ?? "business-native-session";
+	const nativeScope = native?.scope ?? {};
 	port.deliverSession({ kind: "owner", key: "main:workflow-business" }, {
 		session: { sessionId, kind: "main", unavailable: [] },
 	});
 	const lifetime = new AbortController();
-	requests.enter(sessionId, lifetime.signal);
+	requests.enter(nativeScope, sessionId, lifetime.signal);
 	const chatId = "business-chat";
-	const authority = admission === "fixture" ? openChatConnection(sessionId, chatCredentials(chatId, "business-test-token"), "transport-only") : undefined;
+	const authority = native ? undefined : openChatConnection(nativeScope, sessionId, chatCredentials(chatId, "business-test-token"), { business: true, roleReadiness: "transport-only" });
 	return {
 		sessionId, chatId,
 		manager: new ManagerActions(requests),

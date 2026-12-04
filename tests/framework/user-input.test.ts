@@ -338,7 +338,7 @@ test.each(["initialization", "admission", "role"] as const)("session-identity-fo
 			binding.inputReadiness[action]();
 			expect(await old).toEqual({ handled: true });
 			expect(host.notices).toEqual([expect.stringContaining(`readiness ${action}`)]);
-			if (action === "retry") release.resolve();
+			if (action === "retry" || phase === "initialization") release.resolve();
 			expect(await host.submit()).toBeUndefined();
 		} finally {
 			release.resolve();

@@ -26,12 +26,12 @@ function notDispatched(kind: keyof typeof localMessages): WorkflowResponse {
 /** Business-neutral requests use the framework's attempt lifetime for the entered Session. */
 export class WorkflowRequests {
 	readonly #context: ImplementationContext;
-	#entry: { readonly sessionId: string; readonly signal: AbortSignal } | undefined;
+	#entry: { readonly nativeScope: object; readonly sessionId: string; readonly signal: AbortSignal } | undefined;
 
 	constructor(context: ImplementationContext) { this.#context = context; }
 
-	enter(sessionId: string, signal: AbortSignal): void {
-		const entry = { sessionId, signal };
+	enter(nativeScope: object, sessionId: string, signal: AbortSignal): void {
+		const entry = { nativeScope, sessionId, signal };
 		this.#entry = entry;
 		signal.addEventListener("abort", () => {
 			if (this.#entry === entry) this.#entry = undefined;
@@ -62,10 +62,16 @@ export class WorkflowRequests {
 		return notDispatched(this.#nativeLifetime(sessionId) ? "chat-unavailable" : "session-unavailable");
 	}
 
+	businessConnection(sessionId: string) {
+		const entry = this.#entry;
+		const connection = entry?.sessionId === sessionId ? currentChatConnection(entry.nativeScope, sessionId) : undefined;
+		return connection?.business ? connection : undefined;
+	}
+
 	#prepare(sessionId: string, signal?: AbortSignal) {
 		const lifetime = this.#nativeLifetime(sessionId);
-		const connection = currentChatConnection();
-		if (!lifetime || connection?.sessionId !== sessionId) return undefined;
+		const connection = this.businessConnection(sessionId);
+		if (!lifetime || !connection) return undefined;
 		return {
 			connection,
 			signal: AbortSignal.any(signal ? [signal, lifetime, connection.signal] : [lifetime, connection.signal]),

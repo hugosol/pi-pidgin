@@ -232,7 +232,7 @@ test("installed Pi releases managed admission before registering the replacement
 			const identity = await run.until("production launch identity", () => messages.find(message => message.kind === "launch_identity"));
 			const ready = await run.until("production launch ready", () => messages.find(message => message.kind === "launch_ready"));
 			const registration = await run.until("held managed registration", () => messages.find(message => message.kind === "register"));
-			expect(registration.data).toMatchObject({ launch });
+			expect(registration.data).toMatchObject({ launch, business: false });
 			expect(messages.some(message => message.kind === "state")).toBe(false);
 			releaseRegistration.resolve();
 			await run.until("registered Chat state", () => authenticated.find(event => event.kind === "state" && event.chatId === "pi-chat-1"));
@@ -272,6 +272,10 @@ test("installed Pi releases managed admission before registering the replacement
 			expect(next?.sessionId).toBe(disconnectedOwner.session);
 			expect(next?.data).not.toHaveProperty("launch");
 			expect(JSON.stringify(capture.requests())).not.toContain("pi-test-token-1");
+			await panel.stop(true);
+			const afterStop = "pi-ordinary-input-after-panel-stop";
+			run.type(`${afterStop}\r`);
+			await run.until("ordinary provider request after panel stops", () => capture.requests().find(request => request.raw.includes(afterStop)));
 		} finally {
 			releaseRegistration.resolve();
 			const exit = await run.close();

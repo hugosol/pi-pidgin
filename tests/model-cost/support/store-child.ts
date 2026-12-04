@@ -240,6 +240,7 @@ if (plan.requireUserHome !== undefined && userHomeDirectory !== plan.requireUser
 		});
 		const lifetime = new AbortController();
 		const load = await runtime.initialize({
+			nativeScope: {},
 			owner: { kind: "owner", key: "store-child" },
 			session: { sessionId: "store-child", kind: "main", unavailable: [] },
 			signal: lifetime.signal,

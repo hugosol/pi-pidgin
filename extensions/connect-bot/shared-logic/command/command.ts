@@ -26,7 +26,7 @@ import type {
 	RecognizedDirective,
 } from "../../../../framework/interface/command";
 import type { SessionCapability } from "../../../../framework/interface/session";
-import type { StartupDelivery } from "../../../../framework/interface";
+import type { SessionRoleTools, StartupDelivery } from "../../../../framework/interface";
 import { publishFeedback } from "../feedback";
 import { commandGate } from "./guard";
 import type { ManagedTimers } from "../managed-timer";
@@ -44,6 +44,7 @@ export interface ConnectBotHarness {
 	 */
 	readonly sessionFacts: () => SessionFacts;
 	readonly readSource: SessionCapability["forkSource"];
+	readonly roleTools: (sessionId: string) => SessionRoleTools | undefined;
 	/**
 	 * The managed timer surface of this invocation, as the harness provides it.
 	 *
@@ -138,7 +139,7 @@ export function createConnectBotCommand(
 		const gate = admit(delivery);
 		if (!gate.allowed) return;
 		registrations.activate(
-			{ feedback: delivery.feedback, capability: delivery.capability, canAcceptInput: session.canAcceptInput, readSource: harness.readSource, ...(session.launch ? { launch: session.launch } : {}) },
+			{ feedback: delivery.feedback, capability: delivery.capability, canAcceptInput: session.canAcceptInput, readSource: harness.readSource, roleTools: () => harness.roleTools(session.sessionFacts.sessionId), ...(session.launch ? { launch: session.launch } : {}) },
 			gate.ownerKey,
 			session.sessionFacts,
 			session.managedTimers,

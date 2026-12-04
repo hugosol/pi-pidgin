@@ -15,7 +15,7 @@ export function createChiefImplementation() {
 				requests = new WorkflowRequests(context);
 				return { requests };
 			},
-			initialize: (state, delivery) => state.requests.enter(delivery.session.sessionId, delivery.signal),
+			initialize: (state, delivery) => state.requests.enter(delivery.nativeScope, delivery.session.sessionId, delivery.signal),
 			inputReadiness: { stage: "role", wait: (state, delivery) => waitForRole(state.requests, "chief", delivery) },
 			tools: CHIEF_TOOLS,
 		}),

@@ -254,7 +254,7 @@ describe("another identity takes the session's place (E13, P34, P15)", () => {
 			seen.push(event);
 			if (event.kind === "register") return event.sessionId === "competing-root"
 				? panelAnswer(200, registered(1, "occupied-group"))
-				: panelAnswer(409, { code: "chat-occupied" });
+				: panelAnswer(409, { code: "session-occupied" });
 			return panelAnswer(200, { outcome: "accepted" });
 		});
 		Object.assign(host.api.pi!, {

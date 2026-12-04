@@ -18,6 +18,9 @@ const OFFSET_EXACT: Record<string, true> = {
 	XDG_STATE_HOME: true,
 	XDG_CACHE_HOME: true,
 	PI_CODING_AGENT_DIR: true,
+	HERDR_BOT_LAUNCH_ID: true,
+	HERDR_BOT_LAUNCH_TARGET_ID: true,
+	HERDR_BOT_CONNECT_BOT_ENTRYPOINT: true,
 };
 
 /** Namespaces whose members always redirect harness resolution. */

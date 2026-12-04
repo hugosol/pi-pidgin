@@ -22,7 +22,6 @@
  * baseline counted — while the notice and the stop around it are the extension's own effects.
  * This module names no harness and reaches no native API.
  */
-import type { OwnerCapabilityHandle } from "../../../../framework/interface/state";
 import { disarmLocally } from "./disarm";
 import { publishFeedback } from "../feedback";
 import type { PushResultObserver } from "./outbox";
@@ -103,7 +102,7 @@ export function pushResultObserver(readSession: () => BotSession): PushResultObs
 		const code = outcome && eventRejection(outcome);
 		if (code === "chat-offline") return;
 		if (code === "invalid-chat-credentials") {
-			disarmLocally(session.capability.state, session.ownerKey);
+			disarmLocally(session.capability.state, session);
 			publishFeedback(session.capability.feedback, { trigger: "connection-revoked" });
 			return;
 		}
@@ -116,7 +115,7 @@ export function pushResultObserver(readSession: () => BotSession): PushResultObs
 		// outage announced once, the exhausted budget announcing the end of the connection, or
 		// nothing at all — is decided in one place (`./feedback`).
 		if (action === "notify-disarm") {
-			autoDisarm(session.ownerKey, session.capability);
+			autoDisarm(session);
 		} else {
 			publishFeedback(session.capability.feedback, { trigger: "push-failure", action });
 		}
@@ -133,7 +132,7 @@ export function pushResultObserver(readSession: () => BotSession): PushResultObs
  * panel: an auto-disarm leaves the row to the panel's own 30s expiry, exactly as a session that
  * simply goes away does.
  */
-function autoDisarm(ownerKey: string, capability: OwnerCapabilityHandle): void {
-	disarmLocally(capability.state, ownerKey);
-	publishFeedback(capability.feedback, { trigger: "push-failure", action: "notify-disarm" });
+function autoDisarm(session: BotSession): void {
+	disarmLocally(session.capability.state, session);
+	publishFeedback(session.capability.feedback, { trigger: "push-failure", action: "notify-disarm" });
 }

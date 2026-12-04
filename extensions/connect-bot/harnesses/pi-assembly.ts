@@ -6,10 +6,10 @@ import type { DirectedCommandImplementation } from "../../../framework/interface
 import { CONNECT_BOT } from "../definition";
 import { createConnectBotCommand, type ConnectBotActivation } from "../shared-logic/command/command";
 import type { ManagedTimers } from "../shared-logic/managed-timer";
+import type { InputReadinessHandle } from "../../../framework/interface";
 import { PanelRegistrations, type LaunchAdmission, type ReleaseResult } from "../shared-logic/panel/registration";
 import { LaunchReports } from "../shared-logic/panel/launch-reports";
 import type { SessionFacts } from "../shared-logic/session/session";
-import { applyRoundEdge } from "../shared-logic/session/state-machine";
 import { EXTENSION_REPOSITORY_ROOT, connectBotStartupMode } from "./startup-modes";
 
 /** Pi's native context also publishes the working directory and model display name. */
@@ -63,7 +63,7 @@ export function connectBotPi(startupPolicy: string, entrypoint?: string): (pi: P
 		const mode = connectBotStartupMode(entrypoint);
 		if (mode === "skip") return;
 		const observed = observeSessionContext(pi);
-		let readiness: { retry(): void; close(): void } | undefined;
+		let readiness: InputReadinessHandle | undefined;
 		const managedTimers: ManagedTimers = {
 			every: (intervalMs, callback) => {
 				const timer = setInterval(callback, intervalMs).unref();
@@ -83,6 +83,7 @@ export function connectBotPi(startupPolicy: string, entrypoint?: string): (pi: P
 				const command = createConnectBotCommand({
 					sessionFacts: () => sessionFactsOf(observed.current()),
 					readSource: context.session.forkSource,
+					roleTools: sessionId => readiness?.roleTools(sessionId),
 					managedTimers: () => managedTimers,
 				}, registrations);
 				return {
@@ -122,11 +123,11 @@ export function connectBotPi(startupPolicy: string, entrypoint?: string): (pi: P
 						state.registrations.ownerEnded(delivery);
 						if (state.registrations.transferring) processScope[TRANSFER] = state.registrations;
 					},
-					round_start: (_state, delivery) => applyRoundEdge(delivery.owner, "round_start"),
-					round_end: (_state, delivery) => applyRoundEdge(delivery.owner, "round_end"),
+					round_start: (state, delivery) => state.registrations.roundEdge(delivery.owner, "round_start"),
+					round_end: (state, delivery) => state.registrations.roundEdge(delivery.owner, "round_end"),
 				},
 			}],
-			inputReadiness: { stage: "admission", wait: (state, delivery) => state.registrations.waitForInput(delivery.session.sessionId, delivery.signal) },
+			inputReadiness: { stage: "admission", wait: (state, delivery) => state.registrations.waitForInput(delivery.session.sessionId, delivery.signal, readiness?.roleTools(delivery.session.sessionId)) },
 			commands: {
 				"connect-bot": {
 					run: (state, directive, delivery) => {

@@ -197,7 +197,7 @@ setPanelRequestForTest(async (url: string, options: HttpRequestOptions = {}): Pr
 		proxy: options.proxy ?? false,
 		requestBody: options.body ?? "",
 		stateWhenSent: {
-			armed: botSessions.current !== undefined,
+			armed: botSessions.size !== 0,
 			beatsRunning: double.timers.filter(timer => !timer.cancelled).length,
 		},
 	};
@@ -450,7 +450,7 @@ const report: ProbeReport = {
 	notifications: [...double.notifications],
 	notificationLevels: [...double.notificationLevels],
 	markerShown: double.widgets[double.widgets.length - 1]?.lines !== undefined,
-	armed: botSessions.current !== undefined,
+	armed: botSessions.size !== 0,
 	sent,
 };
 process.stdout.write(`${JSON.stringify(report)}\n`, () => process.exit(0));

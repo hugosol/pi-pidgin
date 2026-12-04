@@ -482,7 +482,10 @@ time can run out first. Edits take effect on the next process start.
 budget (`inputReadinessTimeoutMs`, default 15,000 ms, maximum 25,000 ms). It joins read-only
 initialization, then the declared `inputReadiness` stages: `admission` waits for current business
 qualification, and `role` reads applicable role facts for that qualification. A successful check can
-return `validWhile` and request-only `systemContext`. The framework drops this context on native
+return `validWhile` and request-only `systemContext`. A binding with registered tools and a
+`role` check contributes to the current native entry’s role-tool observation; that fact is not
+role authorization. Joining or leaving that entry invalidates previous readiness. Closing external
+checks does not skip the entry’s initialization. The framework drops role context on native
 transfer, retry, close or lease invalidation. It does not append it to history. Hooks must honor their
 abort signal; they must not replay business input or run a model. Failure, timeout or native transfer
 returns a native handled result and publishes local feedback. The barrier covers model-bound

@@ -56,6 +56,8 @@ export type {
 	InitializationDelivery,
 	InputReadinessDeclaration,
 	InputReadinessDelivery,
+	InputReadinessHandle,
+	SessionRoleTools,
 	InputReadinessResult,
 	StartupDelivery,
 } from "./details/implementation";

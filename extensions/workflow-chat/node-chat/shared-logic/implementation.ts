@@ -14,7 +14,7 @@ export const NODE_IMPLEMENTATION = defineImplementation<NodeState>({
 		const requests = new WorkflowRequests(context);
 		return { requests, operations: new NodeReports(requests) };
 	},
-	initialize: (state, delivery) => state.requests.enter(delivery.session.sessionId, delivery.signal),
+	initialize: (state, delivery) => state.requests.enter(delivery.nativeScope, delivery.session.sessionId, delivery.signal),
 	inputReadiness: { stage: "role", wait: (state, delivery) => waitForRole(state.requests, "node", delivery) },
 	tools: NODE_TOOLS,
 });

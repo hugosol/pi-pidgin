@@ -91,7 +91,7 @@ test("actual OMP connect recovers from storage refusal and reconnects the same h
 
 		expect(await runCommand("off")).toBe("已断开 herdr-bot 面板");
 		const removal = await panel.waitFor(frame => frame.event === "remove", "the first Chat's removal", 5_000);
-		expect(removal.data).toEqual({ chatId: firstChat });
+		expect(removal.data).toEqual({ chatId: firstChat, agentType: "omp", sessionId });
 		expect(await panel.snapshot()).toEqual([]);
 		expect(await runCommand("")).toBe("已接入 herdr-bot 面板（当前 1 个在线会话）");
 		expect(double.notificationLevels).toEqual(["error", "info", "info", "info"]);
@@ -120,13 +120,14 @@ test("actual Pi connect refuses admission until history storage is restored", as
 		});
 		const sessionId = "actual-pi-history-id";
 		const refused = Promise.withResolvers<{ message: string; level: string }>();
+		const native = { sessionId, name: "Pi original", header: { type: "session" as const, id: sessionId }, idle: true, pending: false };
+		await surface.sessionStarts(native, "startup");
 		const ctx = {
 			cwd: "C:/literal/pi", hasUI: true, isIdle: () => true, hasPendingMessages: () => false,
-			sessionManager: { getSessionId: () => sessionId, getSessionName: () => "Pi original", getBranch: () => [], getHeader: () => ({ type: "session", id: sessionId }) },
+			sessionManager: surface.contextOf(native).sessionManager,
 			ui: { notify: (message: string, level: string) => refused.resolve({ message, level }), setWidget: () => {} },
 		} as unknown as PiExtensionContext;
 		const command = surface.commands.get("connect-bot")!;
-		surface.sessionStarts({ sessionId, header: { type: "session", id: sessionId }, idle: true, pending: false }, "startup");
 		mkdirSync(panel.historyFile);
 		await command.handler("", ctx);
 		expect(await refused.promise).toEqual({ message: expect.stringMatching(/保存失败，未接入/), level: "error" });
@@ -141,7 +142,7 @@ test("actual Pi connect refuses admission until history storage is restored", as
 		expect(views).toEqual([expect.objectContaining({ sessionId, online: true, state: "idle" })]);
 		await command.handler("off", ctx);
 		const removal = await panel.waitFor(frame => frame.event === "remove", "Pi's Chat removal", 5_000);
-		expect(removal.data).toEqual({ chatId: view.chatId });
+		expect(removal.data).toEqual({ chatId: view.chatId, agentType: "pi", sessionId });
 	} finally {
 		await panel.stop();
 	}

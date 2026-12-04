@@ -12,6 +12,8 @@ const stageLabel: Record<Stage, string> = {
 export interface ReadinessParticipant {
 	readonly initialize: () => Promise<InitializationOutcome>;
 	readonly retry: () => Promise<InitializationOutcome>;
+	/** True only for a binding with registered tools and a role-stage check. */
+	readonly roleTools: boolean;
 	readonly check?: {
 		readonly stage: Exclude<Stage, "initialization">;
 		readonly wait: (delivery: InputReadinessDelivery) => InputReadinessResult | Promise<InputReadinessResult>;
@@ -37,19 +39,38 @@ export class InputReadiness {
 	#closed = false;
 	#ready: Map<ReadinessParticipant, Ready> | undefined;
 
-	constructor(facts: Omit<InputReadinessDelivery, "signal">) { this.#facts = facts; }
+	#roleTools = { present: false, lifetime: new AbortController() };
+
+	constructor(readonly nativeScope: object, facts: Omit<InputReadinessDelivery, "signal">) { this.#facts = facts; }
+
+	roleTools(sessionId: string) {
+		if (this.#facts.session.sessionId !== sessionId) return undefined;
+		return { nativeScope: this.nativeScope, present: this.#roleTools.present, changed: this.#roleTools.lifetime.signal };
+	}
+
+	#updateRoleTools(): void {
+		let present = false;
+		for (const participant of this.#participants) {
+			if (participant.roleTools) { present = true; break; }
+		}
+		if (present === this.#roleTools.present) return;
+		const previous = this.#roleTools.lifetime;
+		this.#roleTools = { present, lifetime: new AbortController() };
+		previous.abort();
+	}
 
 	get empty(): boolean { return this.#participants.size === 0; }
-	get closed(): boolean { return this.#closed; }
 
 	join(participant: ReadinessParticipant): void {
 		if (this.#participants.size) this.#invalidate(SESSION_CHANGED);
 		this.#participants.add(participant);
+		this.#updateRoleTools();
 	}
 
 	leave(participant: ReadinessParticipant): void {
 		this.#invalidate(SESSION_CHANGED);
 		this.#participants.delete(participant);
+		this.#updateRoleTools();
 	}
 
 	retry(): void {
@@ -72,7 +93,6 @@ export class InputReadiness {
 	}
 
 	isReady(): boolean {
-		if (this.#closed) return true;
 		if (!this.#ready) return false;
 		for (const result of this.#ready.values()) if (result.validWhile?.aborted) return false;
 		return true;
@@ -126,6 +146,7 @@ export class InputReadiness {
 			const results = new Map<ReadinessParticipant, Ready>();
 			const delivery = { ...this.#facts, signal };
 			for (const phase of ["admission", "role"] as const) {
+				if (this.#closed) break;
 				stage = phase;
 				const work: Promise<void>[] = [];
 				for (const participant of this.#participants) {
@@ -148,8 +169,21 @@ export class InputReadiness {
 // A harness may load each extension in its own module loader. Use the actual native session
 // manager (weakly held), not a process-wide current session or a key merged by display name.
 const SLOT: unique symbol = Symbol.for("pi-pidgin.input-readiness");
-const processScope = globalThis as typeof globalThis & { [SLOT]?: WeakMap<object, Map<string, InputReadiness>> };
-const scopes = processScope[SLOT] ??= new WeakMap();
+const processScope = globalThis as typeof globalThis & { [SLOT]?: {
+	readonly tokens: WeakMap<object, object>;
+	readonly scopes: WeakMap<object, Map<string, InputReadiness>>;
+} };
+const { tokens, scopes } = (processScope[SLOT] ??= { tokens: new WeakMap(), scopes: new WeakMap() });
+
+/** Give bindings a shared runtime identity without exposing the native session manager. */
+export function nativeSessionScope(manager: object): object {
+	let token = tokens.get(manager);
+	if (token === undefined) {
+		token = Object.freeze({});
+		tokens.set(manager, token);
+	}
+	return token;
+}
 
 export interface InputReadinessEntry {
 	readonly readiness: InputReadiness;
@@ -161,7 +195,7 @@ export function joinInputReadiness(scope: object, facts: Omit<InputReadinessDeli
 	const sessions = scopes.get(scope) ?? new Map<string, InputReadiness>();
 	scopes.set(scope, sessions);
 	const id = facts.session.sessionId;
-	const readiness = sessions.get(id) ?? new InputReadiness(facts);
+	const readiness = sessions.get(id) ?? new InputReadiness(scope, facts);
 	sessions.set(id, readiness);
 	readiness.join(participant);
 	return { readiness, participant, leave: () => {

@@ -66,7 +66,7 @@ interface PanelEvent {
 	readonly sessionId?: string;
 	readonly chatId?: string;
 	readonly kind: string;
-	readonly data?: { readonly value?: string };
+	readonly data?: { readonly value?: string; readonly business?: boolean };
 	readonly authorization: string | null;
 	readonly chatHeader: string | null;
 }
@@ -81,7 +81,19 @@ interface PanelEvent {
  */
 class PanelDouble {
 	readonly #events: PanelEvent[] = [];
+	readonly #protected = new Map<string, { readonly sessionId: string; readonly chatId: string; readonly authorization: string }>();
 	readonly businessRequests: { readonly chatId: string | null; readonly authorization: string | null }[] = [];
+
+	protectedAdmission(sessionId: string) {
+		for (const admission of this.#protected.values()) if (admission.sessionId === sessionId) return admission;
+		return undefined;
+	}
+
+	#authorizedBusiness(request: Request) {
+		const chatId = request.headers.get("x-herdr-chat-id");
+		const admission = chatId === null ? undefined : this.#protected.get(chatId);
+		return admission?.authorization === request.headers.get("authorization") ? admission : undefined;
+	}
 	#server: Server<undefined> | undefined;
 	#holdNext = 0;
 	readonly #held: Array<() => void> = [];
@@ -94,19 +106,16 @@ class PanelDouble {
 			fetch: async request => {
 				const path = new URL(request.url).pathname;
 				if (path === "/api/chief/qualify" && request.method === "POST") {
-					const chatId = request.headers.get("x-herdr-chat-id");
-					const admission = chatId?.split("-")[1];
+					const admission = panel.#authorizedBusiness(request);
 					const body = await request.json() as { chatId?: string };
-					if (!admission || body.chatId !== chatId || request.headers.get("authorization") !== `Bearer test-token-${admission}`) {
-						return Response.json({ code: "invalid-chat-credentials" }, { status: 401 });
-					}
-					return Response.json({ current: { chatId, claimId: `claim-${admission}`, phase: "registered" } });
+					if (!admission || body.chatId !== admission.chatId) return Response.json({ code: "invalid-chat-credentials" }, { status: 401 });
+					return Response.json({ current: { chatId: admission.chatId, claimId: `claim-${admission.chatId}`, phase: "registered" } });
 				}
 				if (path === "/api/agent/scheduler/bots" && request.method === "GET") {
 					const chatId = request.headers.get("x-herdr-chat-id");
 					const authorization = request.headers.get("authorization");
 					panel.businessRequests.push({ chatId, authorization });
-					if (chatId && authorization === `Bearer test-token-${chatId.split("-")[1]}`) return Response.json({ bots: [{ id: "controlled-bot" }] });
+					if (panel.#authorizedBusiness(request)) return Response.json({ bots: [{ id: "controlled-bot" }] });
 					return Response.json({ code: "invalid-chat-credentials" }, { status: 401 });
 				}
 				if (path !== "/api/sessions/events" || request.method !== "POST") return new Response(null, { status: 404 });
@@ -126,10 +135,16 @@ class PanelDouble {
 						panel.#held.push(held.resolve);
 						await held.promise;
 					}
-					const admission = panel.kinds("register").indexOf(event) + 1;
-					return Response.json({ outcome: "registered", chatId: `chat-${admission}`, token: `test-token-${admission}`, onlineCount: 1, historySaved: true });
+					const ordinal = panel.kinds("register").indexOf(event) + 1;
+					const chatId = `chat-${ordinal}`;
+					const token = `test-token-${ordinal}`;
+					if (event.data?.business === true && event.sessionId) {
+						panel.#protected.set(chatId, { sessionId: event.sessionId, chatId, authorization: `Bearer ${token}` });
+					}
+					return Response.json({ outcome: "registered", chatId, token, onlineCount: 1, historySaved: true });
 				}
-				if (event && event.chatId === event.chatHeader && event.authorization === `Bearer test-token-${event.chatId?.split("-")[1]}`) {
+				if (event?.chatId && event.chatId === event.chatHeader && event.authorization === `Bearer test-token-${event.chatId.split("-")[1]}`) {
+					if (event.kind === "unregister") panel.#protected.delete(event.chatId);
 					return Response.json({ outcome: "accepted" });
 				}
 				return Response.json({ error: "missing Chat authority" }, { status: 401 });
@@ -338,7 +353,7 @@ afterAll(() => {
 });
 
 describe("connect-bot's pending startup attempt does not disturb another consumer (P27, P32)", () => {
-	test("an unanswered admission rejects input, and off leaves codebase-tools' contribution and State standing", async () => {
+	test("an unanswered ordinary registration permits input, and off leaves codebase-tools' contribution and State standing", async () => {
 		const run = createRun("connect-bot-combined");
 		let session: ControlledSession | undefined;
 		try {
@@ -356,28 +371,27 @@ describe("connect-bot's pending startup attempt does not disturb another consume
 			expect(enabled.status).toBe("completed");
 			expect(await areaReaches(session, [CODEBASE_TOOLS_LINE])).toBe(true);
 
-			const refused = await session.request({ type: "prompt", message: "a turn while the connect-bot register is unanswered" });
-			expect(refused.data).toEqual({ agentInvoked: false });
-			expect(run.capture.requests()).toHaveLength(0);
+			const pendingTurn = "a turn while the connect-bot register is unanswered";
+			expect((await session.prompt(pendingTurn)).status).toBe("completed");
+			expect(requestAt(run, 0).raw).toContain(pendingTurn);
+			expect(lastMessageText(requestAt(run, 0))).toContain(INIT_PROMPT);
+			expect(injectedMessages(requestAt(run, 0))).toBe(1);
+			expect(run.panel.kinds("register")[0]?.data?.business).toBe(false);
 			expect(lastAreaLines(session)).toEqual([CODEBASE_TOOLS_LINE]);
 
 			expect((await session.prompt("/connect-bot off")).status).toBe("completed");
 			run.panel.releaseHeld();
 			const firstTurn = await session.prompt("first new input after closing connect-bot");
 			expect(firstTurn.status).toBe("completed");
-			expect(injectedMessages(requestAt(run, 0))).toBe(1);
-			expect(lastMessageText(requestAt(run, 0))).toContain(INIT_PROMPT);
-			expect(requestAt(run, 0).raw).not.toContain("a turn while the connect-bot register is unanswered");
+			expect(injectedMessages(requestAt(run, 1))).toBe(2);
+			expect(lastMessageText(requestAt(run, 1))).toContain(REMINDER_PROMPT);
 			expect(run.panel.kinds("register")).toHaveLength(1);
 
 			const after = await session.prompt("a turn after disconnect");
 			expect(after.status).toBe("completed");
 			expect(lastAreaLines(session)).toEqual([CODEBASE_TOOLS_LINE]);
 			expect(run.panel.kinds("state")).toHaveLength(0);
-			// codebase-tools' own contribution continues: the next request carries the reminder
-			// beside the init the branch already holds.
-			expect(injectedMessages(requestAt(run, 1))).toBe(2);
-			expect(lastMessageText(requestAt(run, 1))).toContain(REMINDER_PROMPT);
+			expect(lastMessageText(requestAt(run, 2))).toContain(REMINDER_PROMPT);
 
 			const exit = await session.stop();
 			expect(exit.exitCode).toBe(0);
@@ -387,6 +401,34 @@ describe("connect-bot's pending startup attempt does not disturb another consume
 		}
 	}, 300_000);
 });
+
+test("real OMP ordinary dialogue continues in the same session after the panel stops", async () => {
+	const run = createRun("ordinary-panel-stopped");
+	let session: ControlledSession | undefined;
+	try {
+		session = await openSession(run, [entrypoint(run, "auto", "connect-bot")]);
+		expect(await areaReaches(session, [CONNECT_BOT_LINE])).toBe(true);
+		expect((await session.prompt("ordinary before panel shutdown")).status).toBe("completed");
+		const file = await sessionFileOf(session);
+		run.panel.stop();
+		// Controlled turns produce real failed state writes, so observation of
+		// the outage need not wait for the unrelated ten-second heartbeat cadence.
+		const deadline = performance.now() + 5_000;
+		while (lastAreaLines(session)?.includes(CONNECT_BOT_LINE) && performance.now() < deadline) {
+			expect((await session.prompt("ordinary while the panel is unavailable")).status).toBe("completed");
+		}
+		expect(lastAreaLines(session)).toBeUndefined();
+		const before = run.capture.requests().length;
+		expect((await session.prompt("ordinary after the panel failure settled")).status).toBe("completed");
+		expect(run.capture.requests()[before]?.raw).toContain("ordinary after the panel failure settled");
+		expect(await sessionFileOf(session)).toBe(file);
+		expect(notices(session).some(message => message.includes("Input refused:"))).toBe(false);
+		expect((await session.stop()).exitCode).toBe(0);
+	} finally {
+		await stopSession(session);
+		disposeRun(run);
+	}
+}, 30_000);
 
 describe("navigation and an owner boundary never apply the startup again (P21, P25)", () => {
 	test("new, branch, and switch release the previous admission and register each native identity", async () => {
@@ -463,14 +505,32 @@ test("real OMP workflow reads use current native admission, and ordinary dialogu
 			const results = session!.frames().filter(frame => frame.type === "tool_execution_end");
 			return results[results.length - 1]?.result;
 		};
-		expect(JSON.stringify(await readDefinitions())).toContain("controlled-bot");
+		const readCurrentAdmission = async (current: ControlledSession) => {
+			const state = await current.request({ type: "get_state" });
+			const data = state.data as { sessionId?: string } | undefined;
+			const sessionId = data?.sessionId;
+			if (!sessionId) throw new Error("the harness did not report the native session ID");
+			// The loader can bind the chief tools after Connect Bot starts. Wait for a protected
+			// issuance for this native ID, regardless of any earlier ordinary registration.
+			expect(await waitFor(() => {
+				const admission = run.panel.protectedAdmission(sessionId);
+				return admission !== undefined && run.panel.kinds("state").some(event => event.chatId === admission.chatId);
+			})).toBe(true);
+			const admission = run.panel.protectedAdmission(sessionId)!;
+			const providerIndex = run.capture.requests().length;
+			expect(JSON.stringify(await readDefinitions())).toContain("controlled-bot");
+			const provider = requestAt(run, providerIndex);
+			expect(provider.raw).toContain("当前会话的已确认角色");
+			expect(provider.raw).toContain(admission.chatId);
+			return admission;
+		};
+		const first = await readCurrentAdmission(session);
 		expect((await session.request({ type: "new_session" })).success).toBe(true);
-		expect(await waitFor(() => run.panel.kinds("state").some(event => event.chatId === "chat-2"))).toBe(true);
-		expect(JSON.stringify(await readDefinitions())).toContain("controlled-bot");
-		expect(run.panel.businessRequests).toEqual([
-			{ chatId: "chat-1", authorization: "Bearer test-token-1" },
-			{ chatId: "chat-2", authorization: "Bearer test-token-2" },
-		]);
+		const replacement = await readCurrentAdmission(session);
+		expect(replacement.sessionId).not.toBe(first.sessionId);
+		expect(replacement.chatId).not.toBe(first.chatId);
+		expect(run.panel.protectedAdmission(first.sessionId)).toBeUndefined();
+		expect(run.panel.businessRequests).toEqual([first, replacement].map(({ chatId, authorization }) => ({ chatId, authorization })));
 
 		expect((await session.prompt("/connect-bot off")).status).toBe("completed");
 		expect(await noticeReaches(session, DISCONNECTED)).toBe(true);
@@ -478,7 +538,9 @@ test("real OMP workflow reads use current native admission, and ordinary dialogu
 		expect(JSON.stringify(await readDefinitions())).toContain("chat-unavailable");
 		expect(run.capture.requests()[beforeOfflineTurn]?.raw).toContain("Read Bot definitions once.");
 		expect(run.panel.businessRequests).toHaveLength(2);
-		expect(JSON.stringify(run.capture.requests())).not.toContain("test-token-1");
+		for (const { authorization } of [first, replacement]) {
+			expect(JSON.stringify(run.capture.requests())).not.toContain(authorization.slice("Bearer ".length));
+		}
 		expect((await session.stop()).exitCode).toBe(0);
 	} finally {
 		await stopSession(session);

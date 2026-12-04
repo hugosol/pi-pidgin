@@ -12,6 +12,10 @@ harness-independent logic is under [`shared-logic/`](shared-logic). Its OMP asse
 One successful registration admits one concrete native session. The backend supplies its Chat ID
 and a fresh token, kept only in memory and sent only through authenticated HTTP headers. The Chat
 is a persistent group: its role, memo and history do not depend on which session is connected.
+The panel refuses duplicate registrations of the same native session. Different native sessions
+can share a Chat; only one at a time can hold a business admission. A registration reports
+`data.business` based on the workflow tools actually registered for that native session, not
+its Chat’s saved role. A plain panel connection never authorizes business tools.
 
 When OMP or Pi enters another native session, connect-bot stops the old heartbeat and business
 requests, ends the old admission and then requests a new one. The backend reuses an existing
@@ -150,16 +154,21 @@ receipt arrives. A refusal — or any other answer that is not a valid registere
 a request that never completes — leaves it off with no marker, no state report and no heartbeat,
 and reports the extension's existing failure text.
 
-**Managed input waits before starting a turn.** Registration and the command that initiates it still
-return independently of input. A submission waits at the native input hook for initialization, an
-authenticated acknowledgement of current admission, and applicable workflow role context. A
-failure or timeout refuses that submission; it is not saved for later execution. Use `/connect-bot`
-to retry, then send a new submission. `/connect-bot off` cancels pending readiness when the native
-command is delivered and allows new ordinary conversation without Chat authority. OMP can serialize
-slash submissions behind its current input hook; in that case it processes the slash command when
-that hook returns. Native session transfer also cancels the old submission. Neither a late receipt nor a role read from the old entry can admit the replacement.
-The wait applies to submissions that cross the native input hook, including their automatic
-compaction; it is not a barrier for internal agent traffic that does not cross that hook.
+**Only a business connection waits for the panel before model input.** Native initialization
+still runs for every session. Without registered chief, workflow or report tools, ordinary
+conversation proceeds before registration and during panel outages. A definitive same-native
+refusal (`session-occupied`) stops new submissions until explicit retry or `/connect-bot off`.
+An unavailable panel cannot arbitrate across processes; the native host's own file locking
+still applies.
+
+With business tools and an active connection attempt, the native input hook also requires an
+authenticated acknowledgement of the current admission and applicable role context. A refusal
+or timeout drops that submission; use `/connect-bot` to retry, then send a new submission.
+`/connect-bot off` cancels pending admission and allows new ordinary conversation without a
+business credential. OMP can serialize slash submissions behind its current input hook, so the
+slash command takes effect when that hook returns. Native transfer cancels old submissions;
+late receipts and role reads cannot admit the replacement. This wait also precedes automatic
+compaction triggered by native input, not internal traffic that never crosses the hook.
 
 **Startup policy applies to the process's first main-session entry.** A later native entry follows
 the transfer rules above, not another application of startup policy. A policy edit takes effect in

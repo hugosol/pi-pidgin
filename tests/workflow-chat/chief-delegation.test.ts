@@ -1,13 +1,13 @@
 import { expect, test } from "bun:test";
 import { defineExtension } from "../../framework/interface";
-import { chatCredentials, openChatConnection, type ChatConnectionLease } from "../../extensions/chat-connection";
+import { chatCredentials, openChatConnection, type ChatConnectionLease, type ChatScope } from "../../extensions/chat-connection";
 import { WorkflowRequests } from "../../extensions/workflow-chat/common/requests";
 import { CHIEF_TOOLS } from "../../extensions/workflow-chat/chief-chat/shared-logic/tools";
 import { portDouble } from "../framework/support/harness-port-double";
 import type { ToolExecutionDelivery } from "../../framework/interface/tool";
 
 let fixture = 0;
-function scene(peer: (request: Request) => Promise<Response>) {
+function scene(peer: (request: Request) => Promise<Response>, scope: ChatScope = { business: true, roleReadiness: "transport-only" }) {
 	const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
 		if (request.headers.get("x-herdr-chat-id") !== "chief-registered-chat" || request.headers.get("authorization") !== "Bearer chief-test-token") {
 			return Response.json({ code: "invalid-chat-credentials" }, { status: 401 });
@@ -24,10 +24,11 @@ function scene(peer: (request: Request) => Promise<Response>) {
 	const sessionId = "chief-native-session";
 	port.deliverSession({ kind: "owner", key: "chief-test" }, { session: { sessionId, kind: "main", unavailable: [] } });
 	const lifetime = new AbortController();
-	requests.enter(sessionId, lifetime.signal);
-	const authority = openChatConnection(sessionId, chatCredentials("chief-registered-chat", "chief-test-token"), "transport-only");
+	const nativeScope = {};
+	requests.enter(nativeScope, sessionId, lifetime.signal);
+	const authority = openChatConnection(nativeScope, sessionId, chatCredentials("chief-registered-chat", "chief-test-token"), scope);
 	return {
-		sessionId,
+		nativeScope, sessionId,
 		disconnect: authority.close,
 		call(params: unknown, confirm?: ToolExecutionDelivery["confirm"]) {
 			const tool = CHIEF_TOOLS.find(tool => tool.name === "chief_delegate");
@@ -145,6 +146,16 @@ for (const kind of ["task", "map"] as const) test(`${kind} approval pins all inp
 
 // S3: an output rule participates in the same Task/Map preview, approval and
 // commit as the other inputs; a substituted rule must never be approved.
+test("an ordinary Chat credential cannot preview a chief delegation", async () => {
+	let calls = 0;
+	const ordinary = scene(async () => { calls += 1; return Response.json({ previewId: "forbidden" }); }, { business: false });
+	try {
+		expect(await ordinary.call({ botId: "worker", zoneId: "owned-zone", input: "Work", materials: [] }))
+			.toMatchObject({ isError: true, details: { body: { error: { kind: "chat-unavailable" } } } });
+		expect(calls).toBe(0);
+	} finally { ordinary.close(); }
+});
+
 test("chief previews and pins the requested output IDs for Task and Map", async () => {
 	const requests: unknown[] = [];
 	let substitute = false;
@@ -199,7 +210,7 @@ test("session-identity-fork-groups P30/P47: disconnect cancels an open approval 
 		sceneUnderTest.disconnect();
 		expect(preview.signal?.aborted).toBe(true);
 		expect(await sceneUnderTest.call(params)).toMatchObject({ isError: true, details: { body: { error: { kind: "chat-unavailable" } } } });
-		replacement = openChatConnection(sceneUnderTest.sessionId, chatCredentials("different-chat", "different-token"), "transport-only");
+		replacement = openChatConnection(sceneUnderTest.nativeScope, sceneUnderTest.sessionId, chatCredentials("different-chat", "different-token"), { business: true, roleReadiness: "transport-only" });
 		approval.resolve(true);
 		expect(await pending).toMatchObject({ details: { body: { sent: false } } });
 		expect(sent).toEqual(["/api/chief/delegations/preview"]);

@@ -425,10 +425,10 @@ describe("initialization runs at the owner session node (P56)", () => {
 		await Promise.resolve();
 
 		// The actual delivery the framework constructed, not a type: it has only the approved
-		// members, and each is usable as the extension's own. A fifth member — the marker area
+		// members, and each is usable as the extension's own. An unexpected member — the marker area
 		// transport, an internal engine or anything else — would be visible here.
 		expect(deliveries).toHaveLength(1);
-		expect(Object.keys(deliveries[0]!).sort()).toEqual(["feedback", "hasUI", "onCleanup", "owner", "session", "signal", "subagents"]);
+		expect(Object.keys(deliveries[0]!).sort()).toEqual(["feedback", "hasUI", "nativeScope", "onCleanup", "owner", "session", "signal", "subagents"]);
 		expect(deliveries[0]!.owner).toEqual(OWNER);
 		expect(deliveries[0]!.hasUI).toBe(false);
 		expect(deliveries[0]!.subagents).toEqual({ mode: "none" });

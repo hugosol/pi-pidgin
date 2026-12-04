@@ -321,6 +321,7 @@ export interface PiSurface {
 	runStarts(session: PiSurfaceSession): void;
 	/** A run fully settled: pi's `agent_settled`, with the abort fact it carries. */
 	runSettles(session: PiSurfaceSession, options?: { readonly aborted?: boolean }): void;
+	contextOf(session: PiSurfaceSession): PiExtensionContext;
 	/** A session starting: pi's `session_start`. */
 	sessionStarts(session: PiSurfaceSession, reason: PiSessionStartEvent["reason"]): Promise<void>;
 	/** A session's name changing: pi's `session_info_changed`. */
@@ -454,17 +455,20 @@ export function boundPiSurface(
 		},
 	});
 
+	const sessionManagers = new Map<string, Record<string, unknown>>();
 	const contextOf = (session: PiSurfaceSession): PiExtensionContext => {
-		const sessionManager: Record<string, unknown> = {
+		const sessionManager = sessionManagers.get(session.sessionId) ?? {};
+		sessionManagers.set(session.sessionId, sessionManager);
+		Object.assign(sessionManager, {
 			getSessionId: () => session.sessionId,
 			getSessionName: () => session.name,
 			getBranch: () => session.branch ?? [],
-		};
+		});
 		// The session's own header is present exactly when this surface states one: a case that leaves
 		// it out models a host that reports no lineage rather than one that reports none.
-		if (session.header !== undefined) sessionManager.getHeader = () => session.header ?? null;
-		if (session.sessionDir !== undefined) sessionManager.getSessionDir = () => session.sessionDir;
-		if (session.sessionFile !== undefined) sessionManager.getSessionFile = () => session.sessionFile;
+		sessionManager.getHeader = session.header === undefined ? undefined : () => session.header ?? null;
+		sessionManager.getSessionDir = session.sessionDir === undefined ? undefined : () => session.sessionDir;
+		sessionManager.getSessionFile = session.sessionFile === undefined ? undefined : () => session.sessionFile;
 		const context: Record<string, unknown> = {
 			sessionManager,
 			hasUI: session.hasUI ?? true,
@@ -609,6 +613,7 @@ export function boundPiSurface(
 		runStarts: session => deliver("agent_start", { type: "agent_start" } satisfies PiAgentStartEvent, session),
 		runSettles: (session, options = {}) =>
 			deliver("agent_settled", { type: "agent_settled", aborted: options.aborted ?? false } satisfies PiAgentSettledEvent, session),
+		contextOf,
 		sessionStarts: async (session, reason) => {
 			const event = { type: "session_start", reason } satisfies PiSessionStartEvent;
 			for (const handler of [...(handlers.get("session_start") ?? [])]) {

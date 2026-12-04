@@ -420,7 +420,7 @@ describe("the protocol the actual herdr-bot panel receives is the frozen one (P2
 					sessionId: "budget-interop",
 					kind: "register",
 					data: {
-						cwd: "E:/work/interop", agentType: "omp", sessionName: "interop", model: "interop-model", pid: report.pid,
+						cwd: "E:/work/interop", agentType: "omp", sessionName: "interop", model: "interop-model", pid: report.pid, business: false,
 						forkSources: [{ kind: "root", sessionId: "budget-interop" }],
 					},
 				},
@@ -459,7 +459,7 @@ describe("the protocol the actual herdr-bot panel receives is the frozen one (P2
 			});
 			expect(views.map(view => view.state)).toEqual([undefined, "idle", "working", "awaiting-input"]);
 			const frames = panel.frames;
-			expect(frames[frames.length - 1]?.data).toEqual({ chatId });
+			expect(frames[frames.length - 1]?.data).toEqual({ chatId, agentType: "omp", sessionId: "budget-interop" });
 			expect(await panel.snapshot()).toEqual([]);
 
 			// The cadence in wall-clock time, from the harness's own interval: the two beats the real

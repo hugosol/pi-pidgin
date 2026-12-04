@@ -22,8 +22,9 @@ function scene(peer: (request: Request) => Promise<Response>) {
 	const sessionId = "sender-native-18";
 	port.deliverSession({ kind: "owner", key: "recovery-test" }, { session: { sessionId, kind: "main", unavailable: [] } });
 	const lifetime = new AbortController();
-	requests.enter(sessionId, lifetime.signal);
-	const authority = openChatConnection(sessionId, chatCredentials("sender-chat-18", "sender-test-token"), "transport-only");
+	const nativeScope = {};
+	requests.enter(nativeScope, sessionId, lifetime.signal);
+	const authority = openChatConnection(nativeScope, sessionId, chatCredentials("sender-chat-18", "sender-test-token"), { business: true, roleReadiness: "transport-only" });
 	return { requests, sessionId, endSession: () => lifetime.abort(), close() { authority.close(); lifetime.abort(); server.stop(true); } };
 }
 

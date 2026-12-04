@@ -25,6 +25,13 @@ import type { HttpRequestOptions, HttpRequestResult } from "../../framework/inte
 import { botSessions } from "../../extensions/connect-bot/shared-logic/session/session";
 import connectBot from "../../extensions/connect-bot/harnesses/omp";
 import { type OmpDouble, ompDouble } from "./support/omp-double";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { ompAdapter } from "../../adapters/omp";
+import { defineExtension } from "../../framework/interface";
+import { MANAGER_CHAT } from "../../extensions/workflow-chat/manager-chat/definition";
+import { MANAGER_IMPLEMENTATION } from "../../extensions/workflow-chat/manager-chat/shared-logic/implementation";
 
 afterEach(cleanupPanelTest);
 
@@ -76,6 +83,20 @@ function markerShown(double: OmpDouble): boolean {
 	return double.widgets.some(write => write.lines?.includes(MARKER_TEXT) ?? false);
 }
 
+let managerFixture = 0;
+function managerRole(host: OmpDouble) {
+	const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
+		if (request.method !== "POST" || new URL(request.url).pathname !== "/api/workflow/manager/status") return new Response(null, { status: 404 });
+		return Response.json({ code: "manager-unassociated" }, { status: 403 });
+	} });
+	const root = mkdtempSync(join(tmpdir(), "connect-bot-role-"));
+	const path = join(root, "config.yaml");
+	writeFileSync(path, `endpoint: ${JSON.stringify(server.url.origin)}\nrequestTimeoutMs: 2000\ncollectTimeoutMs: 2000\nreportConfirmationTimeoutMs: 2000\napproveConfirmationTimeoutMs: 2000\n`);
+	const definition = defineExtension({ ...MANAGER_CHAT, id: `connect-bot-manager-fixture-${++managerFixture}`, config: { ...MANAGER_CHAT.config!, path } });
+	expect(ompAdapter(definition, { implementation: MANAGER_IMPLEMENTATION })(host.api).bound).toBe(true);
+	return () => { server.stop(true); rmSync(root, { recursive: true, force: true }); };
+}
+
 // Seam: actual panel assembly through native input; a register receipt is not an
 // authenticated state acknowledgement. Keep the latter pending after registration.
 test("session-identity-fork-groups P32 waits for the current panel credential to be acknowledged", async () => {
@@ -88,6 +109,7 @@ test("session-identity-fork-groups P32 waits for the current panel credential to
 		stateArrived.resolve();
 		return state.promise;
 	});
+	const closeRole = managerRole(host);
 	const ctx = host.context({ sessionId: "input-confirmed-panel", cwd: "E:/work/registration" });
 	try {
 		host.startSession(ctx);
@@ -102,6 +124,7 @@ test("session-identity-fork-groups P32 waits for the current panel credential to
 	} finally {
 		state.release(panelAnswer(200, { outcome: "accepted" }));
 		host.shutdown(ctx);
+		closeRole();
 		await settleAll();
 	}
 });
@@ -121,6 +144,7 @@ test("session-identity-fork-groups P40/P41/P43 panel commands bypass a pending a
 		}
 		return panelAnswer(200, { outcome: "accepted" });
 	});
+	const closeRole = managerRole(host);
 	const ctx = host.context({ sessionId: "input-panel-retry", cwd: "E:/work/registration" });
 	try {
 		host.startSession(ctx);
@@ -142,6 +166,130 @@ test("session-identity-fork-groups P40/P41/P43 panel commands bypass a pending a
 	} finally {
 		for (const hold of receipt) hold.release(panelAnswer(409, { code: "chat-occupied" }));
 		host.shutdown(ctx);
+		closeRole();
+		await settleAll();
+	}
+});
+
+test.each(["unavailable", "history-save-failed", "session-occupied"] as const)("ordinary input handles panel registration %s without losing native lifecycle", async failure => {
+	const arrived = Promise.withResolvers<void>();
+	const receipt = heldRequest();
+	const host = bound(async (_url, init = {}) => {
+		if (envelopeOf({ init }).kind !== "register") return panelAnswer(200, { outcome: "accepted" });
+		arrived.resolve();
+		return receipt.promise;
+	});
+	const ctx = host.context({ sessionId: `ordinary-${failure}`, cwd: "E:/work/registration" });
+	host.startSession(ctx);
+	try {
+		const settled = host.nextNotification();
+		host.run("connect-bot", "", ctx);
+		await arrived.promise;
+		expect(await host.submit("cache a turn while the panel has not answered", ctx)).toBe(true);
+		receipt.release(failure === "unavailable"
+			? { ok: false, failure: { kind: "transport", error: new Error("peer unavailable") } }
+			: panelAnswer(409, { code: failure }));
+		await settled;
+		expect(await host.submit("input after registration result", ctx)).toBe(failure !== "session-occupied");
+		if (failure === "session-occupied") {
+			expect(await host.submit("still a duplicate", ctx)).toBe(false);
+			host.run("connect-bot", "off", ctx);
+			expect(await host.submit("new ordinary input after explicit off", ctx)).toBe(true);
+		}
+	} finally { receipt.release(panelAnswer(409, { code: failure })); host.shutdown(ctx); }
+});
+
+test.each([false, true])("a settled heartbeat outage gates only protected business input (business=%s)", async business => {
+	let unavailable = false;
+	const observed = Promise.withResolvers<unknown>();
+	const host = bound(async (_url, init = {}) => {
+		const event = envelopeOf({ init });
+		if (event.kind === "register") {
+			observed.resolve(event.data);
+			return panelAnswer(200, registered());
+		}
+		return unavailable ? { ok: false, failure: { kind: "transport", error: new Error("peer stopped") } }
+			: panelAnswer(200, { outcome: "accepted" });
+	});
+	const closeRole = business ? managerRole(host) : undefined;
+	const ctx = host.context({ sessionId: `outage-scope-${business}`, cwd: "E:/work/registration" });
+	host.startSession(ctx);
+	try {
+		const armed = host.nextNotification();
+		host.run("connect-bot", "", ctx);
+		expect(await observed.promise).toMatchObject({ business });
+		await armed;
+		expect(await host.submit("turn while healthy", ctx)).toBe(true);
+		await settleAll();
+		unavailable = true;
+		const outage = host.nextNotification();
+		host.timers[0]!.callback();
+		expect(await outage).toContain("连接中断");
+		const submission = host.submit("turn after the outage", ctx);
+		if (business) {
+			let admitted = false;
+			void submission.then(result => { admitted = result; });
+			await settleAll();
+			expect(admitted).toBe(false);
+			host.run("connect-bot", "off", ctx);
+			expect(await submission).toBe(false);
+		} else expect(await submission).toBe(true);
+	} finally { host.shutdown(ctx); closeRole?.(); }
+});
+
+test("late role bindings replace ordinary admission only for their native owner, and never survive a switch", async () => {
+	const registrations: Array<{ sessionId: string | undefined; data: unknown }> = [];
+	const peer: PanelRequest = async (_url, init = {}) => {
+		const event = envelopeOf({ init });
+		if (event.kind !== "register") return panelAnswer(200, { outcome: "accepted" });
+		registrations.push({ sessionId: event.sessionId, data: event.data });
+		const data = event.data as { business: boolean };
+		return data.business
+			? { ok: false, failure: { kind: "transport", error: new Error("business registration unavailable") } }
+			: panelAnswer(200, registered(1, "shared-chat", `toolkit-scope-token-${registrations.length}`));
+	};
+	const host = bound(peer);
+	const neighbor = bound(peer);
+	const role = ompDouble();
+	const closeRole = managerRole(role);
+	const left = host.context({ sessionId: "scope-left", cwd: "E:/work/registration" });
+	const ordinary = neighbor.context({ sessionId: "scope-neighbor", cwd: "E:/work/registration" });
+	const replacement = host.context({ sessionId: "scope-replacement", cwd: "E:/work/registration" });
+	host.startSession(left);
+	neighbor.startSession(ordinary);
+	try {
+		const armed = host.nextNotification();
+		host.run("connect-bot", "", left);
+		await armed;
+		expect(await host.submit("cache an ordinary turn", left)).toBe(true);
+		const refused = host.nextNotification();
+		role.startSession(left);
+		expect(await refused).toContain("无法连接");
+		expect(await host.submit("stale ordinary admission must not pass", left)).toBe(false);
+		const admitted = neighbor.nextNotification();
+		neighbor.run("connect-bot", "", ordinary);
+		await admitted;
+		expect(await neighbor.submit("unrelated ordinary input", ordinary)).toBe(true);
+		const restored = host.nextNotification();
+		role.shutdown(left);
+		await restored;
+		expect(await host.submit("input after the role tools unbind", left)).toBe(true);
+		const switched = host.nextNotification();
+		host.switchSession(replacement, "new");
+		await switched;
+		expect(await host.submit("new ordinary owner", replacement)).toBe(true);
+		expect(registrations).toEqual([
+			{ sessionId: "scope-left", data: expect.objectContaining({ business: false }) },
+			{ sessionId: "scope-left", data: expect.objectContaining({ business: true }) },
+			{ sessionId: "scope-neighbor", data: expect.objectContaining({ business: false }) },
+			{ sessionId: "scope-left", data: expect.objectContaining({ business: false }) },
+			{ sessionId: "scope-replacement", data: expect.objectContaining({ business: false }) },
+		]);
+	} finally {
+		role.shutdown(left);
+		host.shutdown(replacement);
+		neighbor.shutdown(ordinary);
+		closeRole();
 		await settleAll();
 	}
 });

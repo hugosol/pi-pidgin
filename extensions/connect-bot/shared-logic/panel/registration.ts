@@ -1,13 +1,15 @@
+import { setImmediate as nextTask } from "node:timers/promises";
+import type { SessionRoleTools } from "../../../../framework/interface";
 import type { CommandDelivery, CanAcceptInput } from "../../../../framework/interface/command";
 import type { FeedbackTransport } from "../../../../framework/interface/feedback";
 import { reportDiagnostic } from "../../../../framework/interface/general/diagnostics";
 import type { SessionCapability, SessionEventDelivery } from "../../../../framework/interface/session";
-import type { OwnerCapabilityHandle } from "../../../../framework/interface/state";
-import { chatCredentials, currentChatConnection, openChatConnection, type ChatConnection, type ChatCredentials } from "../../../chat-connection";
+import type { OwnerCapabilityHandle, OwnerReference } from "../../../../framework/interface/state";
+import { chatCredentials, openChatConnection, type ChatConnection, type ChatCredentials } from "../../../chat-connection";
 import { publishFeedback } from "../feedback";
 import type { ManagedTimers } from "../managed-timer";
 import { botSessions, type BotSession, type SessionFacts, stopLocalEffects } from "../session/session";
-import { reportState } from "../session/state-machine";
+import { applyRoundEdge, reportState, type RoundEdge } from "../session/state-machine";
 import { eventRejection, pushEvent, readRegisterOutcome } from "./client";
 import { connectBotConfig } from "./config";
 import { disarmLocally } from "./disarm";
@@ -15,8 +17,8 @@ import { initialHealth, pushResultObserver } from "./failure-budget";
 import { startHeartbeat } from "./heartbeat";
 import { Outbox, OutboxFlusher } from "./outbox";
 
-function registerData(facts: SessionFacts): Record<string, unknown> {
-	const data: Record<string, unknown> = { cwd: facts.cwd, agentType: facts.agentType, pid: process.pid };
+function registerData(facts: SessionFacts, business: boolean): Record<string, unknown> {
+	const data: Record<string, unknown> = { cwd: facts.cwd, agentType: facts.agentType, pid: process.pid, business };
 	if (facts.sessionFile) data.sessionFile = facts.sessionFile;
 	if (facts.sessionName) data.sessionName = facts.sessionName;
 	if (facts.model) data.model = facts.model;
@@ -62,6 +64,7 @@ async function readSources(read: SessionCapability["forkSource"], sessionId: str
 export type LaunchAdmission = { readonly launchId: string; readonly targetId: string };
 
 export interface ActivationDelivery {
+	readonly roleTools: () => SessionRoleTools | undefined;
 	readonly launch?: LaunchAdmission;
 	readonly feedback: FeedbackTransport;
 	readonly capability: OwnerCapabilityHandle;
@@ -81,38 +84,50 @@ interface Attempt {
 /** One binding's admission intent. Native entries never share a credential. */
 export class PanelRegistrations {
 	#attempt: Attempt | undefined;
+	#record: BotSession | undefined;
+
+	#activeRecord(ownerKey: string) {
+		const record = this.#record;
+		return record?.ownerKey === ownerKey && botSessions.has(record) ? record : undefined;
+	}
+
+	roundEdge(owner: OwnerReference, edge: RoundEdge): void {
+		if (owner.kind === "owner") applyRoundEdge(this.#activeRecord(owner.key), owner, edge);
+	}
 	#input = { required: false, lifetime: new AbortController() };
-	#confirmed: { readonly connection: ChatConnection; readonly result: Promise<boolean> } | undefined;
+	#duplicate = false;
+	#confirmed: AdmissionHealth | undefined;
+	#scopeWatch: AbortController | undefined;
 
 	#setRequired(required: boolean): void {
 		if (this.#input.required === required) return;
 		this.#input.lifetime.abort();
+		this.#scopeWatch?.abort();
+		this.#scopeWatch = undefined;
 		this.#input = { required, lifetime: new AbortController() };
+		this.#duplicate = false;
 	}
 
 	/** Admission is a live receipt for this session, not the command's enabled intent. */
-	async waitForInput(sessionId: string, signal: AbortSignal) {
+	async waitForInput(sessionId: string, signal: AbortSignal, roleTools: SessionRoleTools | undefined) {
 		const intent = this.#input;
 		if (!intent.required) return { validWhile: intent.lifetime.signal };
-		const read = () => {
-			const connection = currentChatConnection();
-			return connection?.sessionId === sessionId ? connection : undefined;
-		};
-		const waiting = AbortSignal.any([signal, intent.lifetime.signal]);
+		if (this.#duplicate || !roleTools) return false;
+		const validity = AbortSignal.any([intent.lifetime.signal, roleTools.changed]);
+		// Ordinary input never waits for the panel. A definitive duplicate invalidates this lease.
+		if (!roleTools.present) return { validWhile: validity };
+		const waiting = AbortSignal.any([signal, validity]);
 		const interrupted = Promise.withResolvers<false>();
 		const stop = () => interrupted.resolve(false);
 		waiting.addEventListener("abort", stop, { once: true });
 		try {
 			if (waiting.aborted) return false;
-			let connection = read();
-			if (!connection && this.#attempt) {
-				await Promise.race([this.#attempt.finished, interrupted.promise]);
-				connection = read();
-			}
+			if (!this.#confirmed && this.#attempt) await Promise.race([this.#attempt.finished, interrupted.promise]);
 			const confirmed = this.#confirmed;
-			if (waiting.aborted || !connection || confirmed?.connection !== connection) return false;
-			if (!(await Promise.race([confirmed.result, interrupted.promise]))) return false;
-			const validWhile = AbortSignal.any([intent.lifetime.signal, connection.signal]);
+			if (waiting.aborted || confirmed?.connection.sessionId !== sessionId) return false;
+			const { lease, acknowledged } = confirmed;
+			if (!(await Promise.race([acknowledged.promise, interrupted.promise]))) return false;
+			const validWhile = AbortSignal.any([validity, confirmed.connection.signal, lease.signal]);
 			return !waiting.aborted && !validWhile.aborted ? { validWhile } : false;
 		} finally { waiting.removeEventListener("abort", stop); }
 	}
@@ -133,11 +148,13 @@ export class PanelRegistrations {
 
 	activate(delivery: ActivationDelivery, ownerKey: string, facts: SessionFacts, timers: ManagedTimers, previousRelease?: Promise<ReleaseResult>): void {
 		this.#setRequired(true);
-		if (currentChatConnection() !== undefined || this.#attempt !== undefined) return;
+		this.#duplicate = false;
+		if (this.#activeRecord(ownerKey) !== undefined || this.#attempt !== undefined) return;
 		if (this.#retiring && !previousRelease) {
 			publishFeedback(delivery.feedback, { trigger: "disconnecting" });
 			return;
 		}
+		this.#scopeWatch?.abort();
 		if (delivery.launch) this.#launch = { ownerKey, admission: delivery.launch };
 		const stopped = new AbortController();
 		const { promise: finished, resolve } = Promise.withResolvers<ReleaseResult>();
@@ -151,11 +168,12 @@ export class PanelRegistrations {
 
 	deactivate(delivery: CommandDelivery, ownerKey: string): void {
 		this.#setRequired(false);
-		const connection = botSessions.get(ownerKey)?.connection;
+		const record = this.#activeRecord(ownerKey);
 		if (this.#launch?.ownerKey === ownerKey) this.#launch = undefined;
 		const attempt = this.#stopAttempt(ownerKey);
-		disarmLocally(delivery.capability.state, ownerKey);
-		const completion = connection ? releaseRow(connection) : attempt?.finished;
+		disarmLocally(delivery.capability.state, record);
+		this.#record = undefined;
+		const completion = record ? releaseRow(record.connection) : attempt?.finished;
 		if (!completion) return;
 		this.#reportRelease(this.#trackRelease(completion), delivery.capability.feedback);
 	}
@@ -165,10 +183,11 @@ export class PanelRegistrations {
 		const ownerKey = delivery.owner.key;
 		const renew = this.#input.required;
 		this.#setRequired(false);
-		const record = botSessions.get(ownerKey);
+		const record = this.#activeRecord(ownerKey);
 		if (this.#launch?.ownerKey === ownerKey) this.#launch = undefined;
 		const attempt = this.#stopAttempt(ownerKey);
-		stopLocalEffects(ownerKey);
+		stopLocalEffects(record);
+		this.#record = undefined;
 		if (delivery.event.reason !== "transferred") return;
 		const release = record ? this.#trackRelease(releaseRow(record.connection))
 			: this.#retiring ?? (attempt && this.#trackRelease(attempt.finished));
@@ -197,6 +216,22 @@ export class PanelRegistrations {
 		return completion;
 	}
 
+	#watchScope(roleTools: SessionRoleTools, attempt: Attempt, delivery: ActivationDelivery, facts: SessionFacts, timers: ManagedTimers): void {
+		const intent = this.#input;
+		const watch = new AbortController();
+		this.#scopeWatch = watch;
+		roleTools.changed.addEventListener("abort", () => queueMicrotask(() => {
+			if (watch.signal.aborted || this.#input !== intent || this.#duplicate || !delivery.roleTools()) return;
+			const record = this.#activeRecord(attempt.ownerKey);
+			const pending = this.#stopAttempt(attempt.ownerKey);
+			if (record) disarmLocally(delivery.capability.state, record);
+			this.#record = undefined;
+			const release = record ? this.#trackRelease(releaseRow(record.connection)) : pending?.finished ?? this.#retiring;
+			const { launch: _launch, ...renewal } = delivery;
+			this.activate(renewal, attempt.ownerKey, facts, timers, release);
+		}), { once: true, signal: watch.signal });
+	}
+
 	async #register(
 		attempt: Attempt,
 		delivery: ActivationDelivery,
@@ -205,9 +240,10 @@ export class PanelRegistrations {
 		previousRelease: Promise<ReleaseResult> | undefined,
 	): Promise<ReleaseResult> {
 		const { ownerKey, stopped: { signal } } = attempt;
+		const intent = this.#input;
 		if (previousRelease) {
 			const release = await previousRelease;
-			if (signal.aborted) return release;
+			if (signal.aborted || this.#duplicate) return release;
 			if (release === "unconfirmed") {
 				this.#attempt = undefined;
 				publishFeedback(delivery.capability.feedback, { trigger: "off", enabledBefore: true, releaseConfirmed: false });
@@ -217,7 +253,13 @@ export class PanelRegistrations {
 		const { endpoint, requestTimeoutMs } = connectBotConfig();
 		const forkSources = await readSources(delivery.readSource, facts.sessionId, AbortSignal.any([signal, AbortSignal.timeout(requestTimeoutMs)]));
 		if (signal.aborted) return "not-needed";
-		const data = registerData(facts);
+		// Let all native start handlers join before choosing the immutable wire scope.
+		if (this.#launch?.ownerKey === ownerKey) await nextTask();
+		const roleTools = delivery.roleTools();
+		if (signal.aborted || !roleTools) return "not-needed";
+		this.#watchScope(roleTools, attempt, delivery, facts, timers);
+		const business = roleTools.present;
+		const data = registerData(facts, business);
 		data.forkSources = forkSources;
 		const launch = this.#launch?.ownerKey === ownerKey ? this.#launch.admission : undefined;
 		if (launch) data.launch = launch;
@@ -225,9 +267,15 @@ export class PanelRegistrations {
 		const outcome = await pushEvent(endpoint, { sessionId: facts.sessionId, kind: "register", data }, requestTimeoutMs).catch(() => undefined);
 		const receipt = outcome && readRegisterOutcome(outcome);
 		if (receipt === undefined) {
-			if (!signal.aborted) {
+			const code = outcome && eventRejection(outcome);
+			if (outcome?.status === 409 && code === "session-occupied" && this.#input === intent) {
+				this.#duplicate = true;
+				this.#input.lifetime.abort();
+				this.#input = { required: true, lifetime: new AbortController() };
+				if (this.#attempt === attempt) this.#attempt = undefined;
+				publishFeedback(delivery.capability.feedback, { trigger: "session-occupied" });
+			} else if (!signal.aborted && !roleTools.changed.aborted) {
 				this.#attempt = undefined;
-				const code = outcome && eventRejection(outcome);
 				if (code === "session-ungrouped") publishFeedback(delivery.capability.feedback, { trigger: "ungrouped" });
 				else if (code === "chat-occupied") publishFeedback(delivery.capability.feedback, { trigger: "occupied" });
 				else if (code === "history-save-failed") publishFeedback(delivery.capability.feedback, { trigger: "history-unavailable" });
@@ -237,7 +285,7 @@ export class PanelRegistrations {
 		}
 		const { chatId, token, ...feedback } = receipt;
 		const credentials = chatCredentials(chatId, token);
-		if (signal.aborted || currentChatConnection() !== undefined) return releaseRow(credentials);
+		if (signal.aborted || roleTools.changed.aborted) return releaseRow(credentials);
 		this.#launch = undefined;
 
 		let acceptsInput: boolean | undefined;
@@ -248,12 +296,13 @@ export class PanelRegistrations {
 			throw error;
 		}
 		const state = acceptsInput === true ? "idle" : "working";
-		const authority = openChatConnection(facts.sessionId, credentials, launch ? "required" : "discover");
-		const acknowledged = Promise.withResolvers<boolean>();
-		this.#confirmed = { connection: authority.connection, result: acknowledged.promise };
+		const authority = openChatConnection(roleTools.nativeScope, facts.sessionId, credentials,
+			business ? { business: true, roleReadiness: launch ? "required" : "discover" } : { business: false }, roleTools.changed);
+		const admission = business ? new AdmissionHealth(authority.connection) : undefined;
+		this.#confirmed = admission;
 		authority.connection.signal.addEventListener("abort", () => {
-			acknowledged.resolve(false);
-			if (this.#confirmed?.connection === authority.connection) this.#confirmed = undefined;
+			admission?.acknowledged.resolve(false);
+			if (this.#confirmed === admission) this.#confirmed = undefined;
 		}, { once: true });
 		const observeHealth = pushResultObserver(() => record);
 		const record: BotSession = {
@@ -263,25 +312,44 @@ export class PanelRegistrations {
 				new Outbox(),
 				queued => pushEvent(endpoint, queued, requestTimeoutMs, authority.connection, authority.connection.signal),
 				outcome => {
-					if (outcome?.ok && (outcome.body as { outcome?: unknown } | null | undefined)?.outcome === "accepted") acknowledged.resolve(true);
-					if (outcome && eventRejection(outcome) === "invalid-chat-credentials") acknowledged.resolve(false);
+					admission?.observe(outcome?.ok === true && (outcome.body as { outcome?: unknown } | null | undefined)?.outcome === "accepted");
 					observeHealth(outcome);
 				},
 			),
 		};
-		botSessions.record(record);
+		this.#record = record;
+		botSessions.add(record);
 		try {
 			record.heartbeat = startHeartbeat(timers, record);
 			delivery.capability.state.write(true);
-			reportState(ownerKey, state);
+			reportState(record, state);
 		} catch (error) {
-			stopLocalEffects(ownerKey);
+			stopLocalEffects(record);
 			await releaseRow(credentials);
 			throw error;
 		}
 		this.#attempt = undefined;
 		publishFeedback(delivery.capability.feedback, { trigger: "arm", register: feedback });
 		return "not-needed";
+	}
+}
+
+/** A settled panel outage invalidates business readiness without disarming ordinary input. */
+class AdmissionHealth {
+	lease = new AbortController();
+	acknowledged = Promise.withResolvers<boolean>();
+	#healthy = false;
+
+	constructor(readonly connection: ChatConnection) {}
+
+	observe(healthy: boolean): void {
+		if (healthy) this.acknowledged.resolve(true);
+		else if (this.#healthy) {
+			this.lease.abort();
+			this.lease = new AbortController();
+			this.acknowledged = Promise.withResolvers<boolean>();
+		}
+		this.#healthy = healthy;
 	}
 }
 

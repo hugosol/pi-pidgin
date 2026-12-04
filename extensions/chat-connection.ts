@@ -7,12 +7,16 @@ export interface ChatCredentials {
 	redact(text: string): string;
 }
 
-export interface ChatConnection extends ChatCredentials {
-	readonly sessionId: string;
-	readonly signal: AbortSignal;
+export type ChatScope = { readonly business: false } | {
+	readonly business: true;
 	/** Managed launch expects the roles loaded by the launcher; later entries discover current roles. */
 	readonly roleReadiness: "required" | "discover" | "transport-only";
-}
+};
+
+export type ChatConnection = ChatCredentials & ChatScope & {
+	readonly sessionId: string;
+	readonly signal: AbortSignal;
+};
 
 export function chatCredentials(chatId: string, token: string): ChatCredentials {
 	return {
@@ -22,11 +26,12 @@ export function chatCredentials(chatId: string, token: string): ChatCredentials 
 	};
 }
 
-type ProcessScope = typeof globalThis & { [SLOT]?: ChatConnection };
-const scope = globalThis as ProcessScope;
+type ProcessScope = typeof globalThis & { [SLOT]?: WeakMap<object, Map<string, ChatConnection>> };
+const connections = ((globalThis as ProcessScope)[SLOT] ??= new WeakMap());
 
-export function currentChatConnection(): ChatConnection | undefined {
-	return scope[SLOT];
+export function currentChatConnection(nativeScope: object, sessionId: string): ChatConnection | undefined {
+	const connection = connections.get(nativeScope)?.get(sessionId);
+	return connection?.signal.aborted ? undefined : connection;
 }
 
 export interface ChatConnectionLease {
@@ -34,15 +39,18 @@ export interface ChatConnectionLease {
 	close(): void;
 }
 
-export function openChatConnection(sessionId: string, credentials: ChatCredentials, roleReadiness: ChatConnection["roleReadiness"]): ChatConnectionLease {
-	if (scope[SLOT] !== undefined) throw new Error("Chat connection is already active");
+export function openChatConnection(nativeScope: object, sessionId: string, credentials: ChatCredentials, scope: ChatScope, scopeChanged?: AbortSignal): ChatConnectionLease {
+	const sessions = connections.get(nativeScope) ?? new Map<string, ChatConnection>();
+	if (sessions.has(sessionId)) throw new Error("Chat connection is already active for this native session");
+	connections.set(nativeScope, sessions);
 	const lifetime = new AbortController();
-	const connection: ChatConnection = { ...credentials, sessionId, signal: lifetime.signal, roleReadiness };
-	scope[SLOT] = connection;
+	const signal = scopeChanged ? AbortSignal.any([lifetime.signal, scopeChanged]) : lifetime.signal;
+	const connection: ChatConnection = { ...credentials, ...scope, sessionId, signal };
+	sessions.set(sessionId, connection);
 	return {
 		connection,
 		close() {
-			if (scope[SLOT] === connection) delete scope[SLOT];
+			if (sessions.get(sessionId) === connection) sessions.delete(sessionId);
 			lifetime.abort();
 		},
 	};

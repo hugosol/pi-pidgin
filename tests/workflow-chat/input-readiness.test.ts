@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ompAdapter } from "../../adapters/omp";
+import { nativeSessionScope } from "../../framework/behaviors/input-readiness";
 import { defineExtension } from "../../framework/interface";
 import { chatCredentials, openChatConnection } from "../../extensions/chat-connection";
 import { MANAGER_CHAT } from "../../extensions/workflow-chat/manager-chat/definition";
@@ -35,9 +36,9 @@ test("session-identity-fork-groups P32/P47 requires authenticated manager readba
 	writeFileSync(config, `endpoint: "${server.url.origin}"\nrequestTimeoutMs: 2000\ncollectTimeoutMs: 2000\nreportConfirmationTimeoutMs: 2000\napproveConfirmationTimeoutMs: 2000\n`);
 	const host = ompDouble();
 	const ctx = host.context({ sessionId, cwd: directory });
-	const lease = openChatConnection(sessionId, chatCredentials(chatId, token), "required");
+	const lease = openChatConnection(nativeSessionScope(ctx.sessionManager), sessionId, chatCredentials(chatId, token), { business: true, roleReadiness: "required" });
 	try {
-		const definition = defineExtension({ ...MANAGER_CHAT, config: { ...MANAGER_CHAT.config!, path: config } });
+		const definition = defineExtension({ ...MANAGER_CHAT, id: "manager-role-readiness-fixture", config: { ...MANAGER_CHAT.config!, path: config } });
 		const binding = ompAdapter(definition, { implementation: MANAGER_IMPLEMENTATION })(host.api);
 		expect(binding.bound).toBe(true);
 		host.startSession(ctx);

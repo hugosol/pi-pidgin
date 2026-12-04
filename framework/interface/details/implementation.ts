@@ -83,6 +83,8 @@ export interface ImplementationContext {
 
 /** Read-only preparation for one attempt in the entered owner session. No business writes. */
 export interface InitializationDelivery {
+	/** Opaque native runtime identity, shared by bindings serving this entry. */
+	readonly nativeScope: object;
 	/** The owner whose work the initialization serves, as the adapter resolved it. */
 	readonly owner: OwnerReference;
 	/** The entered native session's facts. */
@@ -104,6 +106,19 @@ export interface InitializationDelivery {
 	 * such integration to settle answers `none`, which is a normal shape rather than a failure.
 	 */
 	readonly subagents: SubagentIntegration;
+}
+
+/** Owner-scoped report of tools registered with a role-stage check, not a role grant. */
+export interface SessionRoleTools {
+	readonly nativeScope: object;
+	readonly present: boolean;
+	readonly changed: AbortSignal;
+}
+
+export interface InputReadinessHandle {
+	retry(): void;
+	close(): void;
+	roleTools(sessionId: string): SessionRoleTools | undefined;
 }
 
 export interface InputReadinessDelivery {

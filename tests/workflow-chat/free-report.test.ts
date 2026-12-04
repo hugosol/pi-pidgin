@@ -1,4 +1,8 @@
 import { expect, test } from "bun:test";
+import { nativeSessionScope } from "../../framework/behaviors/input-readiness";
+import { ompAdapter } from "../../adapters/omp";
+import { NODE_CHAT } from "../../extensions/workflow-chat/node-chat/definition";
+import { NODE_IMPLEMENTATION } from "../../extensions/workflow-chat/node-chat/shared-logic/implementation";
 import { NODE_TOOLS } from "../../extensions/workflow-chat/node-chat/shared-logic/tools";
 import { businessRoles } from "./support/business-roles";
 import connectBot from "../../extensions/connect-bot/harnesses/omp";
@@ -57,8 +61,10 @@ test("session-identity-fork-groups P24/P25: off stops business immediately; reco
 		if (!allowReport || request.headers.get("authorization") !== `Bearer ${token}`) return Response.json({ code: "node-unassociated" }, { status: 403 });
 		return Response.json({ saved: true });
 	} });
-	const roles = businessRoles(peer.url.origin, "connect-bot");
-	const ctx = host.context({ sessionId: roles.sessionId, cwd: "E:/owned/work" });
+	const sessionId = "connected-report-native";
+	const ctx = host.context({ sessionId, cwd: "E:/owned/work" });
+	expect(ompAdapter(NODE_CHAT, { implementation: NODE_IMPLEMENTATION })(host.api).bound).toBe(true);
+	const roles = businessRoles(peer.url.origin, { scope: nativeSessionScope(ctx.sessionManager), sessionId });
 	const report = (body: string) => NODE_TOOLS.find(tool => tool.name === "report")!.execute({ operations: roles.node }, { body, can_complete: false }, {
 		sessionId: roles.sessionId, callId: body,
 	});

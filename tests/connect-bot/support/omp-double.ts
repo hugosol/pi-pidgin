@@ -265,6 +265,11 @@ export function ompDouble(options: OmpDoubleOptions = {}): OmpDouble {
 		},
 }
 
+	let begun = false;
+	const startSession = (ctx: OmpCommandContext) => {
+		begun = true;
+		for (const handler of sessionHandlers.session_start) handler({ type: "session_start" }, ctx as unknown as OmpSessionContext);
+	};
 	return {
 		api,
 		async submit(text, ctx) {
@@ -363,6 +368,7 @@ export function ompDouble(options: OmpDoubleOptions = {}): OmpDouble {
 			} as unknown as OmpCommandContext;
 		},
 		run(name, args, ctx) {
+			if (!begun) startSession(ctx);
 			const registration = registrations.get(name);
 			if (registration === undefined) throw new Error(`command "${name}" was not registered`);
 			registration.handler(args, ctx);
@@ -370,11 +376,7 @@ export function ompDouble(options: OmpDoubleOptions = {}): OmpDouble {
 		startRun(ctx) {
 			for (const handler of roundHandlers.agent_start) handler({ type: "agent_start" }, ctx as unknown as OmpSessionContext);
 		},
-		startSession(ctx) {
-			for (const handler of sessionHandlers.session_start) {
-				handler({ type: "session_start" }, ctx as unknown as OmpSessionContext);
-			}
-		},
+		startSession,
 		switchSession(ctx, reason) {
 			for (const handler of sessionHandlers.session_switch) {
 				handler({ type: "session_switch", reason }, ctx as unknown as OmpSessionContext);

@@ -64,7 +64,7 @@ import { runCommandActions } from "./actions";
 import { runCommandDirected, runCommandToggle } from "./control";
 import { planContribution } from "./injection";
 import { cleanupImplementation, initializeImplementation, servingOwnerKeyOf, initializationPending, leaveInitialization, retryInitialization, startupImplementation, waitForInitialization } from "./lifecycle";
-import { inputSessionChanged, joinInputReadiness, type InputReadinessEntry } from "./input-readiness";
+import { inputSessionChanged, joinInputReadiness, nativeSessionScope, type InputReadinessEntry } from "./input-readiness";
 import { publishMarkerOnRun, publishMarkerOnViewChange, publishMarkerOnTransition, registerMarker, markerSeat } from "./marker";
 import { createRoundSynthesis, roundLives } from "./round-events";
 import { createSessionActivityAxis, type SessionActivityAxis } from "./session-activity";
@@ -560,6 +560,18 @@ export function bindExtension(
 			// that throws is reported rather than allowed to disturb the framework or another
 			// binding: see `session-events.ts` for the order and the isolation. What it returns is
 			// this start's effective startup intent, when it was the process's startup moment.
+			const nativeScope = nativeSessionScope(session.inputScope ?? port);
+			if (checksReadiness && session.event.kind === "session_start" && session.owner.kind === "owner" && session.owner.key !== readyOwnerKey) {
+				readyEntry?.leave();
+				const owner = session.owner;
+				readyOwnerKey = owner.key;
+				readyEntry = joinInputReadiness(nativeScope, { session: session.session }, {
+					initialize: () => waitForInitialization(implementation, owner.key),
+					retry: () => retryInitialization(definition.id, implementation, owner.key, port.reportDiagnostic, true),
+					roleTools: tools.length > 0 && implementation.inputReadiness?.stage === "role",
+					...(implementation.inputReadiness ? { check: implementation.inputReadiness } : {}),
+				});
+			}
 			const startup = dispatchSessionEvent(definition, state, session, groups, seat, port.reportDiagnostic, startupChoice);
 
 			if (session.event.kind === "session_start" && session.owner.kind === "owner") {
@@ -589,6 +601,7 @@ export function bindExtension(
 					definition.id,
 					implementation,
 					{
+						nativeScope,
 						owner: session.owner,
 						session: session.session,
 						hasUI: session.hasUI,
@@ -597,16 +610,6 @@ export function bindExtension(
 					port.reportDiagnostic,
 					port.subagentIntegration,
 				);
-				if (checksReadiness && session.owner.key !== readyOwnerKey) {
-					readyEntry?.leave();
-					const owner = session.owner;
-					readyOwnerKey = owner.key;
-					readyEntry = joinInputReadiness(session.inputScope ?? port, { session: session.session }, {
-						initialize: () => waitForInitialization(implementation, owner.key),
-						retry: () => retryInitialization(definition.id, implementation, owner.key, port.reportDiagnostic, true),
-						...(implementation.inputReadiness ? { check: implementation.inputReadiness } : {}),
-					});
-				}
 				return;
 			}
 
@@ -752,7 +755,7 @@ export function bindExtension(
 						...(systemContext === undefined ? {} : { systemContext }),
 					};
 				};
-				const initialized = run.owner.kind === "unresolved" || readyEntry?.readiness.closed
+				const initialized = run.owner.kind === "unresolved"
 					? undefined : initializationPending(implementation, run.owner.key);
 				const followed = run.owner.kind === "inherited" && stateInheritance(definition) === "follow"
 					? state.prepareFollowed(run.owner.key)
@@ -821,6 +824,9 @@ export function bindExtension(
 			});
 		}
 	} catch (error) {
+		// A partially registered native hook cannot participate in a later owner entry.
+		delivering = false;
+		readyEntry?.leave();
 		const failure: BindingFailure = {
 			kind: "initialization",
 			detail: `registration failed: ${error instanceof Error ? error.message : String(error)}`,
@@ -834,5 +840,6 @@ export function bindExtension(
 	}, inputReadiness: {
 		retry: () => readyEntry?.readiness.retry(),
 		close: () => readyEntry?.readiness.close(),
+		roleTools: sessionId => readyEntry?.readiness.roleTools(sessionId),
 	} };
 }

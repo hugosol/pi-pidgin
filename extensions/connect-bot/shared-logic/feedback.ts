@@ -46,7 +46,7 @@ export interface ExtensionFeedback {
 export type FeedbackInput =
 	| { readonly trigger: "arm"; readonly register: { readonly onlineCount: number } | undefined }
 	| { readonly trigger: "off"; readonly enabledBefore: boolean; readonly releaseConfirmed: boolean }
-	| { readonly trigger: "disconnecting" | "ungrouped" | "occupied" | "history-unavailable" }
+	| { readonly trigger: "disconnecting" | "ungrouped" | "occupied" | "session-occupied" | "history-unavailable" }
 	| { readonly trigger: "connection-revoked" }
 	| { readonly trigger: "push-failure"; readonly action: FailureAction }
 	| { readonly trigger: "unknown-argument"; readonly argument: string }
@@ -87,7 +87,10 @@ export function selectFeedback(input: FeedbackInput): ExtensionFeedback | undefi
 			return { level: "warning", message: "原生会话记录已保留，但未确定 Chat 分组；可重新运行 /connect-bot 重试" };
 
 		case "occupied":
-			return { level: "error", message: "当前原生会话或 Chat 已被占用，未接入 herdr-bot" };
+			return { level: "error", message: "当前 Chat 已由另一业务会话占用，未接入 herdr-bot" };
+
+		case "session-occupied":
+			return { level: "error", message: "当前原生会话已被占用，未接入 herdr-bot" };
 
 		case "disconnecting":
 			// K: a new activation arrived while the unregister the operator asked for is still on
