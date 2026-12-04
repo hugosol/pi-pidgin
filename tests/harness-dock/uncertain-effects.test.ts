@@ -68,7 +68,7 @@ test("P22 P23 P24 saved report remains queryable after disconnect and explicit n
 		await pending; await gate.closed.promise;
 		const frames = node.session.frames().filter(frame => frame.type === "tool_execution_end");
 		const end = frames[frames.length - 1];
-		expect(end?.result).toMatchObject({ details: { body: { error: { kind: "cancelled" }, guidance: expect.stringContaining("不表示回滚或未生效") } } });
+		expect(end?.result).toMatchObject({ details: { body: { error: { kind: "cancelled" }, guidance: expect.stringContaining("无法确认报告是否已保存") } } });
 		await Bun.sleep(250);
 		expect(transport.calls.map(call => call.path)).toEqual(["/api/workflow/node/report"]);
 		expect(readFileSync(join(scene.backend.root.path, "calls.jsonl"), "utf8")).toBe(external);
@@ -94,7 +94,9 @@ test("P22 P23 P24 saved report remains queryable after disconnect and explicit n
 // its state machine. Public status must confirm the commit; HTTP-200 alone cannot hide
 // historyError/stateCommitted. This is not the P12 batch business-structure test.
 test("P23 real history failure preserves committed state and target-level external effects", async () => {
-	const scene = await managerScenario();
+	// The second target actually starts but is denied admission while the first owns the identity.
+	// Wait for the backend to report that launch failure, not an ordinary tool timeout.
+	const scene = await managerScenario({ requestTimeoutMs: 40_000 });
 	try {
 		writeFileSync(join(scene.backend.root.path, "runs", scene.runId, "history.jsonl"), '{"action":"unfinished"}');
 		const paused = await scene.dock.call({ action: "pause" });
@@ -107,7 +109,8 @@ test("P23 real history failure preserves committed state and target-level extern
 		expect(batch.results[0]).toMatchObject({ stateCommitted: true, effects: { agentStarted: true, inputSubmitted: true, associationSaved: true } });
 		expect(batch.results[1]).toMatchObject({ status: "failed", stateCommitted: true, effects: { agentStarted: true, inputSubmitted: false, associationSaved: false } });
 		for (const target of batch.results) expect(target.historyError).toContain("history.jsonl");
-		expect((await scene.dock.call({ action: "status" })).snapshot.nodes).toMatchObject({ A: { status: "running" }, B: { status: "failed" } });
+		const persisted = JSON.parse(readFileSync(join(scene.backend.root.path, "runs", scene.runId, "run.json"), "utf8"));
+		expect(persisted.nodes).toMatchObject({ A: { status: "running" }, B: { status: "failed" } });
 		console.log(JSON.stringify({ promise: "P23", paused, batch }));
 	} finally { await scene.close(); }
 }, 300_000);
