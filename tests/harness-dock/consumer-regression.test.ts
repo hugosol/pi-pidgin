@@ -137,21 +137,17 @@ class PanelDouble {
 			port: 0,
 			hostname: "127.0.0.1",
 			fetch: async request => {
-				const body = await request.text();
-				try {
-					const envelope = JSON.parse(body) as { sessionId?: unknown; kind?: unknown; data?: Record<string, unknown> };
-					double.#events.push({
-						sessionId: String(envelope.sessionId),
-						kind: String(envelope.kind),
-						value: envelope.data?.value,
-						reason: envelope.data?.reason,
-					});
-				} catch {
-					// A push this endpoint cannot read is still a request it received; nothing is recorded.
-				}
-				return double.#refusing
-					? Response.json({ error: "the panel refuses this session" }, { status: 503 })
-					: Response.json({ outcome: "registered", onlineCount: 1, chatId: "consumer-chat", token: "consumer-test-token", historySaved: true });
+				const envelope = await request.json() as { sessionId?: unknown; kind?: unknown; data?: Record<string, unknown> };
+				double.#events.push({
+					sessionId: String(envelope.sessionId),
+					kind: String(envelope.kind),
+					value: envelope.data?.value,
+					reason: envelope.data?.reason,
+				});
+				if (double.#refusing) return Response.json({ error: "the panel refuses this session" }, { status: 503 });
+				return Response.json(envelope.kind === "register"
+					? { outcome: "registered", onlineCount: 1, chatId: "consumer-chat", token: "consumer-test-token", historySaved: true }
+					: { outcome: "accepted" });
 			},
 		});
 		return double;

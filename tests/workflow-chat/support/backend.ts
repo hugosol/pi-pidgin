@@ -35,8 +35,8 @@ export async function workflowBackend(collectWaitSeconds = 1): Promise<WorkflowB
 	const tomlPath = (value: string) => JSON.stringify(value.replace(/\\/g, "/"));
 	const config = join(root.path, "herdr-bot.toml");
 	writeFileSync(config, [
-		'listen_addr = "127.0.0.1:0"',
-		"[herdr]", `workspace_name = '${basename(root.path)}'`, `executable = ${tomlPath(cli)}`,
+		"[core.server]", 'listen_addr = "127.0.0.1:0"',
+		"[core.herdr]", `workspace_name = '${basename(root.path)}'`, `executable = ${tomlPath(cli)}`,
 		"[tasks]", `metadata_file = ${tomlPath(join(root.path, "options.toml"))}`, `storage_file = ${tomlPath(join(root.path, "tasks.json"))}`,
 		"[zones]", `registry_file = ${tomlPath(join(root.path, "zones.json"))}`,
 		"[sessions]", `history_file = ${tomlPath(join(root.path, "session-history.json"))}`,

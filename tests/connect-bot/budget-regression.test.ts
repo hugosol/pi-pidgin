@@ -419,7 +419,10 @@ describe("the protocol the actual herdr-bot panel receives is the frozen one (P2
 				{
 					sessionId: "budget-interop",
 					kind: "register",
-					data: { cwd: "E:/work/interop", agentType: "omp", sessionName: "interop", model: "interop-model", pid: report.pid },
+					data: {
+						cwd: "E:/work/interop", agentType: "omp", sessionName: "interop", model: "interop-model", pid: report.pid,
+						forkSources: [{ kind: "root", sessionId: "budget-interop" }],
+					},
 				},
 				{ chatId, kind: "state", data: { value: "idle" } },
 				{ chatId, kind: "heartbeat", data: { value: "idle" } },
