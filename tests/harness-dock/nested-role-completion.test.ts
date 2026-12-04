@@ -46,11 +46,11 @@ for (const host of ["omp", "pi"] as const) for (const chiefDelegated of [false, 
 				agent: host, chatName: "{chat.no}", model: "gpt-6.1-sol", thinking: "high", skill: null, prompt: "Controlled mechanism input" });
 			tasks[role] = created.tasks.find((task: { name: string }) => task.name === role).id;
 		}
-		writeFileSync(join(backend.root.path, "bots/worker.json"), JSON.stringify({ id: "worker", name: "Worker", when: "", plan_guide: "", node_guide: "", task_id: tasks.worker }));
-		writeFileSync(join(backend.root.path, "maps/inner.json"), JSON.stringify({ title: "Inner", description: "", nodes: {
+		writeFileSync(join(backend.root.path, "bots/worker.json"), JSON.stringify({ id: "worker", name: "Worker", when: "", description: "", input_rule: "", output_rule: "", task_id: tasks.worker }));
+		writeFileSync(join(backend.root.path, "maps/inner.json"), JSON.stringify({ title: "Inner", description: "", map_output_rule: { files: [{ id: "result" }] }, nodes: {
 			inside: { title: "Internal work", bot_id: "worker", input: "INTERNAL", zone: "test/inner", blocked_by: [], auto_close: false },
 		} }));
-		await backend.post("/api/scheduler/bots/save", { id: "nested", content: JSON.stringify({ name: "Nested", when: "", plan_guide: "", node_guide: "", map_file: "inner.json" }), revision: null });
+		await backend.post("/api/scheduler/bots/save", { id: "nested", content: JSON.stringify({ name: "Nested", when: "", description: "", input_rule: "", output_rule: "", map_file: "inner.json" }), revision: null });
 		writeFileSync(join(backend.root.path, "maps/outer.json"), JSON.stringify({ title: "Outer", description: "", nodes: {
 			call: { title: "Nested call", bot_id: "nested", manager_task_id: tasks.manager, input: "OUTER", zone: "test/inner", blocked_by: [], output_rule: [{ id: "result" }], auto_close: true },
 			consumer: { title: "Consumer", bot_id: "worker", input: "CONSUME", zone: "test/inner", blocked_by: ["call"] },
@@ -73,7 +73,7 @@ for (const host of ["omp", "pi"] as const) for (const chiefDelegated of [false, 
 		identify("outer-manager", backend.root.path);
 		let outer;
 		if (chiefDelegated) {
-			await backend.post("/api/scheduler/bots/save", { id: "outer", revision: null, content: JSON.stringify({ name: "Outer", when: "", plan_guide: "", node_guide: "", map_file: "outer.json" }) });
+			await backend.post("/api/scheduler/bots/save", { id: "outer", revision: null, content: JSON.stringify({ name: "Outer", when: "", description: "", input_rule: "", output_rule: "", map_file: "outer.json" }) });
 			const preview = await backend.agentPost("/api/chief/delegations/preview", "P18-chief", { botId: "outer", managerTaskId: tasks.manager, zoneId: "test/outer", input: "Nested native mechanism", materials: [] });
 			outer = await backend.agentPost("/api/chief/delegations", "P18-chief", { previewId: preview.previewId });
 		} else outer = await backend.post("/api/scheduler/maps/outer.json/runs", { managerTaskId: tasks.manager, zone: "test/outer", userInput: "Nested native mechanism" });
@@ -114,20 +114,21 @@ for (const host of ["omp", "pi"] as const) for (const chiefDelegated of [false, 
 		expect((await detail(childId)).run.nodes.inside.status).toBe("completed");
 		expect(await call("report", { body: "Completed nodes but not finished", can_complete: true })).toMatchObject({ isError: true, body: { code: "child-run-not-finished" } });
 		const parentBeforeFinish = await detail(outer.id);
-		const finished = await call("run", { action: "finish" });
-		expect(finished.body.snapshot.status).toBe("completed");
-		expect(await detail(outer.id)).toEqual(parentBeforeFinish);
 		const resultPath = join(dock.root.workDir, "result.txt");
 		writeFileSync(resultPath, "NESTED-NATIVE-829\n");
+		const finished = await call("run", { action: "finish", map_output: { files: [{ id: "result", path: resultPath }] } });
+		expect(finished.body.snapshot.status).toBe("completed");
+		expect(await detail(outer.id)).toEqual(parentBeforeFinish);
 		const approved = await call("approve", {});
 		expect(approved).toMatchObject({ isError: false, body: { executionId: execution.id, approved: true } });
-		const ready = await call("report", { body: "Finished handoff", can_complete: true, outputs: [{ id: "result", path: resultPath }] });
+		expect(await call("report", { body: "Forbidden output override", can_complete: true, outputs: [{ id: "result", path: resultPath }] })).toMatchObject({ isError: true, body: { code: "child-output-override" } });
+		const ready = await call("report", { body: "Finished handoff", can_complete: true });
 		expect(ready.body).toMatchObject({ saved: true, report: { runId: outer.id, nodeId: "call", executionId: execution.id,
 			from: { chatId: backend.chatId(nativeId) }, to: { chatId: backend.chatId("outer-manager") }, canComplete: true, outputs: [{ id: "result", path: resultPath }] } });
 		expect((await detail(outer.id)).run.nodes.call.status).toBe("running");
 		await call("report", { body: "Latest report withdraws readiness", can_complete: false });
 		expect(await parentAction(409)).toMatchObject({ code: "report-not-completable" });
-		await call("report", { body: "Latest report restores readiness", can_complete: true, outputs: [{ id: "result", path: resultPath }] });
+		await call("report", { body: "Latest report restores readiness", can_complete: true });
 		const afterFinishStatus = await call("run", { action: "status" });
 		expect(afterFinishStatus.body.snapshot).toMatchObject({ id: childId, status: "completed" });
 		const closedCalls = () => readFileSync(join(backend.root.path, "calls.jsonl"), "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line)).filter(row => row.kind === "tab_close");

@@ -25,7 +25,7 @@ test("P15/P16 actual node report is backend-attributed, saved and retrievable de
 			if (!task) throw new Error(`Missing created ${role} Task`);
 			tasks[role] = task.id;
 		}
-		writeFileSync(join(backend.root.path, "bots/worker.json"), JSON.stringify({ id: "worker", name: "worker", when: "not injected", plan_guide: "not injected", node_guide: "not injected", task_id: tasks.node }));
+		writeFileSync(join(backend.root.path, "bots/worker.json"), JSON.stringify({ id: "worker", name: "worker", when: "not injected", description: "not injected", input_rule: "not injected", output_rule: "not injected", task_id: tasks.node }));
 		writeFileSync(join(backend.root.path, "maps/work.json"), JSON.stringify({ title: "Node report interop", description: "not injected", nodes: { A: { title: "A", bot_id: "worker", input: "node input", zone: "test/node", blocked_by: [], output_rule: [{ id: "sample" }] } } }));
 		const managerId = "interop-manager-not-an-owner-key";
 		backend.behavior(managerId, backend.root.path);

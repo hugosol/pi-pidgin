@@ -67,7 +67,7 @@ for (const host of ["omp", "pi"] as const) test(`${host} P22 real backend distin
 		await terminal((await backend.post("/api/chats", { zone: "owned", taskId: tasks.chief, chatNo: preview.chatNo })).id);
 		const chief = JSON.parse(readFileSync(join(backend.root.path, "started.jsonl"), "utf8").trim().split("\n")[0]!);
 		chief.agent = "omp"; chief.agent_session = { source: "herdr:omp", agent: "omp", kind: "id", value: "fault-chief" };
-		writeFileSync(join(backend.root.path, "bots/sender.json"), JSON.stringify({ id: "sender", name: "sender", when: "", plan_guide: "", node_guide: "", task_id: tasks.sender }));
+		writeFileSync(join(backend.root.path, "bots/sender.json"), JSON.stringify({ id: "sender", name: "sender", when: "", description: "", input_rule: "", output_rule: "", task_id: tasks.sender }));
 		const nativeFile = join(backend.root.path, "native-sender.jsonl");
 		writeFileSync(nativeFile, JSON.stringify({ type: "session", version: 3, id: nativeId, cwd: dock.root.workDir }) + "\n");
 		writeFileSync(join(backend.root.path, "behavior.json"), JSON.stringify({ native_session: { source: `herdr:${host}`, agent: host, kind: "path", value: nativeFile }, native_cwd: dock.root.workDir }));
@@ -96,7 +96,7 @@ for (const host of ["omp", "pi"] as const) test(`${host} P22 real backend distin
 		const saved = await approved();
 		expect(saved).toMatchObject({ details: { body: { saved: true, notification: { status: "failed" }, guidance: expect.stringContaining("不代表可靠接收") } } });
 		const first = (await reports()).reports;
-		expect(first).toHaveLength(1); expect(first[0].body).toEqual(body);
+		expect(first).toHaveLength(1); expect(first[0].body).toEqual({ ...body, outputs: [] });
 		// P37: this SAME persisted identity is consumed by both installed hosts,
 		// not two peer-generated copies or a source-wiring snapshot.
 		const consumers: unknown[] = [];
@@ -105,6 +105,9 @@ for (const host of ["omp", "pi"] as const) test(`${host} P22 real backend distin
 		for (const readerHost of ["omp", "pi"] as const) {
 			const reader = await chiefDock(readerHost, backend.endpoint);
 			try {
+				const { current } = await fetch(`${backend.endpoint}/api/chief`).then(response => response.json());
+				expect(current.chatId).toBe(backend.chatId(previousChief));
+				await backend.post("/api/chief/release", { claimId: current.claimId });
 				await backend.agentPost("/api/sessions/events", previousChief, { kind: "unregister" });
 				const readerData = (await reader.state()).data;
 				if (!readerData || typeof readerData !== "object" || !("sessionId" in readerData) || typeof readerData.sessionId !== "string") throw new Error("Native reader identity unavailable");
@@ -128,7 +131,7 @@ for (const host of ["omp", "pi"] as const) test(`${host} P22 real backend distin
 		const uncertain = await approved();
 		expect(uncertain).toMatchObject({ isError: true, details: { body: { guidance: expect.stringContaining("不表示回滚或未生效") } } });
 		const after = (await reports()).reports;
-		expect(after).toHaveLength(2); expect(after[0]).toEqual(first[0]); expect(after[1].body).toEqual(body);
+		expect(after).toHaveLength(2); expect(after[0]).toEqual(first[0]); expect(after[1].body).toEqual({ ...body, outputs: [] });
 		const observed = wire.length, notifications = calls().length;
 		// Actual configured confirmation budget, no model/business retry by the driver.
 		await Bun.sleep(2100);

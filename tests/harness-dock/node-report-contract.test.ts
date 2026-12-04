@@ -26,7 +26,7 @@ for (const host of ["omp", "pi"] as const) test(`${host}: P7/P8/P26 report rejec
 				agent: role === "manager" ? "omp" : host, chatName: "{chat.no}", model: "gpt-6.1-sol", thinking: "high", skill: "teach", prompt: "Contract dock" });
 			tasks[role] = created.tasks.find((task: { name: string }) => task.name === role).id;
 		}
-		writeFileSync(join(backend.root.path, "bots/worker.json"), JSON.stringify({ id: "worker", name: "worker", when: "", plan_guide: "", node_guide: "", task_id: tasks.node }));
+		writeFileSync(join(backend.root.path, "bots/worker.json"), JSON.stringify({ id: "worker", name: "worker", when: "", description: "", input_rule: "", output_rule: "", task_id: tasks.node }));
 		writeFileSync(join(backend.root.path, "maps/contract.json"), JSON.stringify({ title: "Report contract", description: "", nodes: {
 			A: { title: "A", bot_id: "worker", input: "Contract", zone: "test/node", blocked_by: [], output_rule: [{ id: "handoff" }] },
 		} }));

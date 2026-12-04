@@ -93,6 +93,15 @@ class PanelDouble {
 			hostname: "127.0.0.1",
 			fetch: async request => {
 				const path = new URL(request.url).pathname;
+				if (path === "/api/chief/qualify" && request.method === "POST") {
+					const chatId = request.headers.get("x-herdr-chat-id");
+					const admission = chatId?.split("-")[1];
+					const body = await request.json() as { chatId?: string };
+					if (!admission || body.chatId !== chatId || request.headers.get("authorization") !== `Bearer test-token-${admission}`) {
+						return Response.json({ code: "invalid-chat-credentials" }, { status: 401 });
+					}
+					return Response.json({ current: { chatId, claimId: `claim-${admission}`, phase: "registered" } });
+				}
 				if (path === "/api/agent/scheduler/bots" && request.method === "GET") {
 					const chatId = request.headers.get("x-herdr-chat-id");
 					const authorization = request.headers.get("authorization");

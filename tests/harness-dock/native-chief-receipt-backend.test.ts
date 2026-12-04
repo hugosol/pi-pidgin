@@ -53,7 +53,7 @@ for (const host of ["omp", "pi"] as const) test(`${host} actual receive pipeline
 		writeFileSync(workerFile, JSON.stringify({ type: "session", version: 3, id: workerId, timestamp: "2026-11-12T00:00:00.000Z", cwd }) + "\n");
 		const workers = await backend.post("/api/tasks", { name: "recovery-worker", taskType: "normal", agent: host, chatName: "worker {chat.no}", model: "default", prompt: "Controlled worker" });
 		const worker = workers.tasks.find((task: { name: string }) => task.name === "recovery-worker");
-		writeFileSync(join(backend.root.path, "bots/worker.json"), JSON.stringify({ id: "recovery-bot", name: "Recovery worker", when: "Create an invoice capability", plan_guide: "", node_guide: "", task_id: worker.id }));
+		writeFileSync(join(backend.root.path, "bots/worker.json"), JSON.stringify({ id: "recovery-bot", name: "Recovery worker", when: "Create an invoice capability", description: "", input_rule: "", output_rule: "", task_id: worker.id }));
 		writeFileSync(join(backend.root.path, "behavior.json"), JSON.stringify({ native_session: { source: `herdr:${host}`, agent: host, kind: "path", value: workerFile }, native_cwd: cwd }));
 		const delegation = await backend.agentPost("/api/chief/delegations/preview", chiefId, { botId: "recovery-bot", zoneId: "recovery/native", input: "Create the reusable capability; do not execute invoices", materials: [] });
 		const launched = await backend.agentPost("/api/chief/delegations", chiefId, { previewId: delegation.previewId });

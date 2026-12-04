@@ -21,7 +21,7 @@ export async function managerScenario(budgets: { requestTimeoutMs?: number; coll
 			const result = await backend.post("/api/tasks", { name: `state-${role}`, taskType: role === "node" ? "normal" : "manager", agent: "omp", chatName: "{chat.no}", model: "gpt-6.1-sol", thinking: "high", skill: "teach", prompt: `FIXED-${role}` });
 			tasks[role] = result.tasks.find((task: { name: string }) => task.name === `state-${role}`).id;
 		}
-		writeFileSync(join(backend.root.path, "bots/worker.json"), JSON.stringify({ id: "worker", name: "worker", when: "", plan_guide: "", node_guide: "", task_id: tasks.node }));
+		writeFileSync(join(backend.root.path, "bots/worker.json"), JSON.stringify({ id: "worker", name: "worker", when: "", description: "", input_rule: "", output_rule: "", task_id: tasks.node }));
 		writeFileSync(join(backend.root.path, "maps/fan-in.json"), JSON.stringify({ title: "A B into C", description: "independent small graph", nodes: {
 			A: { title: "A", bot_id: "worker", input: "alpha", zone: "test/manager", blocked_by: [], output_rule: [{ id: "handoff" }] },
 			B: { title: "B", bot_id: "worker", input: "beta", zone: "test/manager", blocked_by: [] },

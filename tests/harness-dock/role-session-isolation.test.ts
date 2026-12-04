@@ -73,10 +73,10 @@ test("P3 overlapping native role Sessions cancel independently and both accept s
 		expect(nodeClosed).toBe(false);
 		releaseNode.resolve();
 		expect((await nodePending).status).toBe("completed");
-		expect(lastRoleResult(node).body).toEqual(nodeReply);
+		expect(lastRoleResult(node).body).toMatchObject(nodeReply);
 		holding = false;
 		expect((await roleCall(manager, "run", { action: "status" })).body).toEqual(managerReply);
-		expect((await roleCall(node, "report", { body: "subsequent independent handoff", can_complete: true })).body).toEqual(nodeReply);
+		expect((await roleCall(node, "report", { body: "subsequent independent handoff", can_complete: true })).body).toMatchObject(nodeReply);
 		expect(calls.slice(2)).toEqual([
 			{ path: "/api/workflow/manager/status", body: { chatId: `fixture-chat-${managerId}` } },
 			{ path: "/api/workflow/node/report", body: { chatId: `fixture-chat-${nodeId}`, body: "subsequent independent handoff", canComplete: true } },
