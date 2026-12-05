@@ -20,7 +20,7 @@
  * is one function either way.
  */
 import type { DeclaredValueSeam } from "../../../../framework/interface/state";
-import { stopLocalEffects } from "../session/session";
+import { stopLocalEffects, type BotSession } from "../session/session";
 
 /**
  * End one owner's connection locally: stop this extension's effects for it, then clear the
@@ -29,7 +29,7 @@ import { stopLocalEffects } from "../session/session";
  * Synchronous by design — a caller that then awaits the panel must already have stopped
  * everything locally, so what the operator's command did is never held up by a network wait.
  */
-export function disarmLocally(state: DeclaredValueSeam, ownerKey: string): void {
-	stopLocalEffects(ownerKey);
+export function disarmLocally(state: DeclaredValueSeam, session: BotSession | undefined): void {
+	stopLocalEffects(session);
 	if (state.read()) state.write(false);
 }

@@ -226,7 +226,7 @@ describe("the public binding in a real session (P28, P56)", () => {
 		}, 120_000);
 	}
 
-	test("the host loads it with its validated configuration, waits for its initialization, runs its actions and cleans it up once", async () => {
+	test("the host waits for the initial Owner entry, runs its actions and disposes its binding on exit", async () => {
 		const entered = Promise.withResolvers<void>();
 		const release = Promise.withResolvers<void>();
 		const gate = Bun.serve({
@@ -310,7 +310,7 @@ describe("the public binding in a real session (P28, P56)", () => {
 		}
 	}, 120_000);
 
-	test("an ordinary switch keeps the one instance, and the shutdown cleans it once", async () => {
+	test("Owner entries prepare again without recreating the business instance", async () => {
 		const run = await startRun("binding-lifecycle-switch", SWITCH_PROVIDER);
 		try {
 			// Loading the extension ran its factory — the declared configuration was read and
@@ -324,7 +324,9 @@ describe("the public binding in a real session (P28, P56)", () => {
 			// action runs.
 			await run.session.prompt("first session");
 			await run.session.prompt(`/${LIFECYCLE_COMMAND} ${LIFECYCLE_SYNC_ACTION}`);
-			const firstSessionFile = run.session.sessionLog().file;
+			const firstSession = run.session.sessionLog();
+			const firstSessionFile = firstSession.file;
+			const firstId = firstSession.entries.find(entry => entry.type === "session")?.id;
 
 			// An ordinary model and effort change on the session being served: not a boundary.
 			await run.session.request({ type: "set_model", provider: VIEWED_PROVIDER, modelId: VIEWED_MODEL_B });
@@ -337,16 +339,18 @@ describe("the public binding in a real session (P28, P56)", () => {
 			await run.session.request({ type: "set_thinking_level", level: chosenLevel });
 			await run.session.prompt(`/${LIFECYCLE_COMMAND} ${LIFECYCLE_SYNC_ACTION}`);
 
-			// A tree navigation: the host rewinds onto a new session file at the first user message,
-			// which is an ordinary transition of the same kind rather than a disposal.
+			// Branching creates another native identity; it is not same-identity tree navigation.
 			const tree = await run.session.request({ type: "get_tree" });
 			const branched = await run.session.request({ type: "branch", entryId: firstUserEntryId(tree) });
 			expect(payloadRecord(branched).cancelled).toBe(false);
+			await run.session.prompt('turn in the branch');
+			const branchId = run.session.sessionLog().entries.find(entry => entry.type === "session")?.id;
 			await run.session.prompt(`/${LIFECYCLE_COMMAND} ${LIFECYCLE_SYNC_ACTION}`);
 
 			// Switching back is the same instance serving the first session again.
 			const resumed = await run.session.request({ type: "switch_session", sessionPath: firstSessionFile });
 			expect(payloadRecord(resumed).cancelled).toBe(false);
+			await run.session.prompt('turn after returning to the first session');
 			await run.session.prompt(`/${LIFECYCLE_COMMAND} ${LIFECYCLE_SYNC_ACTION}`);
 
 			// And another session takes over again, so the run ends while the instance is serving a
@@ -355,12 +359,19 @@ describe("the public binding in a real session (P28, P56)", () => {
 			// served owner rather than about the first one that ever started.
 			const created = await run.session.request({ type: "new_session" });
 			expect(payloadRecord(created).cancelled).toBe(false);
+			await run.session.prompt('turn in the new session before shutdown');
+			const newId = run.session.sessionLog().entries.find(entry => entry.type === "session")?.id;
 			expect(run.session.stderr()).not.toContain("[binding-lifecycle] cleanup");
 			await run.session.prompt(`/${LIFECYCLE_COMMAND} ${LIFECYCLE_SYNC_ACTION}`);
 
 			const evidence = run.session.stderr();
 			expect(evidence.match(/\[binding-lifecycle\] loaded config=/g) ?? []).toHaveLength(1);
-			expect(evidence.match(/\[binding-lifecycle\] initialize started/g) ?? []).toHaveLength(1);
+			if (typeof firstId !== "string" || typeof branchId !== "string" || typeof newId !== "string") {
+				throw new Error("The native journals must identify each entered session");
+			}
+			expect(new Set([firstId, branchId, newId]).size).toBe(3);
+			expect(Array.from(evidence.matchAll(/\[binding-lifecycle\] initialize settled instance=1 session=(\S+)/g), match => match[1]))
+				.toEqual([firstId, branchId, firstId, newId]);
 			// Five invocations, all of the one instance that was built at load.
 			expect(evidence.match(/\[binding-lifecycle\] action reported instance=1/g) ?? []).toHaveLength(5);
 			await run.session.stop({ timeoutMs: 10_000 });

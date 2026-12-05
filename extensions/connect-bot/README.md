@@ -9,21 +9,28 @@ harness-independent logic is under [`shared-logic/`](shared-logic). Its OMP asse
 
 ## Chat connection and native sessions
 
-One successful registration opens one Chat connection. The backend issues a `chatId` and token.
-The extension keeps both in memory and passes the token only in HTTP headers. No persisted
-native entry, tool argument, prompt, notice, or marker contains the token.
+One successful registration admits one concrete native session. The backend supplies its Chat ID
+and a fresh token, kept only in memory and sent only through authenticated HTTP headers. The Chat
+is a persistent group: its role, memo and history do not depend on which session is connected.
+The panel refuses duplicate registrations of the same native session. Different native sessions
+can share a Chat; only one at a time can hold a business admission. A registration reports
+`data.business` based on the workflow tools actually registered for that native session, not
+its Chat’s saved role. A plain panel connection never authorizes business tools.
 
-An OMP branch or session switch and a Pi new, fork, or resume replace the native Session without
-replacing the Chat. The extension publishes the new main-session facts to the same Chat and
-moves the marker to that Session. It does not register or unregister on transfer. The framework
-still retires the previous native Session and cancels its workflow requests and approvals.
-Subagents do not change the Chat's native record.
+When OMP or Pi enters another native session, connect-bot stops the old heartbeat and business
+requests, ends the old admission and then requests a new one. The backend reuses an existing
+assignment or resolves the new session's actual fork provenance; it never assumes that the
+previously viewed session is a fork's source. A fork has no priority over a competing applicant.
+Same-identity navigation does not start a new admission. Initial input, Skills, approvals and
+business actions are not replayed.
 
-`/connect-bot` does nothing if registration is pending or the connection is active. `/connect-bot off`
-ends local effects and cancels workflow requests before sending a best-effort authenticated
-unregister. A late receipt for a cancelled register is used only to release that row. The next
-manual `/connect-bot` starts a new Chat. Process disposal stops local effects and leaves any row
-to expire. A rejected token cannot trigger a background registration.
+`/connect-bot` is idempotent while registration is pending or connected. `/connect-bot off`
+immediately stops local effects and clears authority, then sends an authenticated unregister.
+Without the backend's acknowledgement, the operator is told that remote release is unconfirmed.
+Ordinary dialogue can continue after off, but business tools do not send without a current
+admission and remain subject to backend authorization. Reconnecting the same session reuses its
+history and role with a new token. If the process quits, local effects stop and any surviving
+remote row expires under the backend's policy.
 
 ## Managed launch observations
 
@@ -55,27 +62,23 @@ When both launch correlation variables are present, only the wrapper with that c
 binds. The selected wrapper admits the first managed startup even if its ordinary policy is manual.
 A Pi replacement runtime uses the same wrapper but cannot reuse the consumed launch proof.
 
-The first managed startup register includes `data.launch: {launchId, targetId}`. The backend
-uses that correlation and native facts to admit the Chat allocated for launch or selected for
-Resume. The extension consumes the correlation before sending the register, including when its
-result is unknown. Manual commands never send it. Launch observations cannot authenticate a
-business request. Submitting initial input requires both native readiness and Chat admission,
-and still goes through the host's input check.
+The first managed admission includes `data.launch: {launchId, targetId}`. The backend uses
+that correlation with verified native identity, the resolved Chat and the current admission to
+confirm the managed role. An explicit retry can use the same correlation while still entering
+that original session; success, off or transfer retires it. A later fork, replacement session or
+reconnection after off cannot reuse it. Launch observations cannot authenticate business requests
+or prove that initial input was submitted.
 
-## History persistence feedback
+## History and unknown provenance
 
-An accepted registration and persistent history are separate results. A registered receipt with
-`historySaved: false` still arms the session, retains its marker, starts the ordinary state reports
-and heartbeat, and does not spend the connection failure budget. Pi and OMP both show a **warning**
-to the operator saying the connection succeeded but history could not be saved. This uses the normal
-UI/stderr feedback transport, never model context. Check the panel's storage when you see the
-warning. Repeating `/connect-bot` does not retry persistence, and disconnecting before reconnecting
-creates a new Chat.
+A session with unknown fork provenance can be recorded without a Chat. It gains no business
+authority until the backend can determine its group. Run `/connect-bot` again to re-read the
+available source evidence and request admission explicitly. A storage refusal also leaves the
+session disconnected; check the panel's storage before retrying. Neither outcome triggers an
+automatic repeat of a registration write.
 
-`history-warning.test.ts` observes the actual command, visible warning, marker and controlled
-heartbeat cadence. `history-interop.test.ts` additionally uses real HTTP and isolated panel storage,
-checks both native callers, explicit recovery and completion shutdown monitoring/countdown without
-executing any real shutdown. The shared panel helper defaults to the sibling checkout's
+`history-interop.test.ts` exercises explicit recovery over real HTTP and isolated panel storage,
+without executing any real shutdown. The shared panel helper defaults to the sibling checkout's
 `backend/target/debug/examples/safe_shutdown_shell(.exe)`, built with
 `cargo build --example safe_shutdown_shell --manifest-path ../herdr-bot/backend/Cargo.toml`.
 For a checkout elsewhere (including a temporary worktree), set `HERDR_BOT_BINARY` to that safe example
@@ -149,23 +152,27 @@ was loaded, because the intent was stated, or because the register request was e
 declared `enabled` value — and therefore the `◐ connectBot` marker — stays off until a valid panel
 receipt arrives. A refusal — or any other answer that is not a valid registered receipt, including
 a request that never completes — leaves it off with no marker, no state report and no heartbeat,
-and reports the extension's existing failure text; the agent keeps working.
+and reports the extension's existing failure text.
 
-**The attempt never blocks the agent.** The registration is queued and the startup entry returns
-immediately, exactly as the command path does. The process's first model request is issued whether
-the panel has answered or not. The framework does not add a completion barrier, a retry, or a
-general background queue for this: an attempt the panel refuses is simply over, and a later
-`/connect-bot` is the operator's retry. An `off` while an attempt is on the wire invalidates it, and
-the end of the owner's session invalidates every attempt that owner still has outstanding, so a
-late receipt cannot enable a session that has moved on. The existing initialization and subagent
-integration waits are untouched by this: the startup entry is called beside them, not added to
-them.
+**Only a business connection waits for the panel before model input.** Native initialization
+still runs for every session. Without registered chief, workflow or report tools, ordinary
+conversation proceeds before registration and during panel outages. A definitive same-native
+refusal (`session-occupied`) stops new submissions until explicit retry or `/connect-bot off`.
+An unavailable panel cannot arbitrate across processes; the native host's own file locking
+still applies.
 
-**The startup attempt belongs to the process's first main session start.** A new, resumed or forked
-session after it — and a navigation that keeps the same owner — follows the ordinary session rules:
-it starts unarmed unless something in this process arms it, and the policy is not applied again. An
-edit to the selected document likewise takes effect only in the next process; the running process
-keeps the value and the connection it read at binding.
+With business tools and an active connection attempt, the native input hook also requires an
+authenticated acknowledgement of the current admission and applicable role context. A refusal
+or timeout drops that submission; use `/connect-bot` to retry, then send a new submission.
+`/connect-bot off` cancels pending admission and allows new ordinary conversation without a
+business credential. OMP can serialize slash submissions behind its current input hook, so the
+slash command takes effect when that hook returns. Native transfer cancels old submissions;
+late receipts and role reads cannot admit the replacement. This wait also precedes automatic
+compaction triggered by native input, not internal traffic that never crosses the hook.
+
+**Startup policy applies to the process's first main-session entry.** A later native entry follows
+the transfer rules above, not another application of startup policy. A policy edit takes effect in
+the next process only.
 
 **State is not remembered across starts.** connect-bot still declares `memory` persistence and
 `none` inheritance. A previous process's row, an old persisted payload, or a subagent's activity
@@ -200,10 +207,9 @@ included. Every event uses `POST /api/sessions/events`.
 
 | Event | Envelope |
 | --- | --- |
-| `register` | `{kind,sessionId,data:{agentType,cwd,pid,sessionFile?,sessionName?,model?,launch?}}` |
+| `register` | `{kind,sessionId,data:{agentType,cwd,pid,sessionFile?,sessionName?,model?,forkSources,launch?}}` |
 | `launch_identity`, `launch_ready`, `launch_ended` | `{kind,sessionId,data}` with the launch evidence above |
 | `heartbeat`, `state`, `unregister` | `{kind,chatId,data?}` |
-| `session` | `{kind,chatId,data:{sessionId,agentType,cwd,pid,sessionFile?,sessionName?,model?}}` |
 
 Only register and launch observations are unauthenticated bootstrap events. Other events carry
 `x-herdr-chat-id` and `Authorization: Bearer <token>`. Only a valid heartbeat can restore an
@@ -224,8 +230,8 @@ binding instead of letting it run on an invented one.
 | `requestTimeoutMs` | The wait budget of **one** HTTP request, in **milliseconds** (a whole number, 1–2147483647). |
 
 `requestTimeoutMs` is one budget for every request the extension makes — `register` (`/connect-bot`),
-the explicit `unregister` (`/connect-bot off`), and the background heartbeat/state and native
-transition pushes — with no per-operation timeout left; the repository ships `1000`.
+`unregister` (off or transfer), heartbeat and state; the repository ships `1000`. Native fork
+lookup is separately bounded by the same duration before a register is sent.
 A validated configuration is read once per extension per process, so **a changed value takes effect
 only after restarting the harness**, never inside the running process
 ([`tests/connect-bot/request-timeout.test.ts`](../../tests/connect-bot/request-timeout.test.ts)). The
@@ -248,9 +254,9 @@ Both terms are this context's vocabulary in [GLOSSARY.md](GLOSSARY.md).
 
 The automated face of this round is
 [`tests/harness-dock/connect-bot-startup.test.ts`](../../tests/harness-dock/connect-bot-startup.test.ts):
-a held register keeps the marker off while the independent capture endpoint already received the
-first model request; a refusal renders the existing failure text, sends no state report or
-heartbeat, is not retried, and leaves later turns and the manual command working; the real
+a held register keeps the marker off and prevents the first model request until admission is
+confirmed; a refusal renders the existing failure text, sends no state report or heartbeat, and
+blocks input until the operator retries or turns connect-bot off; the real
 isolated panel's own table shows the startup row, its state report and the command's removal.
 What remains to a person is the rendered terminal: no enabled marker before a valid receipt, the
 marker after it, and the failure feedback with no marker. Prepare a throwaway deployment and an
@@ -323,8 +329,8 @@ PI_CODING_AGENT_DIR="$PWD/$ACCEPT_ROOT/agent-state" "${OMP_CLI:-omp}" \
 and no enabled notice. The startup register is attempted without a command; once the isolated panel
 answers, the notification `已接入 herdr-bot 面板（当前 1 个在线会话）` appears (the count is the
 panel's own) and the marker line appears with it. A recording from before launch through that
-notice is the evidence; the first request may already have been sent while no marker was shown —
-that is the non-blocking behavior, not a missing startup. The panel's read side
+notice is the evidence. A prompt submitted before admission must not send a model request until
+admission is confirmed. The panel's read side
 (`curl -N http://127.0.0.1:18788/api/sessions/events`) shows the same row arriving, so the
 terminal and the panel's own table carry the same order. The pre-receipt interval is asserted
 exactly by the held-register case above; the visual check confirms how those two states render.
@@ -332,9 +338,9 @@ exactly by the held-register case above; the visual check confirms how those two
 **P19 — a failed registration stays off.** Stop the panel, exit the session, and launch the same
 automatic entrypoint again in a fresh process. The terminal shows
 `无法连接 herdr-bot，未启用；请确认面板已启动`, no marker and no enabled notice. Type a prompt: the
-agent still answers. Restart the panel, then run `/connect-bot`; the marker and the connected
-notice appear, showing the failure was not retried on its own and the original command remains the
-operator's retry. Capture the failure terminal and the later command result.
+input is refused without reaching the model. Restart the panel, then run `/connect-bot`; the marker
+and connected notice appear. Submit a new prompt and verify only that prompt runs. Alternatively,
+use `/connect-bot off` to continue ordinary conversation without Chat authority.
 
 Until the user confirms these rendered observations, the visual part of P18/P19 stays
 **unverified**; the automated results prove the protocol, State latch and order, not how the

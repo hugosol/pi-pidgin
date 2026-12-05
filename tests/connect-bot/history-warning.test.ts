@@ -6,10 +6,8 @@ import { cleanupPanelTest, setPanelRequestForTest } from "./support/panel-protoc
 
 afterEach(cleanupPanelTest);
 
-// S3/P18/P19/P22: a successful register with failed history must visibly warn the
-// operator, keep the marker and continue normal heartbeat only. Dropping the
-// extra receipt fields would leave only the ordinary success notification.
-test("connect warns its operator without disarming or autonomously registering again", async () => {
+// A failed history write cannot leave the extension armed or cause a background retry.
+test("session-identity-fork-groups P58: a history persistence refusal never opens local authority", async () => {
     const requests: string[] = [];
     const clock = new ControlledClock();
     const double = ompDouble({ timers: { kind: "controlled", clock } });
@@ -17,25 +15,19 @@ test("connect warns its operator without disarming or autonomously registering a
     setPanelRequestForTest(async (_url, options) => {
         const kind = JSON.parse(options?.body ?? "{}").kind;
         requests.push(kind);
-        return ({ ok: true as const, response: Response.json(kind === "register" ? {
-            outcome:"registered", onlineCount:1, chatId:"history-chat", token:"history-test-token", historySaved:false,
-            historyWarning:{code:"history-save-failed", message:"History unavailable"}
-        } : {outcome:"accepted"}) });
+        return { ok: true, response: Response.json({ code: "history-save-failed" }, { status: 500 }) };
     });
     const ctx = double.context({ sessionId:"history-warning-native", cwd:"C:/literal/project", idle:false });
     try {
         const notice = double.nextNotification();
         double.run("connect-bot", "", ctx);
         await notice;
-        expect(double.notifications[double.notifications.length - 1]).toMatch(/已接入.*历史.*失败/);
-        expect(double.notificationLevels[double.notificationLevels.length - 1]).toBe("warning");
-        expect(double.widgets[double.widgets.length - 1]?.lines?.join(" ")).toContain("connectBot");
-        expect(requests).toEqual(["register", "state"]);
+        expect(double.notifications).toEqual(["原生会话记录保存失败，未接入 herdr-bot；请检查面板存储后重试"]);
+        expect(double.notificationLevels).toEqual(["error"]);
+        expect(double.widgets[double.widgets.length - 1]?.lines).toBeUndefined();
         await clock.advanceBy(60_000);
-        for(let turn=0;turn<100;turn++) await Promise.resolve();
-        expect(requests).toEqual(["register", "state", ...Array(6).fill("heartbeat")]);
-        expect(double.timers).toHaveLength(1);
-        expect(double.timers[0]?.cancelled).toBe(false);
+        expect(requests).toEqual(["register"]);
+        expect(double.timers).toHaveLength(0);
     } finally {
         double.run("connect-bot", "off", ctx);
     }

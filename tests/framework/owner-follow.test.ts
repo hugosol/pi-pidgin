@@ -572,7 +572,6 @@ describe("the pi assembly reads a followed Owner a session this process serves h
 		// link, exactly as a provider-spawned session does.
 		const ownerFile = files.path("owner.jsonl");
 		files.write("owner.jsonl", { type: "session", id: "pi-follow-owner" });
-		files.write("child.jsonl", { type: "session", id: "pi-follow-child", parentSession: ownerFile });
 
 		// The process serving the owner: a real pi assembly, with the extension turned on in the branch
 		// its own session start restored.
@@ -592,9 +591,10 @@ describe("the pi assembly reads a followed Owner a session this process serves h
 		const following = boundPiSurface({ definition: CODEBASE_TOOLS, childEntry: CHILD_ENTRY });
 		const child = {
 			sessionId: "pi-follow-child",
-			header: { type: "session" as const, id: "pi-follow-child", parentSession: files.path("child.jsonl") },
+			providerParentSessionId: "pi-follow-owner",
+			header: { type: "session" as const, id: "pi-follow-child", parentSession: ownerFile },
 		};
-		following.sessionStarts(child, "resume");
+		following.sessionStarts(child, "startup");
 		expect(following.sessions[0]!.owner).toEqual({ kind: "inherited", key: "main:pi-follow-owner" });
 
 		// The spawned session's own run projects the displayed seat, and the Owner's line is what the
@@ -622,7 +622,6 @@ describe("the pi assembly reads a followed Owner a session this process serves h
 		const files = sessionFileDir();
 		const ownerFile = files.path("none-owner.jsonl");
 		files.write("none-owner.jsonl", { type: "session", id: "pi-none-owner" });
-		files.write("none-child.jsonl", { type: "session", id: "pi-none-child", parentSession: ownerFile });
 
 		// The same two sessions with a definition whose State inheritance is the default: nothing is
 		// offered for the owner, and the spawned session reads no access at all.
@@ -640,9 +639,10 @@ describe("the pi assembly reads a followed Owner a session this process serves h
 		const following = boundPiSurface({ definition: NONE_PROBE, childEntry: CHILD_ENTRY });
 		const child = {
 			sessionId: "pi-none-child",
-			header: { type: "session" as const, id: "pi-none-child", parentSession: files.path("none-child.jsonl") },
+			providerParentSessionId: "pi-none-owner",
+			header: { type: "session" as const, id: "pi-none-child", parentSession: ownerFile },
 		};
-		following.sessionStarts(child, "resume");
+		following.sessionStarts(child, "startup");
 		following.agentStarts(child, "user");
 
 		expect(following.widgets).toEqual([]);

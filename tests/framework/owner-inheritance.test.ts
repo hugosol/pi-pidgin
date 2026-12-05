@@ -313,7 +313,7 @@ describe("per-field inheritance: a subagent reads the declared default unless th
 		// The owner is enabled by its own branch, so its own run contributes the slot and
 		// re-asserts the area: the scenario does reach an active owner.
 		const rendersBeforeRuns = double.widgets.length;
-		expect(owner.run()?.message.customType).toBe("default-scope-tools:init");
+		expect(owner.run()?.message?.customType).toBe("default-scope-tools:init");
 		// The subagent reads the field's declared default instead of the owner's value, so
 		// its run contributes nothing and renders no line of the owner's.
 		expect(subagent.run()).toBeUndefined();
@@ -345,7 +345,7 @@ describe("per-field inheritance: an explicit follow keeps the live read (P4, C3)
 		// the slot its own branch calls for. No slot identity yet → init.
 		main.command();
 		expect(double.appended[1]).toEqual({ customType: STATE_ENTRY_TYPE, data: { enabled: true } });
-		expect(child.run()?.message.customType).toBe(INIT_IDENTITY);
+		expect(child.run()?.message?.customType).toBe(INIT_IDENTITY);
 	});
 
 	test("a subagent's run derives its slot from its own branch, not the owner's", () => {
@@ -357,7 +357,7 @@ describe("per-field inheritance: an explicit follow keeps the live read (P4, C3)
 
 		// Enabled and already initialised on its own branch → the repeating slot, not a
 		// second init.
-		expect(child.run()?.message.customType).toBe(REMINDER_IDENTITY);
+		expect(child.run()?.message?.customType).toBe(REMINDER_IDENTITY);
 	});
 
 	test("a nested subagent walks up the parent chain to the same root owner", () => {
@@ -370,9 +370,9 @@ describe("per-field inheritance: an explicit follow keeps the live read (P4, C3)
 
 		// Two hops up: the grandchild follows the same root owner, so it initialises its
 		// own branch while that owner is enabled.
-		expect(grandchild.run()?.message.customType).toBe(INIT_IDENTITY);
+		expect(grandchild.run()?.message?.customType).toBe(INIT_IDENTITY);
 		// ...and the direct child, on the same owner, does the same on its own branch.
-		expect(child.run()?.message.customType).toBe(INIT_IDENTITY);
+		expect(child.run()?.message?.customType).toBe(INIT_IDENTITY);
 	});
 });
 
@@ -484,7 +484,7 @@ describe("two extensions with different per-field policies coexist (P3, P4)", ()
 
 		// The followed field contributes on the subagent's branch and re-asserts the area...
 		const rendersBeforeRuns = double.widgets.length;
-		expect(persistedSub.run()?.message.customType).toBe(INIT_IDENTITY);
+		expect(persistedSub.run()?.message?.customType).toBe(INIT_IDENTITY);
 		// ...while the memory field, enabled in its owner, is still absent from the subagent:
 		// its run contributes nothing, and the area the subagent renders is its own effective
 		// projection — the followed field's live value and the memory field's declared default —

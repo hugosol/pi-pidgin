@@ -25,6 +25,17 @@ http:
 # location record and a POSIX socket file are files, and they live here.
 runtimeDir: ".runtime"
 
+# One budget per extension per owner entry (or explicit retry). The initial attempt is
+# not a retry; the timeout also covers execution, cleanup between attempts and waiting.
+initialization:
+  maxRetries: 2
+  timeoutMs: 15000
+  retryDelayMs: 250
+
+# A separate deadline for the entire input wait, including pending initialization,
+# admission and role reads. The allowed maximum is below the OMP input-hook deadline.
+inputReadinessTimeoutMs: 15000
+
 # Optional pi-subagents package root, selecting the repository's declared dependency.
 # This affects integration only; Pi must still load the pi-subagents extension.
 # Omit packagePath to use normal repository dependency resolution. Relative paths are

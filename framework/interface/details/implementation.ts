@@ -16,11 +16,11 @@
  * - the factory is called once, after the definition's configuration was read and validated and
  *   before anything is registered, and what it builds is kept for the life of the process (one
  *   shared business instance per extension, whatever session or subagent binds next);
- * - `initialize` is called at most once, at the node where provider facts are readable, and the
- *   first model request waits for it to settle;
+ * - `initialize` prepares read-only facts and resources at each Owner entry; failed attempts may
+ *   retry within a single budget;
  * - `startup` is called at most once, at the process's first owner session start, when the
  *   selected startup policy's effective target is enabling; nothing waits for it;
- * - `cleanup` is called at most once, when the session that initialized the instance ends.
+ * - `cleanup` disposes the business instance after refusal or disposal; an attempt has its own releases.
  *
  * Creation is not an effect: neither `create` nor returning a state may send a remote request or
  * start a timer, because a definition can still be refused afterwards.
@@ -33,6 +33,7 @@ import type {
 	SemanticEvent,
 	SemanticEventDeliveryMap,
 	SessionCapability,
+	SessionFacts,
 	SubscriptionGroup,
 } from "../session";
 import type { DeclaredValueSeam, OwnerCapabilityHandle, OwnerReference } from "../state";
@@ -80,19 +81,18 @@ export interface ImplementationContext {
 	readonly session: SessionCapability;
 }
 
-/**
- * The facts one one-time initialization runs with.
- *
- * It is a command-shaped delivery, not a session event: the initialization belongs to the owner
- * the node resolved, and what it produces — an immediate notice — travels through the same
- * feedback channel a command uses. It carries no marker area transport: the extension's
- * own line is rendered from its declared text and managed State, and the area stays the
- * framework's. The framework calls it once, so the extension's own prefetch is stated once rather
- * than repeated per session.
- */
+/** Read-only preparation for one attempt in the entered owner session. No business writes. */
 export interface InitializationDelivery {
+	/** Opaque native runtime identity, shared by bindings serving this entry. */
+	readonly nativeScope: object;
 	/** The owner whose work the initialization serves, as the adapter resolved it. */
 	readonly owner: OwnerReference;
+	/** The entered native session's facts. */
+	readonly session: SessionFacts;
+	/** Aborted when the attempt fails, its budget expires, or the session is left. */
+	readonly signal: AbortSignal;
+	/** Register release as soon as a resource is acquired, before publishing or awaiting it. */
+	readonly onCleanup: (release: () => void | Promise<void>) => void;
 	/** Whether the session this node belongs to has a UI, as the adapter resolved it. */
 	readonly hasUI: boolean;
 	/** The unified extension feedback channel of this initialization. */
@@ -106,6 +106,34 @@ export interface InitializationDelivery {
 	 * such integration to settle answers `none`, which is a normal shape rather than a failure.
 	 */
 	readonly subagents: SubagentIntegration;
+}
+
+/** Owner-scoped report of tools registered with a role-stage check, not a role grant. */
+export interface SessionRoleTools {
+	readonly nativeScope: object;
+	readonly present: boolean;
+	readonly changed: AbortSignal;
+}
+
+export interface InputReadinessHandle {
+	retry(): void;
+	close(): void;
+	roleTools(sessionId: string): SessionRoleTools | undefined;
+}
+
+export interface InputReadinessDelivery {
+	readonly session: SessionFacts;
+	/** Aborted on timeout, retry, close, or when this native session is left. */
+	readonly signal: AbortSignal;
+}
+
+/** A check may provide request-only context and the lease that makes its result current. */
+export type InputReadinessResult = boolean | { readonly validWhile?: AbortSignal; readonly systemContext?: string };
+
+export interface InputReadinessDeclaration<State> {
+	readonly stage: "admission" | "role";
+	/** Wait for existing business work or read current role context; never submit model input. */
+	readonly wait: (state: State, delivery: InputReadinessDelivery) => InputReadinessResult | Promise<InputReadinessResult>;
 }
 
 /**
@@ -228,8 +256,10 @@ export interface ImplementationDeclaration<State> {
 	 * as an unavailable fact.
 	 */
 	readonly catalog?: (state: State) => CatalogPriceSource;
-	/** The one-time initialization entry, handed the business state and the node's facts. */
+	/** Read-only preparation at each Owner entry, repeated only for eligible failures. */
 	readonly initialize?: (state: State, delivery: InitializationDelivery) => void | Promise<void>;
+	/** An additional admission or role condition checked after read-only initialization. */
+	readonly inputReadiness?: InputReadinessDeclaration<State>;
 	/**
 	 * The one-time startup activation entry, handed the business state and the startup facts.
 	 *
@@ -237,9 +267,8 @@ export interface ImplementationDeclaration<State> {
 	 * selected startup policy's effective choice is enabling. An extension whose activation is a
 	 * pure State write declares nothing here — the framework's own State rule already applies the
 	 * choice — while one whose activation is an external effect uses this entry to realize the
-	 * same business operation its command runs. The call is not awaited and is not part of the
-	 * initialization the first model request waits for; a throw or rejection is reported once on
-	 * the adapter's diagnostic channel.
+	 * same business operation its command runs. The call itself is not awaited. Input readiness can
+	 * check the business outcome separately; a throw or rejection is reported on the diagnostic channel.
 	 */
 	readonly startup?: (state: State, delivery: StartupDelivery) => void | Promise<void>;
 	/** The one-time cleanup entry, handed the business state it invalidates. */
@@ -325,28 +354,24 @@ export interface ExtensionImplementation {
 	 * price as an unavailable fact.
 	 */
 	readonly catalog?: CatalogPriceSource;
-	/**
-	 * The one-time initialization entry, called at the node where provider facts are readable.
-	 *
-	 * The framework calls it at most once per process, and the first model request waits for the
-	 * promise it returns to settle, so a prefetch the extension started here is finished (or
-	 * reported failed) before the request it was started for. It may return a promise; a
-	 * rejection is reported once and does not block the request. Omitted when the extension has
-	 * nothing to initialize.
-	 */
+	/** Read-only preparation at each Owner entry. A failed attempt can be retried. */
 	readonly initialize?: (delivery: InitializationDelivery) => void | Promise<void>;
+	readonly inputReadiness?: {
+		readonly stage: InputReadinessDeclaration<never>["stage"];
+		readonly wait: (delivery: InputReadinessDelivery) => InputReadinessResult | Promise<InputReadinessResult>;
+	};
 	/**
 	 * The one-time startup activation entry, called when the startup policy's effective choice
 	 * is enabling at the process's first owner session start.
 	 *
 	 * The framework does not wait for it: registering a live external effect is the extension's
-	 * own business, and the first model request proceeds whether that effect is still pending or
-	 * already succeeded. A synchronous throw and a rejected promise are both reported once on the
+	 * own business. Its outcome may be required by a separate input readiness check. A synchronous
+	 * throw and a rejected promise are both reported once on the
 	 * adapter's diagnostic channel and change nothing the framework already did.
 	 */
 	readonly startup?: (delivery: StartupDelivery) => void | Promise<void>;
 	/**
-	 * The one-time cleanup entry, called when the session that initialized this implementation ends.
+	 * The final cleanup entry, called when the implementation's binding is refused or disposed.
 	 *
 	 * The framework calls it at most once: a binding that failed after materialization, and
 	 * the session end that follows an initialized instance, run the same single cleanup. The
@@ -440,6 +465,7 @@ function materializeImplementation<State>(
 	const subscriptions =
 		declaration.subscriptions === undefined ? undefined : materializeSubscriptions(declaration.subscriptions, state);
 	const initialize = declaration.initialize;
+	const readiness = declaration.inputReadiness;
 	const startup = declaration.startup;
 	const cleanup = declaration.cleanup;
 	return {
@@ -451,6 +477,7 @@ function materializeImplementation<State>(
 		...(subscriptions === undefined ? {} : { subscriptions }),
 		...(declaration.catalog === undefined ? {} : { catalog: declaration.catalog(state) }),
 		...(initialize === undefined ? {} : { initialize: delivery => initialize(state, delivery) }),
+		...(readiness === undefined ? {} : { inputReadiness: { stage: readiness.stage, wait: delivery => readiness.wait(state, delivery) } }),
 		...(startup === undefined ? {} : { startup: delivery => startup(state, delivery) }),
 		...(cleanup === undefined ? {} : { cleanup: () => cleanup(state) }),
 	};

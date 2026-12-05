@@ -24,7 +24,7 @@ export type BootstrapEvent = {
 };
 
 export type ChatEvent = {
-	readonly kind: "heartbeat" | "state" | "unregister" | "session";
+	readonly kind: "heartbeat" | "state" | "unregister";
 	readonly chatId: string;
 	readonly data?: Record<string, unknown>;
 };
@@ -76,15 +76,15 @@ export function eventRejection(outcome: PushOutcome): string | undefined {
  * included. The framework returns an already-buffered response for parsing here.
  */
 export function pushEvent(endpoint: string, envelope: BootstrapEvent, timeoutMs: number, signal?: AbortSignal): Promise<PushOutcome>;
-export function pushEvent(endpoint: string, envelope: ChatEvent, timeoutMs: number, connection: ChatCredentials): Promise<PushOutcome>;
+export function pushEvent(endpoint: string, envelope: ChatEvent, timeoutMs: number, connection: ChatCredentials, signal?: AbortSignal): Promise<PushOutcome>;
 export async function pushEvent(
 	endpoint: string,
 	envelope: PushEnvelope,
 	timeoutMs: number,
 	authority?: ChatCredentials | AbortSignal,
+	signal = "chatId" in envelope ? undefined : authority as AbortSignal | undefined,
 ): Promise<PushOutcome> {
 	const headers = { "content-type": "application/json" };
-	const signal = "chatId" in envelope ? undefined : authority as AbortSignal | undefined;
 	const result = await panelRequest(`${endpoint}${EVENTS_PATH}`, {
 		method: "POST",
 		headers: "chatId" in envelope ? { ...headers, ...(authority as ChatCredentials).headers() } : headers,
@@ -111,9 +111,9 @@ export async function pushEvent(
  * is not the registered receipt. A panel that answers `404` therefore reports a failed arm
  * exactly as an unreachable one does.
  */
-export function readRegisterOutcome(outcome: PushOutcome): { readonly chatId: string; readonly token: string; readonly onlineCount: number; readonly historySaved?: boolean } | undefined {
+export function readRegisterOutcome(outcome: PushOutcome): { readonly chatId: string; readonly token: string; readonly onlineCount: number } | undefined {
 	if (!outcome.ok || outcome.body === null || typeof outcome.body !== "object") return undefined;
 	const { outcome: kind, chatId, token, onlineCount, historySaved } = outcome.body as Record<string, unknown>;
-	if (kind !== "registered" || typeof chatId !== "string" || !chatId || typeof token !== "string" || !token || typeof onlineCount !== "number") return undefined;
-	return { chatId, token, onlineCount, ...(typeof historySaved === "boolean" ? { historySaved } : {}) };
+	if (kind !== "registered" || typeof chatId !== "string" || !chatId || typeof token !== "string" || !token || typeof onlineCount !== "number" || historySaved !== true) return undefined;
+	return { chatId, token, onlineCount };
 }

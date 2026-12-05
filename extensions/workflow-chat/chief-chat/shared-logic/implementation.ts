@@ -1,5 +1,6 @@
 import { defineImplementation } from "../../../../framework/interface";
 import { WorkflowRequests } from "../../common/requests";
+import { waitForRole } from "../../common/role-readiness";
 import { isChiefReport } from "../../common/chief-report";
 import { CHIEF_TOOLS } from "./tools";
 
@@ -14,12 +15,9 @@ export function createChiefImplementation() {
 				requests = new WorkflowRequests(context);
 				return { requests };
 			},
-			subscriptions: [{ scope: "owner", events: {
-				session_start: (state, delivery) => state.requests.start(delivery.session.sessionId),
-				session_end: (state, delivery) => state.requests.end(delivery.session.sessionId),
-			} }],
+			initialize: (state, delivery) => state.requests.enter(delivery.nativeScope, delivery.session.sessionId, delivery.signal),
+			inputReadiness: { stage: "role", wait: (state, delivery) => waitForRole(state.requests, "chief", delivery) },
 			tools: CHIEF_TOOLS,
-			cleanup: state => state.requests.close(),
 		}),
 		/** Native admission awaits this before any model request. Backend content is
 		 * authoritative; notification text never grants receipt or process rights. */

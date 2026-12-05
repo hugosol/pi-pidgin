@@ -21,6 +21,8 @@ import { createPiPort, type PiPortWithSubagents, type PiPortWithoutSubagents } f
 import { piProviderFacts } from "./native/core/model-registry";
 import { piSessionPositions } from "./native/core/session-manager/positions";
 import { piSessionFileAnchors } from "./native/core/session-manager/ancestry";
+import { piForkSources } from "./native/core/session-manager/fork-source";
+import { isPiSubagentSession } from "./thirdParty/pi-subagents/launch";
 import { createPiSubagentIntegration } from "./thirdParty/pi-subagents/integration";
 
 export * from "./native/core/extensions/types";
@@ -90,7 +92,8 @@ export function piAdapter(definition: ExtensionDefinition, options: PiAssembly =
 	// The sessions this process's deliveries are read through: pi's own lineage links and the session
 	// files they name are facts of the process, and a chain walked for one session is the same chain
 	// another session of this process would walk.
-	const positions = piSessionPositions(piSessionFileAnchors());
+	const readAnchor = piSessionFileAnchors();
+	const positions = piSessionPositions(readAnchor, link => isPiSubagentSession(link, readAnchor), piForkSources());
 	// The subagent-provider integration of this process, created once for the same reason and attached
 	// at the first binding: what it holds is the process's requirements and the provider's own
 	// announcement, while what each binding releases is the requirement of the sessions it served.

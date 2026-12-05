@@ -28,6 +28,8 @@ import type {
 	OmpSessionEvent,
 	OmpSessionEventType,
 } from "../../../adapters/omp";
+import type { OmpInputEvent } from "../../../adapters/omp/native/extensibility/extensions/types";
+import type { OmpRunInitiationHandler } from "../../../adapters/omp";
 import type { ControlledClock } from "./controlled-clock";
 
 /** One session lifecycle handler as the loader registers it. */
@@ -135,6 +137,8 @@ export interface OmpDouble {
 	context(options: ContextOptions): OmpCommandContext;
 	/** Runs one registered command with the given argument text and context. */
 	run(name: string, args: string, ctx: OmpCommandContext): void;
+	submit(text: string, ctx: OmpCommandContext): Promise<boolean>;
+	prepareModel(ctx: OmpCommandContext): Promise<readonly string[]>;
 	/**
 	 * Delivers the native session-start event, as the harness does when it loads a session: the
 	 * session this binding first serves in this process.
@@ -217,8 +221,11 @@ export function ompDouble(options: OmpDoubleOptions = {}): OmpDouble {
 	};
 	/** The native message facts the axes subscribe to, recorded so this surface stays the whole of one. */
 	const messageHandlers: Array<(event: unknown, ctx: OmpSessionContext) => void> = [];
+	const inputHandlers: Array<(event: OmpInputEvent, ctx: OmpSessionContext) => unknown> = [];
+	const promptHandlers: OmpRunInitiationHandler[] = [];
 
 	const api: OmpExtensionApi = {
+	getCommands: () => Array.from(registrations.keys(), name => ({ name, source: "extension" })),
 	registerTool() {},
 	setLabel(label: string): void {
 			labels.push(label);
@@ -238,7 +245,8 @@ export function ompDouble(options: OmpDoubleOptions = {}): OmpDouble {
 				roundHandlers[event].push(handler as (event: unknown, ctx: OmpSessionContext) => void);
 				return;
 			}
-			if (event === "before_agent_start") return;
+			if (event === "before_agent_start") { promptHandlers.push(handler); return; }
+			if (event === "input") { inputHandlers.push(handler); return; }
 			// The round axis reads how an activity ended from the finalized message, exactly as the Turn
 			// axis does: a native fact this surface holds for the tests that drive one, and one no
 			// command of this extension's depends on.
@@ -257,8 +265,32 @@ export function ompDouble(options: OmpDoubleOptions = {}): OmpDouble {
 		},
 }
 
+	let begun = false;
+	const startSession = (ctx: OmpCommandContext) => {
+		begun = true;
+		for (const handler of sessionHandlers.session_start) handler({ type: "session_start" }, ctx as unknown as OmpSessionContext);
+	};
 	return {
 		api,
+		async submit(text, ctx) {
+			for (const handler of inputHandlers) {
+				const result = await handler({ type: "input", source: "rpc", text }, ctx) as { handled?: boolean; text?: string } | undefined;
+				if (result?.handled) return false;
+				if (result?.text !== undefined) text = result.text;
+			}
+			const command = /^\/([^\s]+)(?:\s+(.*))?$/.exec(text);
+			const registered = command && registrations.get(command[1]!);
+			if (registered) { await registered.handler(command[2] ?? "", ctx); return false; }
+			return true;
+		},
+		async prepareModel(ctx) {
+			let systemPrompt: readonly string[] = ["base system instructions"];
+			for (const handler of promptHandlers) {
+				const result = await handler({ type: "before_agent_start", systemPrompt }, ctx);
+				if (result?.systemPrompt !== undefined) systemPrompt = result.systemPrompt;
+			}
+			return systemPrompt;
+		},
 		labels,
 		commandNames: () => [...registrations.keys()],
 		appended,
@@ -336,6 +368,7 @@ export function ompDouble(options: OmpDoubleOptions = {}): OmpDouble {
 			} as unknown as OmpCommandContext;
 		},
 		run(name, args, ctx) {
+			if (!begun) startSession(ctx);
 			const registration = registrations.get(name);
 			if (registration === undefined) throw new Error(`command "${name}" was not registered`);
 			registration.handler(args, ctx);
@@ -343,11 +376,7 @@ export function ompDouble(options: OmpDoubleOptions = {}): OmpDouble {
 		startRun(ctx) {
 			for (const handler of roundHandlers.agent_start) handler({ type: "agent_start" }, ctx as unknown as OmpSessionContext);
 		},
-		startSession(ctx) {
-			for (const handler of sessionHandlers.session_start) {
-				handler({ type: "session_start" }, ctx as unknown as OmpSessionContext);
-			}
-		},
+		startSession,
 		switchSession(ctx, reason) {
 			for (const handler of sessionHandlers.session_switch) {
 				handler({ type: "session_switch", reason }, ctx as unknown as OmpSessionContext);

@@ -282,12 +282,14 @@ describe("the CLI asks its two configured sources once, in parallel, before the 
 			method: "GET",
 			headers: { authorization: `Bearer ${DEEPSEEK_CREDENTIAL}` },
 			timeoutMs: BALANCE_BUDGET_MS,
+			signal: expect.any(AbortSignal),
 			proxy: false,
 		});
 		expect(bound.sent[1]?.options).toEqual({
 			method: "GET",
 			headers: { authorization: `Bearer ${CODEX_CREDENTIAL}` },
 			timeoutMs: CODEX_BUDGET_MS,
+			signal: expect.any(AbortSignal),
 			proxy: "codex",
 		});
 		// Each query asked the host about its own provider and no other, in the order they were asked.
@@ -377,7 +379,7 @@ describe("the first request waits for the prefetches to settle, and a failure is
 	});
 });
 
-describe("one CLI shares its one initialization; two CLIs each ask their own (P37)", () => {
+describe("provider observations are scoped to one owner entry", () => {
 	test("a subagent's session and its run initiation ask nothing again", async () => {
 		const bound = await bindRuntime();
 		const before = bound.sent.map(request => request.url);
@@ -391,20 +393,22 @@ describe("one CLI shares its one initialization; two CLIs each ask their own (P3
 		expect(bound.sent.map(request => request.url)).toEqual(before);
 	});
 
-	test("an ordinary session switch asks nothing again: the instance and its caches survive it", async () => {
-		const bound = await bindRuntime();
-		const before = bound.sent.map(request => request.url);
-
-		// An ordinary switch is one session_end(transferred) and the next session's own start, and a view
-		// that reports the same target's facts again: none of them is a boundary of the instance, so
-		// nothing is prefetched a second time and the reading the first prefetch obtained still stands.
-		bound.double.deliverSession(OWNER, { event: { kind: "session_end", reason: "transferred" } });
-		bound.double.deliverSession(OWNER, { event: { kind: "session_start", reason: "resume" }, session: SUB });
-		bound.double.deliverSession(OWNER, { event: { kind: "session_facts" }, session: SUB });
-		await bound.double.initiateRun(OWNER);
-		await drain();
-		expect(bound.sent.map(request => request.url)).toEqual(before);
+	test("session-identity-fork-groups P58 a switch withdraws the old readings and reads the new entry", async () => {
+		let balance = "110.00";
+		const bound = await bindRuntime({ respond: request => request.url === BALANCE_URL
+			? balanceAnswer(balance) : usageAnswer(DOCUMENT_WINDOWS) });
 		expect(bound.runtime.presentation.balance().reading?.total).toBe(110);
+		const next = { kind: "owner", key: "main:next-prefetch" } as const;
+		const session = { ...MAIN, sessionId: "next-prefetch" };
+		bound.double.deliverSession(OWNER, { event: { kind: "session_end", reason: "transferred" } });
+		expect(bound.runtime.presentation.balance()).toEqual({});
+		expect(bound.runtime.presentation.quota()).toEqual({});
+		balance = "42.00";
+		bound.double.deliverSession(next, { event: { kind: "session_start", reason: "resume" }, session });
+		await bound.double.initiateRun(next);
+		bound.double.deliverSession(next, { event: { kind: "session_facts" }, session });
+		expect(bound.sent.map(request => request.url)).toEqual([BALANCE_URL, CODEX_URL, BALANCE_URL, CODEX_URL]);
+		expect(bound.runtime.presentation.balance().reading?.total).toBe(42);
 		expect(bound.runtime.presentation.quota().fiveHour?.usedPercent).toBe(12.5);
 	});
 
@@ -447,9 +451,11 @@ describe("a runtime query never holds the next request, and a disposed instance 
 		await drain();
 		expect(balanceCalls).toBe(2);
 		expect(bound.runtime.presentation.balance().reading?.total).toBe(110);
-		// Nothing this extension sends carries a cancellation signal: the HTTP module's own budget is the
-		// only bound on a query, and a hanging one is left to it.
-		expect(bound.sent.every(request => request.options !== undefined && !("signal" in request.options))).toBe(true);
+		const ownerLifetime = bound.sent[0]?.options?.signal;
+		expect(ownerLifetime?.aborted).toBe(false);
+		expect(bound.sent[bound.sent.length - 1]?.options?.signal).toBe(ownerLifetime);
+		bound.double.deliverSession(OWNER, { event: { kind: "session_end", reason: "disposed" } });
+		expect(ownerLifetime?.aborted).toBe(true);
 	});
 
 	test("an answer arriving after the instance's disposal is not a reading, and redraws nothing", async () => {

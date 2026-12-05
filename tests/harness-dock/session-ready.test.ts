@@ -193,7 +193,7 @@ test("installed Pi reports input initialization on first launch and native resum
 	}
 }, 65_000);
 
-test("installed Pi keeps managed Chat across replacement native runtime", async () => {
+test("installed Pi releases managed admission before registering the replacement native runtime", async () => {
 	const cli = resolvePiCli();
 	const { root, capture, selector } = startPiRun(cli, "pi-launch-reports", { provider: "readiness-dock", model: "local", endpoint: {
 		respond: request => request.raw.includes("pi-offline-owner-input") ? { replyText: "offline owner reply" } : undefined,
@@ -232,7 +232,7 @@ test("installed Pi keeps managed Chat across replacement native runtime", async 
 			const identity = await run.until("production launch identity", () => messages.find(message => message.kind === "launch_identity"));
 			const ready = await run.until("production launch ready", () => messages.find(message => message.kind === "launch_ready"));
 			const registration = await run.until("held managed registration", () => messages.find(message => message.kind === "register"));
-			expect(registration.data).toMatchObject({ launch });
+			expect(registration.data).toMatchObject({ launch, business: false });
 			expect(messages.some(message => message.kind === "state")).toBe(false);
 			releaseRegistration.resolve();
 			await run.until("registered Chat state", () => authenticated.find(event => event.kind === "state" && event.chatId === "pi-chat-1"));
@@ -250,26 +250,32 @@ test("installed Pi keeps managed Chat across replacement native runtime", async 
 			const withdrawal = await run.until("production launch withdrawal", () => messages.find(message => message.kind === "launch_ended"));
 			expect(withdrawal).toEqual({ kind: "launch_ended", sessionId: nativeId, data: expected });
 			expect(messages.filter(message => message.kind.startsWith("launch_")).map(message => message.sessionId)).toEqual([nativeId, nativeId, nativeId]);
-			const changed = await run.until("authenticated new native record", () => messages.find(message => message.kind === "session"));
-			expect(changed).toMatchObject({ chatId: "pi-chat-1", data: { sessionId: replacement.session, agentType: "pi", pid: run.pid } });
-			expect(authenticated).toContainEqual({ kind: "session", chatId: "pi-chat-1", authorization: "Bearer pi-test-token-1" });
-			expect(messages.filter(message => message.kind === "register" || message.kind === "unregister").map(message => message.kind)).toEqual(["register"]);
+			await run.until("replacement admission confirmed", () => authenticated.find(event => event.kind === "state" && event.chatId === "pi-chat-2"));
+			const changed = messages.filter(message => message.kind === "register")[1];
+			expect(changed).toMatchObject({ sessionId: replacement.session, data: { agentType: "pi", pid: run.pid } });
+			expect(changed?.data).not.toHaveProperty("launch");
+			expect(authenticated).toContainEqual({ kind: "unregister", chatId: "pi-chat-1", authorization: "Bearer pi-test-token-1" });
+			expect(messages.filter(message => message.kind === "register" || message.kind === "unregister").map(message => message.kind)).toEqual(["register", "unregister", "register"]);
 
 			run.type("/connect-bot off\r");
-			await run.until("authenticated off", () => authenticated.find(event => event.kind === "unregister" && event.chatId === "pi-chat-1"));
+			await run.until("authenticated off", () => authenticated.find(event => event.kind === "unregister" && event.chatId === "pi-chat-2"));
 			await run.until("local off receipt", () => run.outputContains("已断开 herdr-bot 面板") || undefined);
 			run.type("/new\r");
 			const disconnectedOwner = await run.until("native owner changes after off", () => run.observations().find(event => event.kind === "session_start" && event.session !== nativeId && event.session !== replacement.session));
 			const offlineInput = "pi-offline-owner-input";
 			run.type(`${offlineInput}\r`);
 			await run.until("native session still accepts input without a Chat", () => run.outputContains("offline owner reply") || undefined);
-			expect(registrations).toBe(1);
+			expect(registrations).toBe(2);
 			run.type("/connect-bot\r");
-			await run.until("fresh admission state", () => authenticated.find(event => event.kind === "state" && event.chatId === "pi-chat-2"));
-			const next = messages.filter(message => message.kind === "register")[1];
+			await run.until("fresh admission state", () => authenticated.find(event => event.kind === "state" && event.chatId === "pi-chat-3"));
+			const next = messages.filter(message => message.kind === "register")[2];
 			expect(next?.sessionId).toBe(disconnectedOwner.session);
 			expect(next?.data).not.toHaveProperty("launch");
 			expect(JSON.stringify(capture.requests())).not.toContain("pi-test-token-1");
+			await panel.stop(true);
+			const afterStop = "pi-ordinary-input-after-panel-stop";
+			run.type(`${afterStop}\r`);
+			await run.until("ordinary provider request after panel stops", () => capture.requests().find(request => request.raw.includes(afterStop)));
 		} finally {
 			releaseRegistration.resolve();
 			const exit = await run.close();

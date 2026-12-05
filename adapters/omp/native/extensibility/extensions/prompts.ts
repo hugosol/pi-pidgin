@@ -9,7 +9,7 @@
  */
 import type { OwnerReference } from "../../../../../framework/interface/state";
 import { defineAdapterDelivery } from "../../../../../framework/runtime/adapter-authoring";
-import type { HarnessPort, MarkerTransport, PromptContribution } from "../../../../../framework/runtime/port";
+import type { HarnessPort, MarkerTransport, RunPreparation } from "../../../../../framework/runtime/port";
 import { contributionIdentitiesOf } from "../../session/session-manager";
 import type { OmpExtensionApi, OmpRunInitiationResult, OmpSessionContext } from "./types";
 
@@ -27,24 +27,26 @@ export function observeRunInitiation(
 	handler: Parameters<HarnessPort["onRunInitiation"]>[0],
 	context: RunInitiationContext,
 ): void {
-	pi.on("before_agent_start", (_event, ctx) => {
+	pi.on("before_agent_start", (event, ctx) => {
 		const recorded = context.record(ctx);
 		const contribution = handler(defineAdapterDelivery("run", {
 			owner: context.owner(recorded),
 			contributionIdentities: contributionIdentitiesOf(ctx),
 			markers: context.markers(ctx),
 		}));
-		const commit = (planned: PromptContribution | undefined): OmpRunInitiationResult | undefined =>
-			planned === undefined
-				? undefined
-				: {
-						message: {
-							customType: planned.identity,
-							content: planned.content,
-							display: planned.display,
-							attribution: planned.attribution,
-						},
-					};
+		const commit = (planned: RunPreparation | undefined): OmpRunInitiationResult | undefined => {
+			if (planned === undefined) return undefined;
+			const { contribution, systemContext } = planned;
+			return {
+				...(contribution === undefined ? {} : { message: {
+					customType: contribution.identity, content: contribution.content,
+					display: contribution.display, attribution: contribution.attribution,
+				} }),
+				...(systemContext === undefined || event?.systemPrompt === undefined ? {} : {
+					systemPrompt: [...event.systemPrompt, systemContext],
+				}),
+			};
+		};
 		return contribution instanceof Promise ? contribution.then(commit) : commit(contribution);
 	});
 }

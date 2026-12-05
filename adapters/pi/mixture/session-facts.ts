@@ -21,10 +21,8 @@ interface PiSessionFactsInput {
  * rather than a second capability list. The mapping is module-level because it is the adapter's
  * actual construction, not a per-delivery decision.
  *
- * `position` is the one position the delivery's session sits at, resolved from the decision the
- * delivery itself makes: the facts and the owner are two readings of the same decision, so deriving
- * one from the lineage link while the other derives from the start would let them disagree for the
- * one kind of session whose link is not a spawn.
+ * The facts and Owner use the same position. A native lineage link does not itself establish
+ * an agent parent.
  *
  * Identity is the session manager's own session id and that position. The name is display data read
  * live from the harness, so a rename is picked up without changing identity, parent or ownership.

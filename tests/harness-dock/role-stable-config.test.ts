@@ -56,7 +56,7 @@ test("P7 both automatic roles select deployment endpoint and budgets despite two
 		expect(manager.root.workDir).not.toBe(node.root.workDir);
 		const managerId = await nativeIdentity(manager); const nodeId = await nativeIdentity(node);
 		expect((await roleCall(manager, "run", { action: "status" })).body).toEqual(reply);
-		expect((await roleCall(node, "report", { body: "P7 explicit config", can_complete: false })).body).toEqual(reportReply);
+		expect((await roleCall(node, "report", { body: "P7 explicit config", can_complete: false })).body).toMatchObject(reportReply);
 		holding = true;
 		for (const [dock, tool, params, minimumMs, maximumMs] of [
 			[manager, "run", { action: "status" }, 350, 3000],

@@ -211,7 +211,7 @@ interface PiSurface {
 	/** A session ending, with the reason pi states. */
 	sessionShutsDown(session: PiSession, reason: string): void;
 	/** One submission pi admitted, as the user's own. */
-	submits(session: PiSession): void;
+	submits(session: PiSession): Promise<void>;
 	/** One run initiation, awaited: the framework initializes the extension on this hook. */
 	agentStarts(session: PiSession): Promise<void>;
 	/** The provider stating itself on its own published announcement channel. */
@@ -312,7 +312,7 @@ function controlledSurface(): PiSurface {
 			deliver("session_start", { type: "session_start", reason }, session);
 		},
 		sessionShutsDown: (session, reason) => void deliver("session_shutdown", { type: "session_shutdown", reason }, session),
-		submits: session => void deliver("input", { type: "input", source: "rpc" }, session),
+		submits: async session => { await Promise.all(deliver("input", { type: "input", source: "rpc" }, session)); },
 		agentStarts: async session => {
 			await Promise.all(deliver("before_agent_start", { type: "before_agent_start", messageType: "new" }, session));
 		},
@@ -648,7 +648,7 @@ describe("the entry preference is entry memory, and a fresh entry answers the br
 		bound.surface.sessionStarts(other, "new");
 		// The submission pi attributed to the user is what establishes that session's own identity
 		// here, exactly as it does for a session nobody has saved a record of yet.
-		bound.surface.submits(other);
+		await bound.surface.submits(other);
 		expect(bound.runtime().presentation.of(targetOf(other)).form).toBe("detail");
 		bound.surface.sessionStarts(MAIN, "resume");
 		expect(bound.runtime().presentation.of(targetOf(MAIN)).form).toBe("detail");

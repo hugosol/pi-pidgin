@@ -53,14 +53,14 @@ const ROWS: readonly Row[] = [
 	{
 		letter: "C",
 		label: "an off the panel answered",
-		input: { trigger: "off", enabledBefore: true, panelAnswered: true },
+		input: { trigger: "off", enabledBefore: true, releaseConfirmed: true },
 		says: { level: "info", message: "已断开 herdr-bot 面板" },
 	},
 	{
 		letter: "D",
 		label: "an off the panel never answered",
-		input: { trigger: "off", enabledBefore: true, panelAnswered: false },
-		says: { level: "error", message: "herdr-bot 面板未响应" },
+		input: { trigger: "off", enabledBefore: true, releaseConfirmed: false },
+		says: { level: "error", message: "已在本地断开 herdr-bot；远端注销未确认" },
 	},
 	{
 		letter: "E",
@@ -78,13 +78,7 @@ const ROWS: readonly Row[] = [
 		letter: "G",
 		label: "the backend revoked the current Chat connection",
 		input: { trigger: "connection-revoked" },
-		says: { level: "error", message: "herdr-bot 接入已失效；如需新建 Chat，请重新运行 /connect-bot" },
-	},
-	{
-		letter: "L",
-		label: "the backend could not persist the native record",
-		input: { trigger: "native-history-failed" },
-		says: { level: "warning", message: "herdr-bot 未保存新原生会话记录；Chat 仍已接入，请检查面板存储" },
+		says: { level: "error", message: "herdr-bot 接入已失效；如需重新接入，请运行 /connect-bot" },
 	},
 	{
 		letter: "H",
@@ -119,10 +113,10 @@ const ROWS: readonly Row[] = [
 
 /** The inputs the table answers with nothing, and why each of them is silent. */
 const SILENCES: ReadonlyArray<readonly [string, FeedbackInput]> = [
-	["an off for a session that was not connected", { trigger: "off", enabledBefore: false, panelAnswered: false }],
+	["an off for a session that was not connected", { trigger: "off", enabledBefore: false, releaseConfirmed: false }],
 	[
 		"an off for a session that was not connected, whatever the panel answered",
-		{ trigger: "off", enabledBefore: false, panelAnswered: true },
+		{ trigger: "off", enabledBefore: false, releaseConfirmed: true },
 	],
 	["a failure the segment has already accounted for", { trigger: "push-failure", action: "silent" }],
 	["a refusal of a session that does have a UI", { trigger: "no-ui", hasUI: true }],

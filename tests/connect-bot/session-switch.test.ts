@@ -18,6 +18,7 @@ import { afterEach, describe, expect, jest, test } from "bun:test";
 import type { OmpCommandContext } from "../../adapters/omp";
 import {
 	type PanelRequest,
+	type WireEnvelope,
 	setPanelRequestForTest,
 	envelopeOf,
 	registered,
@@ -55,7 +56,7 @@ const panelAnswer = (status: number, body: unknown): HttpRequestResult =>
  * reachable panel; what a boundary sends is then the only thing left for `background` to answer.
  */
 function panel(
-	background: (kind: string) => HttpRequestResult | Promise<HttpRequestResult> = () => panelAnswer(200, {}),
+	background: (kind: string) => HttpRequestResult | Promise<HttpRequestResult> = () => panelAnswer(200, { outcome: "accepted" }),
 ): { readonly requests: Request[]; readonly request: PanelRequest } {
 	const requests: Request[] = [];
 	return {
@@ -195,7 +196,8 @@ test("launch evidence retires with the originating native owner without blocking
 });
 
 describe("another identity takes the session's place (E13, P34, P15)", () => {
-	test("native switch reports the new session under the same Chat", async () => {
+	// P58/P30 / public OMP extensions: hold the old unregister, then observe the successor's only request.
+	test("session-identity-fork-groups P58/P30: a native switch releases before fresh admission without replay", async () => {
 		let releaseUnregister!: () => void;
 		// What the extension's own state is at the moment the removal is on the wire — the one
 		// observation that separates "local first" from "stop it whenever the answer comes back".
@@ -205,7 +207,10 @@ describe("another identity takes the session's place (E13, P34, P15)", () => {
 			const request = { url, init };
 			requests.push(request);
 			const kind = envelopeOf(request).kind;
-			if (kind === "register") return panelAnswer(200, registered(1));
+			if (kind === "register") {
+				const entered = envelopeOf(request).sessionId === "switch-new";
+				return panelAnswer(200, registered(1, entered ? "entered-chat" : "left-chat", entered ? "entered-token" : "left-token"));
+			}
 			if (kind === "state") return panelAnswer(200, {});
 			atRemoval = {
 				record: botSessions.get(ownerKey("switch-old")),
@@ -213,7 +218,7 @@ describe("another identity takes the session's place (E13, P34, P15)", () => {
 			};
 			// The panel is reachable but slow: the answer is held until the test releases it.
 			return new Promise<HttpRequestResult>(resolve => {
-				releaseUnregister = () => resolve(panelAnswer(200, {}));
+				releaseUnregister = () => resolve(panelAnswer(200, { outcome: "accepted" }));
 			});
 		});
 		await arm(double, "switch-old");
@@ -225,18 +230,54 @@ describe("another identity takes the session's place (E13, P34, P15)", () => {
 		double.switchSession(double.context({ sessionId: "switch-new", cwd: "E:/work/switch" }), "new");
 
 		expect(double.timers[0]?.cancelled).toBe(true);
-		expect(double.timers[1]?.cancelled).toBe(false);
+		expect(double.timers).toHaveLength(1);
 		expect(botSessions.get(ownerKey("switch-old"))).toBeUndefined();
-		expect(double.notifications).toEqual([CONNECTED]);
-		expect(requests.map(request => envelopeOf(request).kind)).toEqual(["register", "state", "session"]);
-		expect(envelopeOf(requests[2]!)).toEqual({ kind: "session", chatId: "test-chat", data: { sessionId: "switch-new", cwd: "E:/work/switch", agentType: "omp", pid: process.pid } });
+		expect(requests.map(request => envelopeOf(request).kind)).toEqual(["register", "state", "unregister"]);
+		expect(new Headers(requests[2]!.init.headers).get("authorization")).toBe("Bearer left-token");
 		expect(atRemoval).toEqual({ record: undefined, beatCancelled: true });
 
 		releaseUnregister();
 		await settleAll();
+		expect(requests.map(envelopeOf).map(event => [event.kind, event.sessionId ?? event.chatId])).toEqual([
+			["register", "switch-old"], ["state", "left-chat"], ["unregister", "left-chat"],
+			["register", "switch-new"], ["state", "entered-chat"],
+		]);
+		expect(new Headers(requests[4]!.init.headers).get("authorization")).toBe("Bearer entered-token");
+		expect(double.appended).toEqual([]);
 	});
 
-	test("the entered native session inherits the Chat marker and one heartbeat", async () => {
+	// The peer has admitted a competing claimant between release and the fork's request.
+	test("session-identity-fork-groups P58: fork evidence grants no priority over a competing admission", async () => {
+		const seen: WireEnvelope[] = [];
+		const host = bound(async (_url, init = {}) => {
+			const event = envelopeOf({ init });
+			seen.push(event);
+			if (event.kind === "register") return event.sessionId === "competing-root"
+				? panelAnswer(200, registered(1, "occupied-group"))
+				: panelAnswer(409, { code: "session-occupied" });
+			return panelAnswer(200, { outcome: "accepted" });
+		});
+		Object.assign(host.api.pi!, {
+			findSessionFiles: async (id: string) => id === "competing-root" ? ["competing-root.jsonl"] : [],
+			visitEntriesFromFileStream: async (_file: string, visit: (entry: unknown) => void) => visit({ type: "session", id: "competing-root" }),
+		});
+		await arm(host, "competing-root");
+		const fork = host.context({ sessionId: "contending-fork", cwd: "E:/work/switch" });
+		Object.assign(fork.sessionManager, { getHeader: () => ({ type: "session", id: "contending-fork", parentSession: "competing-root" }) });
+		const refused = host.nextNotification();
+		host.switchSession(fork, "fork");
+		expect(await refused).toContain("已被占用");
+		await settleAll();
+		expect(seen.map(({ kind }) => kind)).toEqual(["register", "state", "unregister", "register"]);
+		expect(seen[3]).toMatchObject({ sessionId: "contending-fork", data: { forkSources: [
+			{ kind: "fork", sessionId: "contending-fork", parentSessionId: "competing-root" },
+			{ kind: "root", sessionId: "competing-root" },
+		] } });
+		expect(host.widgets[host.widgets.length - 1]?.lines).toBeUndefined();
+		host.shutdown(fork);
+	});
+
+	test("the entered native session arms its own marker and heartbeat", async () => {
 		const { requests, request } = panel();
 		const double = bound(request);
 		await arm(double, "switch-left");
@@ -247,11 +288,11 @@ describe("another identity takes the session's place (E13, P34, P15)", () => {
 		expect(botSessions.get(ownerKey("switch-entered"))?.connection.chatId).toBe("test-chat");
 		expect(botSessions.get(ownerKey("switch-left"))).toBeUndefined();
 		expect(double.timers.filter(timer => !timer.cancelled)).toHaveLength(1);
-		expect(requests.map(request => envelopeOf(request).kind)).toEqual(["register", "state", "session"]);
+		expect(requests.map(request => envelopeOf(request).kind)).toEqual(["register", "state", "unregister", "register", "state"]);
 		expect(double.widgets[double.widgets.length - 1]?.lines).toEqual(["◐ connectBot"]);
 	});
 
-	test("a native record timeout uses its budget without replacing the Chat", async () => {
+	test("session-identity-fork-groups P26: a switch with no release receipt does not request fresh authority", async () => {
 		jest.useFakeTimers();
 		const requests: Request[] = [];
 		const double = bound((url, init = {}) => {
@@ -269,18 +310,16 @@ describe("another identity takes the session's place (E13, P34, P15)", () => {
 		await arm(double, "switch-silent-old");
 
 		double.switchSession(double.context({ sessionId: "switch-silent-new", cwd: "E:/work/switch" }), "new");
-		expect(requests.map(request => envelopeOf(request).kind)).toEqual(["register", "state", "session"]);
+		expect(requests.map(request => envelopeOf(request).kind)).toEqual(["register", "state", "unregister"]);
 
 		// The request's own budget: the extension's configured value, advanced to rather than waited out.
 		jest.advanceTimersByTime(connectBotConfig().requestTimeoutMs);
 		await settleAll();
 
-		// The boundary's unregister declared the extension's own configured wait; the best-effort
-		// failure it ran out with is not the operator's business, and the request is not repeated.
 		expect(requests[2]?.init.timeoutMs).toBe(connectBotConfig().requestTimeoutMs);
-		expect(double.notifications).toHaveLength(2);
-		expect(botSessions.get(ownerKey("switch-silent-new"))?.connection.chatId).toBe("test-chat");
-		expect(requests.map(request => envelopeOf(request).kind)).toEqual(["register", "state", "session"]);
+		expect(double.notifications).toEqual([CONNECTED, "已在本地断开 herdr-bot；远端注销未确认"]);
+		expect(botSessions.get(ownerKey("switch-silent-new"))).toBeUndefined();
+		expect(requests.map(request => envelopeOf(request).kind)).toEqual(["register", "state", "unregister"]);
 	});
 
 	test("a beat and a capability that outlive the boundary write nothing back", async () => {
@@ -298,7 +337,7 @@ describe("another identity takes the session's place (E13, P34, P15)", () => {
 		// a cancelled timer's, or one already in flight — finds nothing to report.
 		beat.callback();
 		await settleAll();
-		expect(requests.map(request => envelopeOf(request).kind)).toEqual(["register", "state", "session"]);
+		expect(requests.map(request => envelopeOf(request).kind)).toEqual(["register", "state", "unregister", "register", "state"]);
 
 		// And the capability the arm kept for that owner is inert: the declared value is not written
 		// back into the retired cell, the area is not republished, and no notice speaks for a session
@@ -306,7 +345,7 @@ describe("another identity takes the session's place (E13, P34, P15)", () => {
 		capability.state.write(true);
 		capability.feedback.notify("error", "迟到的回调");
 		expect(double.widgets.length).toBe(widgetsAtTheBoundary);
-		expect(double.notifications).toEqual([CONNECTED]);
+		expect(double.notifications).toEqual([CONNECTED, CONNECTED]);
 	});
 
 	test("a session that is not its own owner never reaches this extension's cleanup", async () => {

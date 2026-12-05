@@ -14,6 +14,7 @@ import type { OmpUiContext } from "./ui";
 import type { OmpSessionEvent, OmpSessionEventType } from "./lifecycle";
 import type { OmpAgentRegistry } from "../../registry/agent-registry";
 import type { OmpSessionEntry } from "../../session/session-manager";
+import type { OmpSessionHeader } from "../../session/fork-source";
 
 
 /**
@@ -37,6 +38,8 @@ export interface OmpSessionContext {
 	/** The session manager, read for the session identity and the branch entries. */
 	readonly sessionManager: {
 		getSessionId(): string;
+		getHeader?(): OmpSessionHeader | null;
+		getSessionDir?(): string;
 		/** The entries on the current branch, root to leaf. */
 		getBranch(): readonly OmpSessionEntry[];
 		/**
@@ -293,6 +296,8 @@ type OmpInputResult = { readonly text?: string; readonly handled?: boolean };
  * factory. Only the used members are named; the loader passes the full API.
  */
 export interface OmpExtensionApi {
+	/** The native command table distinguishes local extension commands from model-bearing skills. */
+	getCommands?(): readonly { readonly name: string; readonly source: "extension" | "prompt" | "skill" }[];
 	/** Sets the display label for this extension. */
 	setLabel(label: string): void;
 	registerTool: (tool: {
@@ -407,22 +412,30 @@ export interface OmpInjectedPromptMessage {
 
 /** What a run-initiation handler returns: the message to append, or nothing. */
 export interface OmpRunInitiationResult {
-	readonly message: OmpInjectedPromptMessage;
+	readonly message?: OmpInjectedPromptMessage;
+	readonly systemPrompt?: readonly string[];
 }
 
 /** A native run-initiation (`before_agent_start`) handler, as the loader calls it. */
 export type OmpRunInitiationHandler = (
-	event: unknown,
+	event: { readonly type: "before_agent_start"; readonly systemPrompt?: readonly string[] } | undefined,
 	ctx: OmpSessionContext,
 ) => OmpRunInitiationResult | undefined | void | Promise<OmpRunInitiationResult | undefined | void>;
 
 /**
  * The injected SDK surface the loader attaches to the extension API (`pi.pi`).
  *
- * This is the adapter's escape hatch, and the only one it uses: resolving an owner needs
- * the harness's own agent graph rather than a framework-side copy of it. Nothing outside
- * `adapters/` may name this surface.
+ * The adapter reads OMP's agent registry and session storage without opening a session.
+ * Nothing outside `adapters/` may use this surface.
  */
 export interface OmpSdkSurface {
 	readonly AgentRegistry?: { global(): OmpAgentRegistry };
+	readonly FileSessionStorage?: new () => { listFilesSync(sessionDir: string, pattern: string): readonly string[] };
+	findSessionFiles?(idPrefix: string): Promise<readonly string[]>;
+	readSessionHeaderId?(file: string): Promise<string | undefined>;
+	visitEntriesFromFileStream?(
+		file: string,
+		visit: (entry: unknown) => void,
+		options: { readonly maxRecords: number; readonly maxBytes: number },
+	): Promise<unknown>;
 }

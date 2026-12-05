@@ -23,25 +23,19 @@ function notDispatched(kind: keyof typeof localMessages): WorkflowResponse {
 	return { isError: true, notSent: true, body: { error: { kind, message: localMessages[kind] } } };
 }
 
-/** Business-neutral request resources, held per actual Session, never per Owner or role globally. */
+/** Business-neutral requests use the framework's attempt lifetime for the entered Session. */
 export class WorkflowRequests {
 	readonly #context: ImplementationContext;
-	readonly #sessions = new Map<string, AbortController>();
+	#entry: { readonly nativeScope: object; readonly sessionId: string; readonly signal: AbortSignal } | undefined;
 
 	constructor(context: ImplementationContext) { this.#context = context; }
 
-	start(sessionId: string) {
-		if (!this.#sessions.has(sessionId)) this.#sessions.set(sessionId, new AbortController());
-	}
-
-	end(sessionId: string) {
-		this.#sessions.get(sessionId)?.abort(new Error("Session ended"));
-		this.#sessions.delete(sessionId);
-	}
-
-	close() {
-		for (const controller of this.#sessions.values()) controller.abort(new Error("Session ended"));
-		this.#sessions.clear();
+	enter(nativeScope: object, sessionId: string, signal: AbortSignal): void {
+		const entry = { nativeScope, sessionId, signal };
+		this.#entry = entry;
+		signal.addEventListener("abort", () => {
+			if (this.#entry === entry) this.#entry = undefined;
+		}, { once: true });
 	}
 
 	get reportConfirmationTimeoutMs(): number { return Number(this.#context.config.reportConfirmationTimeoutMs); }
@@ -59,16 +53,24 @@ export class WorkflowRequests {
 	}
 
 	#nativeLifetime(sessionId: string): AbortSignal | undefined {
-		return this.#context.session.observations.read(sessionId)?.session?.sessionId ? this.#sessions.get(sessionId)?.signal : undefined;
+		const entry = this.#entry;
+		return entry?.sessionId === sessionId && this.#context.session.observations.read(sessionId)?.session?.sessionId
+			? entry.signal : undefined;
 	}
 
 	#refuse(sessionId: string): WorkflowResponse {
 		return notDispatched(this.#nativeLifetime(sessionId) ? "chat-unavailable" : "session-unavailable");
 	}
 
+	businessConnection(sessionId: string) {
+		const entry = this.#entry;
+		const connection = entry?.sessionId === sessionId ? currentChatConnection(entry.nativeScope, sessionId) : undefined;
+		return connection?.business ? connection : undefined;
+	}
+
 	#prepare(sessionId: string, signal?: AbortSignal) {
 		const lifetime = this.#nativeLifetime(sessionId);
-		const connection = currentChatConnection();
+		const connection = this.businessConnection(sessionId);
 		if (!lifetime || !connection) return undefined;
 		return {
 			connection,
@@ -76,11 +78,11 @@ export class WorkflowRequests {
 		};
 	}
 
-	/** Full wire preview and one native approval, tied to the same active Session as the send. */
+	/** One native approval, tied to the same active Session as the send. */
 	async postConfirmed(sessionId: string, route: string, params: Readonly<Record<string, unknown>>, preview: {
 		readonly title: string;
 		readonly message: string;
-		/** Result approval asks only the business question; chief previews retain full wire payload. */
+		/** Show the wire payload by default; a tool with its own approval summary can omit it. */
 		readonly includePayload?: boolean;
 		readonly timeoutMs?: number;
 		readonly notifyOnWait?: boolean;
@@ -132,11 +134,11 @@ export class WorkflowRequests {
 		});
 		if (!result.ok) {
 			return { isError: true, uncertain: true, body: {
-				error: { kind: result.failure.kind, message: result.failure.error.message },
+				error: { kind: result.failure.kind, message: connection.redact(result.failure.error.message) },
 				guidance: "请求未获得确定结果；后端可能已接受，不表示回滚或未生效。不要自动重试，请核实已保存事实。",
 			} };
 		}
-		const text = await result.response.text();
+		const text = connection.redact(await result.response.text());
 		try {
 			const response: unknown = JSON.parse(text);
 			// Collect may commit HTTP 200 headers before losing online Chat authority.

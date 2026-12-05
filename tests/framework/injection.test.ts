@@ -236,8 +236,8 @@ describe("first enabled run contributes init (P18, P19, C7)", () => {
 		// one-shot slot stays spent and the run hands over to the repeating slot (P18).
 		const result = double.deliverRun(enabledRun("session-1", [persistedContribution(INIT_IDENTITY)]));
 
-		expect(result?.message.customType).not.toBe(INIT_IDENTITY);
-		expect(result?.message.customType).toBe(REMINDER_IDENTITY);
+		expect(result?.message?.customType).not.toBe(INIT_IDENTITY);
+		expect(result?.message?.customType).toBe(REMINDER_IDENTITY);
 	});
 
 	test("a disabled owner contributes nothing, whatever its branch carries", () => {
@@ -262,7 +262,7 @@ describe("first enabled run contributes init (P18, P19, C7)", () => {
 		const second = double.deliverRun(facts);
 
 		expect(second).toEqual(first);
-		expect(first?.message.customType).toBe(INIT_IDENTITY);
+		expect(first?.message?.customType).toBe(INIT_IDENTITY);
 		// The hook persisted nothing: progress lives on the branch, never in an entry.
 		expect(double.appended.length).toBe(afterEnable);
 	});
@@ -324,7 +324,7 @@ describe("the repeating slot contributes on every enabled run (P18, P20, C7)", (
 		// contribution its facts call for, and the hook itself records no progress. A
 		// re-entered delivery of one run looks the same to this decision — the harness
 		// commits only the attempt that wins, so the run still ends with one reminder.
-		expect(first?.message.customType).toBe(REMINDER_IDENTITY);
+		expect(first?.message?.customType).toBe(REMINDER_IDENTITY);
 		expect(second).toEqual(first);
 		expect(double.appended.length).toBe(afterToggle);
 	});
@@ -354,9 +354,9 @@ describe("the repeating slot contributes on every enabled run (P18, P20, C7)", (
 			branch: [persistedContribution("slot-order:init")],
 		});
 
-		expect(pendingInit?.message.customType).toBe("slot-order:init");
-		expect(pendingInit?.message.content).toBe("one-shot text");
-		expect(afterInit?.message.customType).toBe("slot-order:reminder");
+		expect(pendingInit?.message?.customType).toBe("slot-order:init");
+		expect(pendingInit?.message?.content).toBe("one-shot text");
+		expect(afterInit?.message?.customType).toBe("slot-order:reminder");
 	});
 
 	test("one run never carries two contributions: the first declared repeating slot is the one", () => {
@@ -379,7 +379,7 @@ describe("the repeating slot contributes on every enabled run (P18, P20, C7)", (
 
 		// One run initiation answers with one contribution or none: several satisfied slots
 		// resolve to the first declared one, never to a concatenation of both.
-		expect(result?.message.customType).toBe("two-repeating:first");
+		expect(result?.message?.customType).toBe("two-repeating:first");
 	});
 });
 
@@ -390,14 +390,14 @@ describe("off, re-entry and branch rewinds keep the contribution honest (P20, B7
 		const branchCarryingInit = enabledRun("session-1", [persistedContribution(INIT_IDENTITY)]);
 
 		double.toggle("session-1");
-		expect(double.deliverRun(enabledRun("session-1"))?.message.customType).toBe(INIT_IDENTITY);
+		expect(double.deliverRun(enabledRun("session-1"))?.message?.customType).toBe(INIT_IDENTITY);
 		double.toggle("session-1");
 		// Off is silent and clears nothing: the committed init stays a fact of the branch.
 		expect(double.deliverRun(branchCarryingInit)).toBeUndefined();
 		double.toggle("session-1");
 		// Back on, the branch no longer lacks the init, so the run carries the reminder
 		// instead of starting over.
-		expect(double.deliverRun(branchCarryingInit)?.message.customType).toBe(REMINDER_IDENTITY);
+		expect(double.deliverRun(branchCarryingInit)?.message?.customType).toBe(REMINDER_IDENTITY);
 		// Only the toggles wrote entries: no delivery advanced any progress.
 		expect(double.appended.map(entry => entry.data)).toEqual([
 			{ enabled: true },
@@ -416,14 +416,14 @@ describe("off, re-entry and branch rewinds keep the contribution honest (P20, B7
 		// A preparation cancelled before its commit leaves the branch untouched, so the
 		// retry plans the same init from the same two facts.
 		const cancelled = double.deliverRun(noInit);
-		expect(cancelled?.message.customType).toBe(INIT_IDENTITY);
+		expect(cancelled?.message?.customType).toBe(INIT_IDENTITY);
 		expect(double.deliverRun(noInit)).toEqual(cancelled);
 
 		// Once the init is committed the plan moves on; a tree navigation back past that
 		// message puts the branch where it was, and the plan returns to init.
-		expect(double.deliverRun(withInit)?.message.customType).toBe(REMINDER_IDENTITY);
-		expect(double.deliverRun(noInit)?.message.customType).toBe(INIT_IDENTITY);
-		expect(double.deliverRun(withInit)?.message.customType).toBe(REMINDER_IDENTITY);
+		expect(double.deliverRun(withInit)?.message?.customType).toBe(REMINDER_IDENTITY);
+		expect(double.deliverRun(noInit)?.message?.customType).toBe(INIT_IDENTITY);
+		expect(double.deliverRun(withInit)?.message?.customType).toBe(REMINDER_IDENTITY);
 	});
 
 	test("two bindings of one extension decide from State and branch, not from which delivered first", () => {
@@ -438,9 +438,9 @@ describe("off, re-entry and branch rewinds keep the contribution honest (P20, B7
 		const noInit = enabledRun("session-1");
 		const withInit = enabledRun("session-1", [persistedContribution(INIT_IDENTITY)]);
 
-		expect(second.deliverRun(noInit)?.message.customType).toBe(INIT_IDENTITY);
-		expect(first.deliverRun(noInit)?.message.customType).toBe(INIT_IDENTITY);
-		expect(first.deliverRun(withInit)?.message.customType).toBe(REMINDER_IDENTITY);
-		expect(second.deliverRun(withInit)?.message.customType).toBe(REMINDER_IDENTITY);
+		expect(second.deliverRun(noInit)?.message?.customType).toBe(INIT_IDENTITY);
+		expect(first.deliverRun(noInit)?.message?.customType).toBe(INIT_IDENTITY);
+		expect(first.deliverRun(withInit)?.message?.customType).toBe(REMINDER_IDENTITY);
+		expect(second.deliverRun(withInit)?.message?.customType).toBe(REMINDER_IDENTITY);
 	});
 });

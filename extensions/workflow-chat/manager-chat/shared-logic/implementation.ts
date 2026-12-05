@@ -1,8 +1,8 @@
 import { defineImplementation } from "../../../../framework/interface";
 import { WorkflowRequests } from "../../common/requests";
+import { waitForRole } from "../../common/role-readiness";
 import { ManagerActions } from "./actions";
 import { MANAGER_TOOLS } from "./tools";
-import { CHIEF_REPORT_TOOL, CHIEF_RESEND_REPORT_TOOL } from "../../common/chief-report";
 
 interface ManagerState {
 	readonly requests: WorkflowRequests;
@@ -14,10 +14,7 @@ export const MANAGER_IMPLEMENTATION = defineImplementation<ManagerState>({
 		const requests = new WorkflowRequests(context);
 		return { requests, operations: new ManagerActions(requests) };
 	},
-	subscriptions: [{ scope: "owner", events: {
-		session_start: (state, delivery) => state.requests.start(delivery.session.sessionId),
-		session_end: (state, delivery) => state.requests.end(delivery.session.sessionId),
-	} }],
-	tools: [...MANAGER_TOOLS, CHIEF_REPORT_TOOL, CHIEF_RESEND_REPORT_TOOL],
-	cleanup: state => state.requests.close(),
+	initialize: (state, delivery) => state.requests.enter(delivery.nativeScope, delivery.session.sessionId, delivery.signal),
+	inputReadiness: { stage: "role", wait: (state, delivery) => waitForRole(state.requests, "manager", delivery) },
+	tools: MANAGER_TOOLS,
 });

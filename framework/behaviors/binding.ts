@@ -24,9 +24,8 @@
  * and normal startup carries none of it.
  *
  * The lifecycle after registration belongs to `framework/behaviors/lifecycle.ts`: the framework
- * calls the implementation's one-time initialization at the owner session node and its one
- * cleanup when the session the instance *serves* is disposed — an ordinary switch only moves that
- * owner — and this module only decides which binding observes which boundary.
+ * enters and leaves per-session initialization at the Owner boundary, and separately cleans up an
+ * instance when the binding that serves it is refused or disposed.
  */
 import { isPlainMapping } from "../core/assembly";
 import type {
@@ -54,7 +53,7 @@ import {
 	type BindingResult,
 	type ObservationSource,
 	type ObservedSession,
-	type PromptContribution,
+	type RunPreparation,
 } from "../runtime/port";
 import type { StateStore } from "../core/state";
 import { handOverReading, type SessionObservations } from "../core/observations";
@@ -64,7 +63,8 @@ import { findConfigurationViolations } from "../core/violations";
 import { runCommandActions } from "./actions";
 import { runCommandDirected, runCommandToggle } from "./control";
 import { planContribution } from "./injection";
-import { cleanupImplementation, initializeImplementation, servingOwnerKeyOf, initializationPending, startupImplementation } from "./lifecycle";
+import { cleanupImplementation, initializeImplementation, servingOwnerKeyOf, initializationPending, leaveInitialization, retryInitialization, startupImplementation, waitForInitialization } from "./lifecycle";
+import { inputSessionChanged, joinInputReadiness, nativeSessionScope, type InputReadinessEntry } from "./input-readiness";
 import { publishMarkerOnRun, publishMarkerOnViewChange, publishMarkerOnTransition, registerMarker, markerSeat } from "./marker";
 import { createRoundSynthesis, roundLives } from "./round-events";
 import { createSessionActivityAxis, type SessionActivityAxis } from "./session-activity";
@@ -218,7 +218,7 @@ function findInitializationFailure(
  * `factory` is the extension's half of the assembly: called once the configuration validated,
  * handed the validated values, and expected to build the extension's own business instance
  * without sending a remote request or starting a timer. What it returns carries the commands and
- * subscriptions the definition's declarations need and, optionally, the one-time initialization
+ * subscriptions the definition's declarations need and, optionally, the per-entry initialization
  * and cleanup the lifecycle runs. The adapter decides how long the returned implementation lives
  * — an adapter that keeps one per process gives the extension one instance across every session
  * and subagent — while this module decides only when its two entries run.
@@ -296,6 +296,9 @@ export function bindExtension(
 	// and the one statement it may make. The source's mutation methods are never handed out, and the
 	// notice a confirmed write produces takes the same hand-over path a reading does.
 	const session: SessionCapability = Object.freeze({
+		forkSource: port.forkSource ?? (async () => ({
+			kind: "unknown" as const, reason: "Adapter does not provide fork provenance",
+		})),
 		observations: Object.freeze({
 			read: (sessionId: string) => observations.read(sessionId),
 			snapshot: () => observations.snapshot(),
@@ -493,12 +496,16 @@ export function bindExtension(
 	// and installs none of the three hooks below.
 	const groups = implementation.subscriptions ?? [];
 	const implementations = implementation.commands ?? {};
+	const checksReadiness = implementation.initialize !== undefined || implementation.inputReadiness !== undefined;
+	let readyEntry: InputReadinessEntry | undefined;
+	let readyOwnerKey: string | undefined;
 	const integration = planIntegration({
 		events: (Object.keys(INTEGRATION_EVENT_AXIS) as IntegrationEventKind[])
 			.filter(kind => subscribesAny(groups, [kind])),
 		prompts: (definition.prompts ?? []).length > 0,
 		marker: definition.marker !== undefined,
 		initialize: implementation.initialize !== undefined,
+		inputReadiness: implementation.inputReadiness !== undefined,
 		cleanup: implementation.cleanup !== undefined,
 		commands: (definition.commands ?? []).map(command => ({ name: command.name, control: command.type })),
 		tools: tools.length > 0,
@@ -532,6 +539,11 @@ export function bindExtension(
 		port.setLabel(definition.displayName);
 		port.onSession(session => {
 			if (!delivering) return;
+			if (session.event.kind === "session_end" && session.owner.kind === "owner" && session.owner.key === readyOwnerKey) {
+				readyEntry?.leave();
+				readyEntry = undefined;
+				readyOwnerKey = undefined;
+			}
 			if (session.event.kind === "session_ready") {
 				dispatchSessionEvent(definition, state, session, groups, seat, port.reportDiagnostic);
 				return;
@@ -548,13 +560,24 @@ export function bindExtension(
 			// that throws is reported rather than allowed to disturb the framework or another
 			// binding: see `session-events.ts` for the order and the isolation. What it returns is
 			// this start's effective startup intent, when it was the process's startup moment.
+			const nativeScope = nativeSessionScope(session.inputScope ?? port);
+			if (checksReadiness && session.event.kind === "session_start" && session.owner.kind === "owner" && session.owner.key !== readyOwnerKey) {
+				readyEntry?.leave();
+				const owner = session.owner;
+				readyOwnerKey = owner.key;
+				readyEntry = joinInputReadiness(nativeScope, { session: session.session }, {
+					initialize: () => waitForInitialization(implementation, owner.key),
+					retry: () => retryInitialization(definition.id, implementation, owner.key, port.reportDiagnostic, true),
+					roleTools: tools.length > 0 && implementation.inputReadiness?.stage === "role",
+					...(implementation.inputReadiness ? { check: implementation.inputReadiness } : {}),
+				});
+			}
 			const startup = dispatchSessionEvent(definition, state, session, groups, seat, port.reportDiagnostic, startupChoice);
 
 			if (session.event.kind === "session_start" && session.owner.kind === "owner") {
 				// The startup intent belongs to the same node: an extension whose activation is an
-				// external effect is handed the intent now, before the initialization the first model
-				// request waits for. It is not awaited — a pending register is not a reason to hold
-				// the session — and a pure State consumer declares no such entry and needs none.
+				// external effect is handed the intent now. The startup callback isn't awaited;
+				// any required business outcome is checked separately at native input.
 				if (startup?.enabled === true) {
 					const ownerKey = session.owner.key;
 					const capability = state.capability({
@@ -571,10 +594,6 @@ export function bindExtension(
 						capability,
 					}, port.reportDiagnostic);
 				}
-				// The owner session node: the first moment of this process in which the extension
-				// serves a session that can hold its business instance, and therefore where its
-				// one-time initialization runs. The run-initiation hook waits for the promise this
-				// creates, so the first model request is issued after the initialization settled.
 				// Admission precedes initialization: a child may report as soon as its first request starts.
 				observationBinding.enter(session.owner.key);
 				ownerTransport = { hasUI: session.hasUI, feedback: session.feedback };
@@ -582,7 +601,9 @@ export function bindExtension(
 					definition.id,
 					implementation,
 					{
+						nativeScope,
 						owner: session.owner,
+						session: session.session,
 						hasUI: session.hasUI,
 						feedback: session.feedback,
 					},
@@ -598,6 +619,7 @@ export function bindExtension(
 				// the ones its observation was for, and the seat comes back with the owner entered
 				// next rather than being kept for a session that no longer exists.
 				if (observationBinding.leave(session.owner.key)) ownerTransport = undefined;
+				leaveInitialization(definition.id, implementation, session.owner.key, port.reportDiagnostic);
 			}
 
 			if (
@@ -691,21 +713,27 @@ export function bindExtension(
 				turns.observe(facts);
 			});
 		}
-		// The input hook is subscribed only when a group observes it. There is no framework behavior
-		// behind it — a submission crosses no boundary, so nothing the framework owns moves — so the
-		// delivery reaches its subscribers exactly as the adapter resolved it.
 		if (integration.input.required) {
-			port.onUserInput(input => {
+			const observesInput = subscribesAny(groups, ["user_input"]);
+			port.onUserInput((input, userSubmitted = true) => {
 				if (!delivering) return;
-				dispatchToGroups(
-					definition.id,
-					groups,
-					input.event.kind,
-					input.owner,
-					() => ({ delivery: input }),
-					port.reportDiagnostic,
-				);
-			});
+				const observe = () => {
+					if (!userSubmitted || !observesInput || !delivering) return;
+					dispatchToGroups(definition.id, groups, input.event.kind, input.owner,
+						() => ({ delivery: input }), port.reportDiagnostic);
+				};
+				if (!checksReadiness || input.owner.kind === "inherited") return observe();
+				const entry = readyEntry;
+				const finish = (message: string | undefined) => {
+					const refusal = message ?? (entry !== readyEntry || !entry?.readiness.isReady() ? inputSessionChanged : undefined);
+					if (refusal === undefined) return observe();
+					try { input.feedback.notify("warning", refusal); } catch { /* A feedback failure never admits input. */ }
+					return "reject" as const;
+				};
+				if (entry === undefined || input.owner.kind !== "owner" || input.owner.key !== readyOwnerKey) return finish(inputSessionChanged);
+				const result = entry.readiness.admit();
+				return result instanceof Promise ? result.then(finish) : finish(result);
+			}, checksReadiness);
 		}
 		// The run-initiation hook is subscribed when the definition participates in a run at
 		// all — a slot to contribute, a marker to re-assert, or an initialization the request
@@ -715,19 +743,27 @@ export function bindExtension(
 		if (integration.runInitiation.required) {
 			port.onRunInitiation(run => {
 				if (!delivering) return undefined;
-				const plan = (): PromptContribution | undefined => {
+				const plan = (): RunPreparation | undefined => {
 					if (!delivering) return undefined;
 					publishMarkerOnRun(definition, run, seat);
-					return integration.runInitiation.contribute ? planContribution(definition, state, run) : undefined;
+					const contribution = integration.runInitiation.contribute ? planContribution(definition, state, run) : undefined;
+					const entry = readyEntry;
+					const systemContext = entry && run.owner.kind === "owner" && run.owner.key === readyOwnerKey
+						? entry.readiness.prompt(entry.participant) : undefined;
+					return contribution === undefined && systemContext === undefined ? undefined : {
+						...(contribution === undefined ? {} : { contribution }),
+						...(systemContext === undefined ? {} : { systemContext }),
+					};
 				};
-				const initialized = initializationPending(implementation);
+				const initialized = run.owner.kind === "unresolved"
+					? undefined : initializationPending(implementation, run.owner.key);
 				const followed = run.owner.kind === "inherited" && stateInheritance(definition) === "follow"
 					? state.prepareFollowed(run.owner.key)
 					: undefined;
 				if (initialized === undefined && followed === undefined) return plan();
 				// First use joins the bounded initial access, not a per-read request. After it settles,
 				// State keeps answering the pushed value (or the existing default on failure).
-				return Promise.all([initialized, followed]).then(plan);
+				return Promise.all([initialized, followed]).then(([outcome]) => outcome?.status === "cancelled" ? undefined : plan());
 			});
 		}
 		registerMarker(definition, state);
@@ -788,6 +824,9 @@ export function bindExtension(
 			});
 		}
 	} catch (error) {
+		// A partially registered native hook cannot participate in a later owner entry.
+		delivering = false;
+		readyEntry?.leave();
 		const failure: BindingFailure = {
 			kind: "initialization",
 			detail: `registration failed: ${error instanceof Error ? error.message : String(error)}`,
@@ -795,5 +834,12 @@ export function bindExtension(
 		return refuse(failure);
 	}
 
-	return { bound: true, definition };
+	return { bound: true, definition, initialization: {
+		wait: ownerKey => waitForInitialization(implementation, ownerKey),
+		retry: ownerKey => retryInitialization(definition.id, implementation, ownerKey, port.reportDiagnostic),
+	}, inputReadiness: {
+		retry: () => readyEntry?.readiness.retry(),
+		close: () => readyEntry?.readiness.close(),
+		roleTools: sessionId => readyEntry?.readiness.roleTools(sessionId),
+	} };
 }

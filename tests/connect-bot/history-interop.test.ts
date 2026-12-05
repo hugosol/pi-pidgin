@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { existsSync, mkdirSync, rmdirSync } from "node:fs";
+import { mkdirSync, rmdirSync } from "node:fs";
 import type { PiExtensionContext } from "../../adapters/pi";
 import connectBot from "../../extensions/connect-bot/harnesses/omp";
 import connectBotPi from "../../extensions/connect-bot/harnesses/pi";
@@ -12,8 +12,8 @@ import { cleanupPanelTest, envelopeOf, setPanelRequestForTest } from "./support/
 
 afterEach(cleanupPanelTest);
 
-// Restoring write access and sending ordinary beats must not create the absent history file.
-test("actual OMP connect keeps reporting and shutdown semantics across storage failure and explicit recovery", async () => {
+// Refused persistence cannot start heartbeats. Explicit recovery and reconnect use one record.
+test("actual OMP connect recovers from storage refusal and reconnects the same history", async () => {
 	const panel = await startHerdrBot();
 	try {
 		const clock = new ControlledClock();
@@ -36,6 +36,8 @@ test("actual OMP connect keeps reporting and shutdown semantics across storage f
 		const sessionName = "Original native";
 		const working = double.context({ sessionId, cwd, sessionName, idle: false });
 		const idle = double.context({ sessionId, cwd, sessionName, idle: true });
+		Object.assign(working.sessionManager, { getHeader: () => ({ type: "session", id: sessionId }) });
+		double.startSession(working);
 		const settle = async () => {
 			for (let i = 0; i < 20; i++) await Promise.all([...pending]);
 		};
@@ -77,40 +79,27 @@ test("actual OMP connect keeps reporting and shutdown semantics across storage f
 		// Never request shutdown monitoring against a real power-off backend.
 		expect(panel.diagnostics.join("\n")).toContain("安全壳");
 		mkdirSync(panel.historyFile);
-		expect(await runCommand("")).toMatch(/已接入.*历史.*失败/);
-		expect(double.notificationLevels).toEqual(["warning"]);
-		expect(double.widgets[double.widgets.length - 1]?.lines?.join(" ")).toContain("connectBot");
-		const firstChat = await monitorWorkingChat();
-
+		expect(await runCommand("")).toMatch(/保存失败，未接入/);
+		expect(double.notificationLevels).toEqual(["error"]);
+		expect(await panel.snapshot()).toEqual([]);
 		rmdirSync(panel.historyFile);
-		for (let beat = 0; beat < 6; beat++) {
-			await clock.advanceBy(10_000);
-			await settle();
-		}
-		expect(kinds).toEqual(["register", "state", ...Array(6).fill("heartbeat")]);
-		expect(existsSync(panel.historyFile)).toBe(false);
-		expect(await panel.snapshot()).toEqual([expect.objectContaining({ chatId: firstChat, sessionId, online: true, state: "working" })]);
+		await clock.advanceBy(10_000);
+		expect(kinds).toEqual(["register"]);
+		expect(await runCommand("")).toContain("已接入");
+		const firstChat = await monitorWorkingChat();
 		await completeMonitoredRun();
-
-		const beforeRepeat = kinds.length;
-		double.run("connect-bot", "", working);
-		await settle();
-		expect(kinds).toHaveLength(beforeRepeat);
-		expect(double.notificationLevels).toEqual(["warning"]);
-		expect(existsSync(panel.historyFile)).toBe(false);
-		expect(await panel.snapshot()).toEqual([expect.objectContaining({ chatId: firstChat, sessionId, online: true, state: "awaiting-input" })]);
 
 		expect(await runCommand("off")).toBe("已断开 herdr-bot 面板");
 		const removal = await panel.waitFor(frame => frame.event === "remove", "the first Chat's removal", 5_000);
-		expect(removal.data).toEqual({ chatId: firstChat });
+		expect(removal.data).toEqual({ chatId: firstChat, agentType: "omp", sessionId });
 		expect(await panel.snapshot()).toEqual([]);
 		expect(await runCommand("")).toBe("已接入 herdr-bot 面板（当前 1 个在线会话）");
-		expect(double.notificationLevels).toEqual(["warning", "info", "info"]);
+		expect(double.notificationLevels).toEqual(["error", "info", "info", "info"]);
 		const secondChat = await monitorWorkingChat();
-		expect(secondChat).not.toBe(firstChat);
+		expect(secondChat).toBe(firstChat);
 		const saved = await fetch(`${panel.endpoint}/api/chats/history`).then(r => r.json());
 		expect(saved.sessions).toHaveLength(1);
-		expect(saved.sessions[0]).toMatchObject({ chatId: secondChat, sessionName, cwd, agentType: "omp", records: [{ sessionId, agentType: "omp" }] });
+		expect(saved.sessions[0]).toMatchObject({ chatId: secondChat, records: [{ sessionId, agentType: "omp", sessionName, cwd }] });
 		await completeMonitoredRun();
 		expect(double.timers.filter(timer => !timer.cancelled)).toHaveLength(1);
 		await runCommand("off");
@@ -119,8 +108,8 @@ test("actual OMP connect keeps reporting and shutdown semantics across storage f
 	}
 }, 30_000);
 
-// The host API is doubled, but Pi must show the real panel's warning through its UI.
-test("actual Pi connect shows accepted-but-history-failed to its UI", async () => {
+// The Pi UI distinguishes an actual storage refusal from a healthy admission.
+test("actual Pi connect refuses admission until history storage is restored", async () => {
 	const panel = await startHerdrBot();
 	try {
 		const surface = boundPiSurface();
@@ -130,25 +119,30 @@ test("actual Pi connect shows accepted-but-history-failed to its UI", async () =
 			return request(`${panel.endpoint}${new URL(url).pathname}`, options);
 		});
 		const sessionId = "actual-pi-history-id";
-		const notices: Array<{ message: string; level: string }> = [];
+		const refused = Promise.withResolvers<{ message: string; level: string }>();
+		const native = { sessionId, name: "Pi original", header: { type: "session" as const, id: sessionId }, idle: true, pending: false };
+		await surface.sessionStarts(native, "startup");
 		const ctx = {
 			cwd: "C:/literal/pi", hasUI: true, isIdle: () => true, hasPendingMessages: () => false,
-			sessionManager: { getSessionId: () => sessionId, getSessionName: () => "Pi original", getBranch: () => [] },
-			ui: { notify: (message: string, level: string) => notices.push({ message, level }), setWidget: () => {} },
+			sessionManager: surface.contextOf(native).sessionManager,
+			ui: { notify: (message: string, level: string) => refused.resolve({ message, level }), setWidget: () => {} },
 		} as unknown as PiExtensionContext;
 		const command = surface.commands.get("connect-bot")!;
 		mkdirSync(panel.historyFile);
 		await command.handler("", ctx);
+		expect(await refused.promise).toEqual({ message: expect.stringMatching(/保存失败，未接入/), level: "error" });
+		expect(await panel.snapshot()).toEqual([]);
+		rmdirSync(panel.historyFile);
+		await command.handler("", ctx);
 		await panel.waitFor(frame => frame.event === "upsert" && isUpsertData(frame.data) &&
 			frame.data.session.sessionId === sessionId && frame.data.session.state === "idle", "Pi's initial state", 5_000);
-		expect(notices).toContainEqual({ message: expect.stringMatching(/已接入.*历史.*失败/), level: "warning" });
 		const views = await panel.snapshot();
 		const [view] = views;
 		if (!view?.chatId) throw new Error("panel omitted the admitted Pi Chat from its snapshot");
 		expect(views).toEqual([expect.objectContaining({ sessionId, online: true, state: "idle" })]);
 		await command.handler("off", ctx);
 		const removal = await panel.waitFor(frame => frame.event === "remove", "Pi's Chat removal", 5_000);
-		expect(removal.data).toEqual({ chatId: view.chatId });
+		expect(removal.data).toEqual({ chatId: view.chatId, agentType: "pi", sessionId });
 	} finally {
 		await panel.stop();
 	}

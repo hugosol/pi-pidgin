@@ -1,5 +1,6 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { launchMap } from "./map-launch";
 import { workflowBackend } from "./backend";
 import { type ManagerDock, managerDock } from "./manager-dock";
 import { collectTransport } from "./collect-transport";
@@ -21,14 +22,14 @@ export async function managerScenario(budgets: { requestTimeoutMs?: number; coll
 			const result = await backend.post("/api/tasks", { name: `state-${role}`, taskType: role === "node" ? "normal" : "manager", agent: "omp", chatName: "{chat.no}", model: "gpt-6.1-sol", thinking: "high", skill: "teach", prompt: `FIXED-${role}` });
 			tasks[role] = result.tasks.find((task: { name: string }) => task.name === `state-${role}`).id;
 		}
-		writeFileSync(join(backend.root.path, "bots/worker.json"), JSON.stringify({ id: "worker", name: "worker", when: "", plan_guide: "", node_guide: "", task_id: tasks.node }));
+		writeFileSync(join(backend.root.path, "bots/worker.json"), JSON.stringify({ id: "worker", name: "worker", when: "", description: "", input_rule: "", output_rule: "", task_id: tasks.node }));
 		writeFileSync(join(backend.root.path, "maps/fan-in.json"), JSON.stringify({ title: "A B into C", description: "independent small graph", nodes: {
 			A: { title: "A", bot_id: "worker", input: "alpha", zone: "test/manager", blocked_by: [], output_rule: [{ id: "handoff" }] },
 			B: { title: "B", bot_id: "worker", input: "beta", zone: "test/manager", blocked_by: [] },
 			C: { title: "C", bot_id: "worker", input: "combine", zone: "test/manager", blocked_by: ["A", "B"] },
 		} }));
 		backend.behavior(managerId, backend.root.path);
-		const started = await backend.post("/api/scheduler/maps/fan-in.json/runs", { managerTaskId: tasks.manager, zone: "test/manager", userInput: "Independent A B C handoff acceptance" });
+		const started = await launchMap(backend.endpoint, "fan-in.json", { managerTaskId: tasks.manager, zone: "test/manager", userInput: "Independent A B C handoff acceptance" });
 		await backend.agentPost("/api/workflow/manager/prepare_inputs", managerId, { fileInputs: [], confirmed: true, reason: "已审阅本场景文本输入，无文件要求" });
 		return { backend, dock, transport, calls, managerId, handoff, runId: started.id,
 			async dispatch(nodeId: string) {

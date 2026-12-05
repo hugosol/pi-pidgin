@@ -221,7 +221,7 @@ describe("the automatic entrypoint activates without a command (P3, P16, P33)", 
 		expect(JSON.parse(requests[0]?.init.body ?? "")).toEqual({
 			sessionId: "startup-auto",
 			kind: "register",
-			data: { cwd: "E:/work/auto", agentType: "omp", model: "deepseek", sessionName: "startup-auto", pid: process.pid },
+			data: { cwd: "E:/work/auto", agentType: "omp", model: "deepseek", sessionName: "startup-auto", pid: process.pid, business: false, forkSources: [{ kind: "unknown", sessionId: "startup-auto", reason: "unreadable" }] },
 		});
 
 		// The accepted receipt is what the operator hears, and only then does the area show the line.
@@ -301,8 +301,8 @@ describe("the marker follows the receipt, not the attempt (P18, P19)", () => {
 	});
 });
 
-describe("one automatic admission survives native changes and repeated connect", () => {
-	test("native changes and repeated commands do not register again", async () => {
+describe("automatic activation intent survives native changes without duplicate connect", () => {
+	test("native changes readmit once; repeated commands do not add admissions", async () => {
 		const { requests, request } = panel();
 		const double = bound(connectBotAuto, request);
 		const first = contextOf(double, "startup-once", "E:/work/once", "deepseek");
@@ -319,13 +319,11 @@ describe("one automatic admission survives native changes and repeated connect",
 		await double.settleRun(first);
 		double.navigateTree(first);
 		double.switchSession(second, "new");
-		await waitFor(() => requests.filter(sent => envelopeOf(sent).kind === "register").length === 1);
-		expect(requests.filter(sent => envelopeOf(sent).kind === "register")).toHaveLength(1);
-
+		await waitFor(() => requests.filter(sent => envelopeOf(sent).kind === "register").length === 2);
 		double.run("connect-bot", "", second);
 		double.run("connect-bot", "", second);
-		expect(requests.filter(sent => envelopeOf(sent).kind === "register")).toHaveLength(1);
-		expect(requests.filter(sent => envelopeOf(sent).kind === "unregister")).toHaveLength(0);
+		expect(requests.filter(sent => envelopeOf(sent).kind === "register").map(sent => envelopeOf(sent).sessionId)).toEqual(["startup-once", "startup-once-next"]);
+		expect(requests.filter(sent => envelopeOf(sent).kind === "unregister")).toHaveLength(1);
 	});
 });
 

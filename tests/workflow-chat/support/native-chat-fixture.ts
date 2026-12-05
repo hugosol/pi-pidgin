@@ -35,16 +35,19 @@ export function deployRoleAdmission(deployment: string, endpoint: string): strin
 	const extension = join(deployment, "workflow-dock-admission.ts");
 	writeFileSync(extension, `import { existsSync, readFileSync } from "node:fs";
 import { chatCredentials, currentChatConnection, openChatConnection } from "./extensions/chat-connection";
+import { nativeSessionScope } from "./framework/behaviors/input-readiness";
 const receiptFile = ${JSON.stringify(receiptFile ?? null)};
 export default function(host) {
 	let lease;
 	function admit(_event, ctx) {
-		if (currentChatConnection()) return;
 		const sessionId = ctx.sessionManager.getSessionId();
+		const scope = nativeSessionScope(ctx.sessionManager);
+		if (currentChatConnection(scope, sessionId)) return;
+		lease?.close();
 		const receipt = receiptFile === null ? { chatId: ${JSON.stringify(fixtureChatPrefix)} + sessionId, token: "controlled-workflow-token" }
 			: existsSync(receiptFile) && readFileSync(receiptFile, "utf8").split(/\\r?\\n/).filter(Boolean).map(line => JSON.parse(line)).reverse().find(row => row.sessionId === sessionId);
 		if (!receipt) return;
-		lease = openChatConnection(chatCredentials(receipt.chatId, receipt.token));
+		lease = openChatConnection(scope, sessionId, chatCredentials(receipt.chatId, receipt.token), { business: true, roleReadiness: "transport-only" });
 	}
 	host.on("before_agent_start", admit);
 	host.on("input", admit);

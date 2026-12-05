@@ -13,6 +13,7 @@
  * `./harness-port-double`; a suite that must observe a *native* mapping drives this one.
  */
 import { vi } from "bun:test";
+import { withPiProviderParent } from "./pi-session-files";
 import {
 	type PiAgentSettledEvent,
 	type PiAgentStartEvent,
@@ -84,6 +85,9 @@ export interface PiSurfaceSession {
 	 * lineage — and so its direct parent — unobtainable rather than guessed.
 	 */
 	readonly header?: PiSessionHeader | null;
+	readonly sessionDir?: string;
+	readonly sessionFile?: string;
+	readonly providerParentSessionId?: string;
 	/** The session's current model; a case changes it to model a switch between two requests. */
 	model?: { readonly id?: string; readonly provider?: string };
 	/** The effective thinking level at a session's start. */
@@ -317,8 +321,9 @@ export interface PiSurface {
 	runStarts(session: PiSurfaceSession): void;
 	/** A run fully settled: pi's `agent_settled`, with the abort fact it carries. */
 	runSettles(session: PiSurfaceSession, options?: { readonly aborted?: boolean }): void;
+	contextOf(session: PiSurfaceSession): PiExtensionContext;
 	/** A session starting: pi's `session_start`. */
-	sessionStarts(session: PiSurfaceSession, reason: PiSessionStartEvent["reason"]): void;
+	sessionStarts(session: PiSurfaceSession, reason: PiSessionStartEvent["reason"]): Promise<void>;
 	/** A session's name changing: pi's `session_info_changed`. */
 	sessionRenames(session: PiSurfaceSession, name: string | undefined): void;
 	/**
@@ -450,15 +455,20 @@ export function boundPiSurface(
 		},
 	});
 
+	const sessionManagers = new Map<string, Record<string, unknown>>();
 	const contextOf = (session: PiSurfaceSession): PiExtensionContext => {
-		const sessionManager: Record<string, unknown> = {
+		const sessionManager = sessionManagers.get(session.sessionId) ?? {};
+		sessionManagers.set(session.sessionId, sessionManager);
+		Object.assign(sessionManager, {
 			getSessionId: () => session.sessionId,
 			getSessionName: () => session.name,
 			getBranch: () => session.branch ?? [],
-		};
+		});
 		// The session's own header is present exactly when this surface states one: a case that leaves
 		// it out models a host that reports no lineage rather than one that reports none.
-		if (session.header !== undefined) sessionManager.getHeader = () => session.header ?? null;
+		sessionManager.getHeader = session.header === undefined ? undefined : () => session.header ?? null;
+		sessionManager.getSessionDir = session.sessionDir === undefined ? undefined : () => session.sessionDir;
+		sessionManager.getSessionFile = session.sessionFile === undefined ? undefined : () => session.sessionFile;
 		const context: Record<string, unknown> = {
 			sessionManager,
 			hasUI: session.hasUI ?? true,
@@ -603,7 +613,17 @@ export function boundPiSurface(
 		runStarts: session => deliver("agent_start", { type: "agent_start" } satisfies PiAgentStartEvent, session),
 		runSettles: (session, options = {}) =>
 			deliver("agent_settled", { type: "agent_settled", aborted: options.aborted ?? false } satisfies PiAgentSettledEvent, session),
-		sessionStarts: (session, reason) => deliver("session_start", { type: "session_start", reason } satisfies PiSessionStartEvent, session),
+		contextOf,
+		sessionStarts: async (session, reason) => {
+			const event = { type: "session_start", reason } satisfies PiSessionStartEvent;
+			for (const handler of [...(handlers.get("session_start") ?? [])]) {
+				const start = () => handler(event, contextOf(session));
+				const result = session.providerParentSessionId === undefined
+					? start()
+					: withPiProviderParent(session.providerParentSessionId, start);
+				if (result instanceof Promise) await result;
+			}
+		},
 		sessionRenames: (session, name) =>
 			deliver("session_info_changed", { type: "session_info_changed", name } satisfies PiSessionInfoChangedEvent, session),
 		// pi awaits each handler for this fact before its teardown continues, so this delivery is
@@ -613,7 +633,7 @@ export function boundPiSurface(
 				await handler({ type: "session_shutdown", reason } satisfies PiSessionShutdownEvent, contextOf(session));
 			}
 		},
-		submits: (session, source) => deliver("input", { type: "input", source } satisfies PiInputEvent, session),
+		submits: (session, source) => deliver("input", { type: "input", source, text: "test input" } satisfies PiInputEvent, session),
 		agentStarts: (session, messageType) =>
 			deliver("before_agent_start", { type: "before_agent_start", messageType } satisfies PiBeforeAgentStartEvent, session),
 		nextTask: () => vi.runAllTimers(),

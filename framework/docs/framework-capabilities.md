@@ -58,6 +58,7 @@ exports.
 | `AgentActivity`, `SessionActivityEvent`, `SessionActivityObservation`, `SessionActivityDelivery` | [`Session activity`](../interface/session/details/activity.ts) | The activity axis of the semantic lifecycle: one actual session's current agent activity (`working`/`idle`), the one event kind `session_activity`, the observation that states it — the session's own facts, the owner scope it concerns, the reading, `hasUI` and the feedback channel — and the delivery that carries the reading to a handler. It is *derived*: the framework states it from the round transitions its own synthesis dispatches (a Round it holds open is that session working, a Round it confirmed ended is idle), delivering it only where the reading moved, and the same shape is what a reading obtained elsewhere (another process's session, through the framework's local access) arrives in. See [The activity axis](#the-activity-axis). |
 | `SessionContextEvent`, `SessionContextDelivery`, `SessionContextHandler(s)`, `SessionContextReading` | [`Session context`](../interface/session/details/context.ts); internal adapter observation in [`port`](../runtime/port.ts) | The context axis of the semantic lifecycle: one *collected* reading of one session's own context — the tokens its conversation held and the provider/exact model it ran at that instant — reported by an adapter at its own collection points (the session's start, a finalized message, the run's own execution convergence) and delivered to a subscribing group as the change it is. A host that states an unknown count (pi's `null`) reports no collection rather than a reading of zero. |
 | `SessionCommitEvent`, `SessionCommitObservation`, `SessionCommitDelivery`, `SessionCommitHandler(s)` | [`Session commit`](../interface/session/details/commit.ts) | The commit axis of the semantic lifecycle: one actual session's own confirmed write of its extension data, as the process that ran it states it. The observation carries the session's own facts, the owner, the running count of confirmed writes, `hasUI` and the feedback channel — and nothing the storage holds, so a subscriber that adopts it reads the storage itself. It is delivered where the count moved, mints no Round, Turn or accounting fact, and is stated by the extension through `ImplementationContext.session.recordCommit`. |
+| `SessionForkSource` | [`Session capability`](../interface/session/index.ts), [fork provenance contract](../interface/session/README.md#fork-provenance-and-identity-transfers) | `context.session.forkSource(sessionId)` queries direct native history provenance independently of binding transfers and agent parentage. Native records own persistence; unknown records do not establish roots. |
 | `SessionCapability`, `SessionObservationReader`, `SessionObservation` | [`Session capability`](../interface/session/index.ts), [`current observations`](../interface/session/observation.ts) | The authored implementation's `create` supplies `context.session`, never an observation source constructor. `observations.read` and `snapshot` return isolated current readings, including observations collected before attaching. Missing observations are not Idle or zero. `recordCommit` states a confirmed write without saving or carrying business content. Source mutation, ordering and withdrawal stay internal; a lost source withdraws live readings but not a confirmed write. See the [Session capability entry](../interface/session/index.ts). |
 | `SessionEventHandlers`, `SessionEventHandler`, `SessionEventDelivery`, `RoundEventHandlers`, `RoundEventHandler`, `SessionActivityEventHandler`, `SessionActivityEventHandlers`, `TurnEventHandlers`, `TurnEventHandler`, `UserInputEventHandler`, `UserInputDelivery`, `SessionContextHandler`, `SessionContextDelivery`, `SessionCommitHandler`, `SessionCommitHandlers` | [`Session events and per-kind contracts`](../interface/session/index.ts) | The per-axis handler aliases, keyed by event, and the delivery each one receives — the session axis's delivery carries the actual session's facts and the owner-scoped capability, while the round, activity, Turn, input, context and commit deliveries carry their own facts and no capability. A handler may return a promise: the framework contains its rejection the way it contains a synchronous throw, and does not wait for it. All of these are public authoring types ([`framework/interface/session`](../interface/session/index.ts)), not adapter exports. |
 | Verification vocabulary (`RequiredSemantic`, `FRAMEWORK_REQUIRED_SEMANTICS`) | [`framework/core/requirements.ts`](../core/requirements.ts) | Internal behavior-verification names and the framework's history-preservation invariant. Extension dependency inventories are source-derived, not public assembly requirement arrays. No runtime switch. |
@@ -460,40 +461,54 @@ instance rather than delivering to a closed one. An assembly that wants the inst
 creates its adapter once, at module load, as the entrypoints do; that is what makes an ordinary model,
 session, tree or view change harmless.
 
-**Initialization runs once, and the first request waits for it.** The framework calls `initialize` at the
-owner session node — the first session that is its own owner, and therefore the first moment of the process in
-which the extension serves a session that can hold its instance — and the run-initiation hook hands the
-harness the initialization's promise, so the first model request is issued after it settled with the
-contribution planned from the facts as they then stand ([`lifecycle.ts#L66`](../behaviors/lifecycle.ts#L89)).
-A rejection is reported once on the adapter's diagnostic channel and does not fail the request. Later
-requests are not made to wait for work that is already done
-([`lifecycle.ts#L104`](../behaviors/lifecycle.ts#L128)).
+**Initialization is read-only, per entry.** The framework calls `initialize` each time the binding enters an
+Owner. A → B → A creates three lifecycles; navigation without an identity change creates none. The
+extension may read native facts and prepare local resources. It must not register an external effect,
+create a group, persist business data or submit input here. Business commands, startup activation and
+business handlers keep their own authority and are not replayed by initialization.
+
+Register each attempt's resource release with `delivery.onCleanup(release)` before exposing or awaiting
+the resource. Use `delivery.signal` to cancel I/O and do not publish results after it is aborted. The
+framework aborts and releases the scope on failure or exit; it waits for the previous attempt and its
+releases to finish before starting another for the same extension. Successful extensions stay ready
+while other extensions retry. A cleanup failure is diagnosed; it does not prove a remote release.
+
+The shared [configuration file](../config.yaml) sets `initialization.maxRetries` (default 2, excluding
+the first attempt), `initialization.retryDelayMs` (250 ms), and `initialization.timeoutMs` (15,000 ms).
+The one deadline includes attempt execution, cleanup before a retry and retry delays. Retry count or
+time can run out first. Edits take effect on the next process start.
+
+**Input admission is separate from initialization.** The native `input` hook waits on one entry-wide
+budget (`inputReadinessTimeoutMs`, default 15,000 ms, maximum 25,000 ms). It joins read-only
+initialization, then the declared `inputReadiness` stages: `admission` waits for current business
+qualification, and `role` reads applicable role facts for that qualification. A successful check can
+return `validWhile` and request-only `systemContext`. A binding with registered tools and a
+`role` check contributes to the current native entry’s role-tool observation; that fact is not
+role authorization. Joining or leaving that entry invalidates previous readiness. Closing external
+checks does not skip the entry’s initialization. The framework drops role context on native
+transfer, retry, close or lease invalidation. It does not append it to history. Hooks must honor their
+abort signal; they must not replay business input or run a model. Failure, timeout or native transfer
+returns a native handled result and publishes local feedback. The barrier covers model-bound
+submissions crossing `input`, including compaction triggered by that input, not internal continuations
+or arbitrary extension traffic.
 
 **Startup activation is an intent, and it is not awaited.** An implementation that declares `startup`
 receives one `StartupDelivery` at the process's first owner session start, and only when the selected
 startup policy's effective target is enabling. It is the same authority a command delivery carries for
 that owner — the declared-value seam, the retainable capability, the feedback channel and the UI fact —
 so an extension whose activation is a live external effect realizes the policy through the same business
-operation its `/command` runs. The framework calls it outside initialization and does not wait for it: a
-register that is still on the wire is not a reason to hold the session's first model request, and the
-declared value is not written by declaring the entry. An extension whose activation is a pure State write
+operation its `/command` runs. The framework calls it outside initialization and does not wait for the
+startup callback. If the implementation declares an admission check, that separate check can hold
+native input until the registration succeeds. Declaring the startup entry does not write the State value. An extension whose activation is a pure State write
 declares nothing here, because the framework's own State rule already applies the choice. A throw or a
 rejection is reported once on the adapter's diagnostic channel and changes nothing the framework already
 did.
 
-**Cleanup runs once, and then the binding delivers nothing.** The session the instance is *serving* ending —
-`session_end` marked `disposed`, naming that owner — stops this binding's delivery and runs `cleanup` exactly
-once ([`lifecycle.ts#L140`](../behaviors/lifecycle.ts#L140)). An ordinary switch is not that end: it delivers
-`session_end(transferred)` for the session being left and `session_start` for the one taking over, so the same
-business instance keeps serving the session that took over and nothing is cleaned up. The stop is total for
-the extension's own code: its handlers, its run-initiation contributions and the injected implementations of
-its commands are reached no more, because a command registration, once the host holds it, cannot be withdrawn
-either (the framework's own `toggle` path is local State rather than the extension's code and stays reachable).
-A subagent binding never initializes and never delivers that end, so a child's traffic can never tear down the
-CLI's instance, and a disposed instance is never handed out again: a binding that arrives after the cleanup
-builds a new one. A throw or a rejection from either entry is reported once and is not rethrown; nothing the
-framework does here waits for the extension's work, which is what keeps an ending session from being held by a
-remote call.
+**Entry cleanup is distinct from final disposal.** Transfer closes the attempt for the Owner being left;
+the same business instance can serve the next Owner with new resources. Disposal also stops the
+binding's extension handlers, tools and commands and calls its optional `cleanup` once for the business
+instance. A later binding builds a fresh instance. Subagent traffic neither opens nor ends the Owner's
+initialization, and an old attempt cannot mark a new entry ready.
 
 **Handlers may be asynchronous.** A session or round handler may return a promise, and the framework does not
 wait for it: a save or a refresh the extension started must not become a barrier for the events and input that
@@ -1181,9 +1196,24 @@ The factory returns a `BindingResult` ([`port.ts`](../runtime/port.ts)):
 
 ```ts
 type BindingResult =
-  | { readonly bound: true; readonly definition: ExtensionDefinition }
+  | { readonly bound: true; readonly definition: ExtensionDefinition;
+      readonly initialization: InitializationHandle;
+      readonly inputReadiness: { retry(): void; close(): void } }
   | { readonly bound: false; readonly failures: readonly BindingFailure[] };
 ```
+
+On a bound result, `initialization.wait(ownerKey)` reports `ready`, `failed` (reason and message), or
+`cancelled` for the entry being left. That result concerns only this extension's read-only preparation;
+it neither admits an input nor proves an external registration. `initialization.retry(ownerKey)` begins a
+fresh budget only if that Owner's current entry failed. It joins a pending budget and keeps a successful
+entry intact. It does not replay input or a business operation.
+
+`inputReadiness.retry()` is the entry-wide management action: it cancels any held submission,
+restarts pending or failed initialization (without overlapping the old attempt), and lets the next
+submission use a new input budget. `inputReadiness.close()` cancels the held submission and removes
+the managed input restriction and role context from this entry. The caller owns business effects
+such as releasing admission; neither framework action submits input. Management handlers themselves
+do not wait for readiness.
 
 An unbound result carries its `BindingFailure[]`. `BindingFailure`
 ([`port.ts`](../runtime/port.ts)) is a closed union of two kinds:

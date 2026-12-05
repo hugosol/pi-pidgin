@@ -7,12 +7,11 @@ import { type InstalledOmp, resolveInstalledOmp } from "./installed-omp";
  * parameter — the manual `entrypoints/omp/connect-bot.ts` and the automatic
  * `entrypoints/omp-auto/connect-bot.ts` — against an isolated agent state, a temporary working
  * directory and the dock's own capture endpoint. The panel is either a scripted local endpoint
- * that can hold a register answer (the non-blocking and State-latch cases) or the actual
+ * that can hold a register answer (the input-readiness and State-latch cases) or the actual
  * isolated herdr-bot panel (interoperability, read from its own session table).
  *
  * The capture endpoint is the independent model request observer: it records the request the
- * harness really sent, so "the first model request left while the register was unanswered" is an
- * observed arrival rather than an inference from the extension's own queue.
+ * harness really sent, independently of the receipt and the extension's marker.
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { Server } from "bun";
@@ -179,12 +178,13 @@ function openSession(
 	run: DockRun,
 	mode: "manual" | "auto",
 	extraArgs: readonly string[] = [],
+	inputObserver?: string,
 ): Promise<ControlledSession> {
 	const entrypoint = path.join(run.deployment, "entrypoints", mode === "auto" ? "omp-auto" : "omp", "connect-bot.ts");
 	return ControlledSession.start({
 		harness,
 		runRoot: run.runRoot,
-		extensions: [PROVIDER_FIXTURE, entrypoint],
+		extensions: [PROVIDER_FIXTURE, ...(inputObserver ? [inputObserver] : []), entrypoint],
 		model: DOCK_MODEL_SELECTOR,
 		env: { [DOCK_CAPTURE_BASE_URL_ENV]: run.capture.baseUrl },
 		extraArgs,
@@ -307,29 +307,34 @@ async function waitUntil(condition: () => Promise<boolean>, timeoutMs = 30_000):
 }
 
 describe("the automatic entrypoint activates on the real host without a command (P3, P16, P17, P33)", () => {
-	test("a held register does not stop the first model request, and the marker waits for the receipt", async () => {
+	test("a held register stops the first model request and the marker waits for the receipt", async () => {
 		const panel = PanelDouble.start();
 		panel.hold();
 		const run = createRun("connect-bot-auto", panel.endpoint);
 		let session: ControlledSession | undefined;
+		let first: ReturnType<ControlledSession["prompt"]> | undefined;
 		try {
-			session = await openSession(run, "auto");
+			const observer = path.join(run.deployment, "observe-input.ts");
+			const observed = "Startup dock observed native input";
+			writeFileSync(observer, `export default host => { host.on("input", (_event, ctx) => { ctx.ui.notify(${JSON.stringify(observed)}, "info"); }); };`);
+			session = await openSession(run, "auto", [], observer);
 			expect(await waitFor(() => panel.kinds("register").length === 1)).toBe(true);
 			// The register is deliberately unanswered: the area still shows no line.
 			expect(lastAreaLines(session!)).toBeUndefined();
 
-			const first = await session!.prompt("a turn while the panel has not answered");
-			expect(first.status).toBe("completed");
-			// The independent capture endpoint really received the request: the pending register was
-			// not a barrier the harness had to wait for.
-			expect(run.capture.requests().length).toBeGreaterThan(0);
+			first = session.prompt("a turn while the panel has not answered");
+			void first.catch(() => {}); // Teardown owns the prompt even if the native observation fails.
+			await session.awaitFrame(frame => frame.type === "extension_ui_request" && frame.message === observed, "native input observation");
+			expect(run.capture.requests()).toHaveLength(0);
 			expect(lastAreaLines(session!)).toBeUndefined();
 			expect(panel.kinds("register")).toHaveLength(1);
 
 			panel.release();
 			expect(await waitFor(() => notices(session!).includes(CONNECTED))).toBe(true);
 			expect(await waitFor(() => lastAreaLines(session!)?.[0] === MARKER_TEXT)).toBe(true);
-			expect(await waitFor(() => panel.kinds("state").length === 1)).toBe(true);
+			expect(await first).toMatchObject({ status: "completed", agentInvoked: true });
+			expect(run.capture.requests()).toHaveLength(1);
+			expect(await waitFor(() => panel.kinds("state").length > 0)).toBe(true);
 
 			// A later request in the same process is served without another automatic register.
 			const second = await session!.prompt("a following turn");
@@ -339,13 +344,15 @@ describe("the automatic entrypoint activates on the real host without a command 
 			const exit = await session!.stop();
 			expect(exit.exitCode).toBe(0);
 		} finally {
+			panel.release();
 			await stopSession(session);
+			await first?.catch(() => {});
 			panel.stop();
 			disposeRun(run);
 		}
 	}, 300_000);
 
-	test("a refused startup receipt leaves the line off and the host still serves turns (P19)", async () => {
+	test("a refused startup receipt blocks input until the operator explicitly turns connect-bot off (P19)", async () => {
 		const panel = PanelDouble.start();
 		panel.hold();
 		const run = createRun("connect-bot-auto-refused", panel.endpoint);
@@ -357,9 +364,13 @@ describe("the automatic entrypoint activates on the real host without a command 
 
 			expect(await waitFor(() => notices(session!).some(message => message.includes("无法连接 herdr-bot")))).toBe(true);
 			expect(lastAreaLines(session!)).toBeUndefined();
-			const after = await session!.prompt("a turn after the refusal");
-			expect(after.status).toBe("completed");
-			expect(run.capture.requests().length).toBeGreaterThan(0);
+			const rejected = await session!.request({ type: "prompt", message: "a turn after the refusal" });
+			expect(rejected.data).toEqual({ agentInvoked: false });
+			expect(run.capture.requests()).toHaveLength(0);
+			expect((await session!.prompt("/connect-bot off")).status).toBe("completed");
+			expect((await session!.prompt("ordinary input after closing connect-bot")).agentInvoked).toBe(true);
+			expect(run.capture.requests()).toHaveLength(1);
+			expect(run.capture.requests()[0]?.raw).not.toContain("a turn after the refusal");
 
 			const exit = await session!.stop();
 			expect(exit.exitCode).toBe(0);
@@ -460,8 +471,8 @@ describe("the automatic path registers with the actual isolated panel (P16, P18)
 	}, 300_000);
 });
 
-describe("a refused automatic registration keeps the real session working and off (P19)", () => {
-	test("the failure is reported, nothing is armed or retried, turns still run, and the command connects later", async () => {
+describe("a refused automatic registration requires an explicit retry (P19)", () => {
+	test("the failure rejects input without replay and the command connects later", async () => {
 		const panel = PanelDouble.start();
 		panel.hold();
 		const run = createRun("connect-bot-auto-refused-recovery", panel.endpoint);
@@ -479,12 +490,9 @@ describe("a refused automatic registration keeps the real session working and of
 			expect(panel.kinds("heartbeat")).toEqual([]);
 			expect(lastAreaLines(session!)).toBeUndefined();
 
-			// The host still serves the agent's work, and the failure is not retried on its own: the
-			// register count is checked again after the later command operations, so an unrequested
-			// attempt arriving meanwhile would be visible.
-			const turn = await session!.prompt("a turn after the startup refusal");
-			expect(turn.status).toBe("completed");
-			expect(run.capture.requests().length).toBeGreaterThan(0);
+			const rejected = await session!.request({ type: "prompt", message: "a turn after the startup refusal" });
+			expect(rejected.data).toEqual({ agentInvoked: false });
+			expect(run.capture.requests()).toHaveLength(0);
 			expect(panel.kinds("register")).toHaveLength(1);
 
 			// The original command is the operator's retry, and its effects are the unchanged ones.
@@ -495,6 +503,10 @@ describe("a refused automatic registration keeps the real session working and of
 			expect(await waitFor(() => lastAreaLines(session!)?.[0] === MARKER_TEXT)).toBe(true);
 			expect(panel.kinds("register")).toHaveLength(2);
 			expect(await waitFor(() => panel.kinds("state").length === 1)).toBe(true);
+			expect(run.capture.requests()).toHaveLength(0);
+			expect((await session!.prompt("new input after explicit retry")).agentInvoked).toBe(true);
+			expect(run.capture.requests()).toHaveLength(1);
+			expect(run.capture.requests()[0]?.raw).not.toContain("a turn after the startup refusal");
 
 			const disarmed = await session!.prompt("/connect-bot off");
 			expect(disarmed.status).toBe("completed");
@@ -552,8 +564,10 @@ describe("a restored session's old enabled payload is not a connection (P22, P24
 			expect(await waitFor(() => notices(automatic!).includes(ARM_FAILED))).toBe(true);
 			expect(lastAreaLines(automatic)).toBeUndefined();
 			expect(panel.kinds("state")).toEqual([]);
-			const turn = await automatic.prompt("a turn after the refused resumed register");
-			expect(turn.status).toBe("completed");
+			const count = run.capture.requests().length;
+			const turn = await automatic.request({ type: "prompt", message: "a turn after the refused resumed register" });
+			expect(turn.data).toEqual({ agentInvoked: false });
+			expect(run.capture.requests()).toHaveLength(count);
 			// No startup path wrote a second record: memory persistence is still memory.
 			expect(connectBotStatePayloads(file)).toEqual([{ enabled: true }]);
 

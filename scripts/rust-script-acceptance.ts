@@ -125,7 +125,9 @@ async function scenario(host: 'omp' | 'pi', partial: boolean): Promise<void> {
     save(mapFile, map);
     assert.deepEqual(await http('/api/scheduler/maps/create-bot-wrapper.json'), map);
     server.setHerdrBehavior({ native_session: { source: `herdr:${host}`, agent: host, kind: 'id', value: manager }, native_cwd: zone });
-    const run = await http('/api/scheduler/maps/create-bot-wrapper.json/runs', { managerTaskId: tasks.manager, zone: 'acceptance/zone', userInput: 'Explicit literal creation only', fileInputs: [{ id: 'request', path: requestPath }] }, 201);
+    const launchPreview = await http('/api/scheduler/maps/create-bot-wrapper.json/launch-preview', { managerTaskId: tasks.manager, zone: 'acceptance/zone', userInput: 'Explicit literal creation only', fileInputs: [{ id: 'request', path: requestPath }] });
+    const launch = await http(`/api/workflow/launches/${encodeURIComponent(text(at(launchPreview, 'previewId')))}/commit`, { approved: true });
+    const run = await http(`/api/workflow/runs/${encodeURIComponent(text(at(launch, 'runId')))}`);
     const runId = text(at(run, 'id')); record.runId = runId;
     await call('run', { action: 'prepare_inputs', confirmed: true, reason: 'Read exact request; permission is limited to isolated definitions', fileInputs: [{ id: 'request', path: requestPath }] });
     async function fact(): Promise<unknown> { return http(`/api/workflow/runs/${runId}`); }

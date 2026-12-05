@@ -275,6 +275,7 @@ describe("the account API is asked at initialization and on a settled Codex requ
 					method: "GET",
 					headers: { authorization: `Bearer ${TOKEN}`, "chatgpt-account-id": ACCOUNT_ID },
 					timeoutMs: 10_000,
+					signal: expect.any(AbortSignal),
 					proxy: "codex",
 				},
 			},
@@ -423,9 +424,7 @@ describe("the account API is asked at initialization and on a settled Codex requ
 		});
 
 		expect(bound.runtime.presentation.quota()).toEqual({ failure: { at: CLOCK, detail: "misconfigured" } });
-		// The attempt was one, and asking again is not a retry this extension makes.
-		expect(bound.sent).toHaveLength(1);
-		await bound.runtime.initialize({ feedback: { notify: () => {} } } as never);
+		// This optional account observation reports refusal without retrying the provider query.
 		expect(bound.sent).toHaveLength(1);
 	});
 

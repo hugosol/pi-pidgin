@@ -6,22 +6,32 @@ import type { Socket } from "node:net";
 
 // Approved S3 enabling seam: shipped tools, actual native UI/Session, real HTTP.
 // Controlled provider/peer test protocol only, not GPT-6-luna responsibility or S2 semantics.
-// Independent ticket outcome: preview all resolved facts and commit only its one-use ID.
 // Plausible violation: dispatching before approval or replacing the confirmed target/input.
 for (const host of ["omp", "pi"] as const) {
 	for (const kind of ["task", "map"] as const) {
 		test(`${host} ${kind} chief dispatches only the complete native-approved preview`, async () => {
 			const requests: { route: string; body: unknown }[] = [];
-			const work = { botId: `literal-${kind}-bot`, zoneId: "work/manager", input: "Summarize only the approved draft", materials: [{ id: "draft", zoneId: "work/source", path: "draft.txt" }], ...(kind === "map" ? { managerTaskId: "literal-manager" } : {}) };
+			const work = { botId: `literal-${kind}-bot`, zoneId: "work/explicit", input: "Summarize the approved draft\nKeep the author's wording", materials: [
+				{ id: "draft", zoneId: "work/source", path: "draft.txt" },
+				...(kind === "map" ? [{ id: "clone_request", zoneId: "work/source", path: "scratch/clone_request.json" }] : []),
+			], ...(kind === "map" ? { managerTaskId: "literal-manager" } : {}) };
 			const params = { ...work, output_rule: [{ id: "published-summary" }] };
-			let facts: unknown;
 			const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
 				const route = new URL(request.url).pathname;
 				if (request.method !== "POST" || !["/api/chief/delegations/preview", "/api/chief/delegations"].includes(route)) return new Response(null, { status: 404 });
 				const body = await request.json(); requests.push({ route, body });
 				if (route.endsWith("/preview")) {
-					facts = { request: body, bot: { id: `literal-${kind}-bot`, when: "Summarize drafts", ...(kind === "map" ? { map: "literal.json" } : { task_id: "literal-worker" }) }, task: { id: kind === "map" ? "literal-manager" : "literal-worker", prompt: "Fixed business instructions" }, cwd: "E:/isolated/manager", name: "Independent Chat", materials: [{ id: "draft", zoneId: "work/source", path: "E:/isolated/source/draft.txt" }], prompt: "Fixed business instructions\nSummarize only the approved draft", ...(kind === "map" ? { map: { zoneBindings: { "work/node": "E:/isolated/node" }, nodes: { A: { zone: "work/node" } } } } : {}) };
-					return Response.json({ previewId: `literal-preview-${kind}`, facts });
+					return Response.json({ previewId: `literal-preview-${kind}`, facts: {
+						...controlledFacts(body, kind),
+						bot: { id: work.botId, name: "Draft reviewer", when: "Private routing description" },
+						cwd: "E:/isolated/launch", prompt: "Fixed business instructions",
+						materials: work.materials.map(material => ({ ...material, path: `E:/isolated/source/${material.path}` })),
+						businessInputs: { userInput: work.input, materials: [work.materials[0]], outputRule: params.output_rule,
+							...(kind === "map" ? { parameters: { clone_request: {
+								repositoryUrl: "https://github.com/example/drafts", parentDirectory: "E:/isolated/clones",
+								settings: { includeAppendix: false, maxRetries: 0 }, sections: ["summary", "appendix"],
+							} } } : {}) },
+					} });
 				}
 				return Response.json(kind === "map" ? { id: "literal-run", run: { nodes: { A: { status: "pending" } } }, managed: true, startupError: null } : { id: "literal-preview-task", stage: "starting" }, { status: kind === "map" ? 201 : 202 });
 			} });
@@ -35,8 +45,20 @@ for (const host of ["omp", "pi"] as const) {
 				pending = dock.call(params);
 				const dialog = await dock.confirmation();
 				expect(requests).toEqual([{ route: "/api/chief/delegations/preview", body: { ...work, outputRule: [{ id: "published-summary" }], chatId } }]);
-				expect(dialog.message).toContain(JSON.stringify(facts, null, 2));
-				expect(dialog.message).toContain(JSON.stringify({ previewId: `literal-preview-${kind}`, chatId }, null, 2));
+				expect(dialog.title).toBe("确认 Bot 委派启动");
+				if (typeof dialog.message !== "string") throw new Error("Native confirmation has no message");
+				for (const line of ["Bot：Draft reviewer", `类型：${kind === "map" ? "Map型·发起流程" : "Task型·发起对话"}`,
+					`${kind === "map" ? "管理者执行位置" : "执行位置"}：work/explicit (E:/isolated/launch)`,
+					"userInput: |\n  Summarize the approved draft\n  Keep the author's wording",
+					'path: "draft.txt"', 'id: "published-summary"',
+				]) expect(dialog.message).toContain(line);
+				if (kind === "map") for (const line of ["Map：Approved Map", "管理者 Task：Approved manager (literal-manager)", "clone_request:", 'repositoryUrl: "https://github.com/example/drafts"',
+					'parentDirectory: "E:/isolated/clones"', "includeAppendix: false", "maxRetries: 0", '- "summary"', '- "appendix"',
+				]) expect(dialog.message).toContain(line);
+				for (const hidden of [work.botId, "literal-target", "Literal Chat", "Private routing description",
+					"Fixed business instructions", "E:/isolated/source/", "work/node", "internal-review-map.json", "clone_request.json", "完整 HTTP JSON",
+					"previewId", "chatId", `literal-preview-${kind}`, chatId,
+				]) expect(dialog.message).not.toContain(hidden);
 				dock.answerConfirmation(String(dialog.id), true);
 				await pending;
 				expect(requests[1]).toEqual({ route: "/api/chief/delegations", body: { previewId: `literal-preview-${kind}`, chatId } });
@@ -177,7 +199,11 @@ for (const host of ["omp", "pi"] as const) for (const kind of ["task", "map"] as
 	}, 300000);
 }
 
-function controlledFacts(request: unknown, kind: "task" | "map") {
-	return { request, bot: { id: "literal-bot" }, task: { id: "literal-target" }, cwd: "E:/isolated/worker", name: "Literal Chat", materials: [], prompt: "Literal business input", ...(kind === "map" ? { map: { zoneBindings: { "work/node": "E:/isolated/node" } } } : {}) };
+function controlledFacts(request: { input: string }, kind: "task" | "map") {
+	return {
+		request, bot: { id: "literal-bot", name: "Draft reviewer" }, task: { id: "literal-target", name: "Approved manager" }, cwd: "E:/isolated/worker",
+		name: "Literal Chat", materials: [], prompt: "Fixed internal instructions", businessInputs: { userInput: request.input },
+		...(kind === "map" ? { map: { mapTitle: "Approved Map", file: "internal-review-map.json", zoneBindings: { "work/node": "E:/isolated/node" } } } : {}),
+	};
 }
 

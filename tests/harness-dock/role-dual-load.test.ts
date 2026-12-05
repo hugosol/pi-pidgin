@@ -53,6 +53,7 @@ for (const host of ["omp", "pi"] as const) {
 				return tool.function.name;
 			});
 			for (const tool of ["run", "collect", "report", "approve"]) expect(tools.filter(name => name === tool)).toHaveLength(1);
+			for (const tool of ["chief_report", "chief_resend_report"]) expect(tools).not.toContain(tool);
 			const schema = (name: string) => JSON.stringify((request.tools as { function: { name: string } }[])
 				.find(tool => tool.function.name === name)?.function);
 			expect(schema("run")).toContain("查询或显式推进当前管理的 Run；实际动作资格以返回结果为准。");
@@ -69,8 +70,10 @@ for (const host of ["omp", "pi"] as const) {
 			expect(manager).toContain("使用 run 查询当前现场");
 			expect(manager).toContain("按 Map 声明提交公开文件绑定");
 			expect(manager).toContain("兼任父节点执行者时使用节点报告工具指引");
-			expect(manager).toContain("当本次工作由 chief 实际委派时");
-			expect(manager).toContain("chief_resend_report");
+			for (const { content } of providerMessages(first)) {
+				expect(content).not.toContain("需要交接结果或报告失败、受阻情况时");
+				expect(content).not.toContain("用户要求重发已有报告时使用 chief_resend_report");
+			}
 			expect(manager).not.toContain("你是 Run 管理者");
 			expect(node).toContain("调用 approve 按本次模式取得批准，再调用 report 交接");
 			expect(node).toContain("中途情况使用 false，可不附文件");

@@ -3,9 +3,7 @@
  * each, plus the disposal registration pi awaits at a session's own exit.
  *
  * Which session a binding serves, when one owner is transferred to another, and what a session's
- * own end closes stay here; the facts themselves are read from the native session-manager mappings. A start is the one
- * delivery that decides whether a session was spawned, so the facts and the owner of that delivery
- * are both read from the same position rather than from a second reading of the lineage link.
+ * own end closes stay here. The facts and Owner are read from the same session position.
  */
 import type {
 	SessionEndReason,
@@ -19,6 +17,7 @@ import type { HarnessPort } from "../../../../../framework/runtime/port";
 import { feedbackTransport, markerTransport, noticeTransport } from "./ui";
 import type { PiExtensionContext, PiSessionShutdownReason, PiSessionStartReason } from "./types";
 import type { PiPortContext } from "../../../port";
+import type { PiSessionPosition } from "../session-manager/positions";
 import { piStatePayloadsOf } from "../session-manager/state";
 
 const START_REASON: Record<PiSessionStartReason, SessionStartReason> = {
@@ -47,6 +46,7 @@ export function observePiSession(context: PiPortContext, lifecycle: PiSessionLif
 			if (event.kind !== "session_ready") context.catalogued(ctx);
 			const feedback = feedbackTransport(ctx);
 			handler(defineAdapterDelivery("session", {
+				inputScope: ctx.sessionManager,
 				event, session, owner,
 				...(processStart === undefined ? {} : { processStart }),
 				statePayloads: event.kind === "session_ready" ? [] : piStatePayloadsOf(ctx, context.stateEntryType),
@@ -59,42 +59,45 @@ export function observePiSession(context: PiPortContext, lifecycle: PiSessionLif
 		};
 		context.keepSubscription(context.pi.on("session_start", (event, ctx) => {
 			const reason = START_REASON[event.reason];
-			// The one decision this delivery makes: the start is what says whether the session was
-			// spawned, and the facts and the owner below are both read from that decision rather
-			// than from a second reading of the session's lineage link.
-			const position = context.positionOf(ctx, reason);
-			const owner = context.resolvedOwner(position.owner);
-			const session = context.sessionFactsAt(position, ctx, reason);
-			const deliverStart = (): void => {
-				deliver({ kind: "session_start", reason }, owner, ctx, session, event.reason === "startup");
-				// Interactive Pi installs its normal editor submit handler before this lifecycle hook,
-				// even on native resume. A later hook can still put a modal between input and editor.
-				if (observeReady && ctx.hasUI && ctx.mode === "tui") {
-					deliver({ kind: "session_ready" }, owner, ctx, context.sessionFactsAt(position, ctx));
+			const start = (position: PiSessionPosition): void => {
+				const owner = context.resolvedOwner(position.owner, ctx);
+				const session = context.sessionFactsAt(position, ctx, reason);
+				if (position.kind === "main" || context.state.currentSession === undefined) {
+					context.state.currentSession = { id: session.sessionId, manager: ctx.sessionManager };
 				}
-			};
-			// Every actual session enters its own lifecycle, including a child whose Owner is
-			// inherited. Pair that entry before delivering its start.
-			if (owner.kind !== "owner") {
-				// A session that is not its own owner has no life of its own to pair: it is
-				// delivered with the owner it resolved and takes no part in the transfer below.
-				lifecycle.starting(session.sessionId);
-				deliverStart();
-				return;
-			}
-			// A native start that leaves the owner this binding already serves alone is not a
-			// transition at all, which is what makes a reload or a same-file resume silent here.
-			if (owner.key === context.state.activeOwner?.key) return;
+				const deliverStart = (): void => {
+					deliver({ kind: "session_start", reason }, owner, ctx, session, event.reason === "startup");
+					// Interactive Pi installs the normal editor submit handler before this lifecycle hook.
+					if (observeReady && ctx.hasUI && ctx.mode === "tui") {
+						deliver({ kind: "session_ready" }, owner, ctx, context.sessionFactsAt(position, ctx));
+					}
+				};
+				if (owner.kind !== "owner") {
+					const ended = context.state.activeOwner;
+					if (position.kind === "main" && ended !== undefined && ended.session.sessionId !== session.sessionId) {
+						context.state.activeOwner = undefined;
+						context.state.servingSessionId = undefined;
+						lifecycle.ending(ended.session.sessionId);
+						deliver({ kind: "session_end", reason: "transferred" }, { kind: "owner", key: ended.key }, ctx, ended.session);
+					}
+					lifecycle.starting(session.sessionId);
+					deliverStart();
+					return;
+				}
+				if (owner.key === context.state.activeOwner?.key) return;
 
-			const ended = context.state.activeOwner;
-			lifecycle.starting(session.sessionId);
-			context.state.servingSessionId = session.sessionId;
-			context.state.activeOwner = { key: owner.key, session };
-			if (ended !== undefined) {
-				lifecycle.ending(ended.session.sessionId);
-				deliver({ kind: "session_end", reason: "transferred" }, { kind: "owner", key: ended.key }, ctx, ended.session);
-			}
-			deliverStart();
+				const ended = context.state.activeOwner;
+				lifecycle.starting(session.sessionId);
+				context.state.servingSessionId = session.sessionId;
+				context.state.activeOwner = { key: owner.key, session };
+				if (ended !== undefined) {
+					lifecycle.ending(ended.session.sessionId);
+					deliver({ kind: "session_end", reason: "transferred" }, { kind: "owner", key: ended.key }, ctx, ended.session);
+				}
+				deliverStart();
+			};
+			const position = context.startPosition(ctx, reason);
+			return position instanceof Promise ? position.then(start) : start(position);
 		}));
 		context.keepSubscription(context.pi.on("session_shutdown", async (event, ctx) => {
 			const session = context.sessionFactsOf(ctx);
@@ -123,6 +126,7 @@ export function observePiSession(context: PiPortContext, lifecycle: PiSessionLif
 					feedback,
 				}));
 			}
+			if (context.state.currentSession?.id === session.sessionId) context.state.currentSession = undefined;
 			// Only the owner session this binding serves ends here, by its own identity: a sub
 			// session this process ran is not the owner the extension serves, and its end is not
 			// the owner's end.
@@ -141,13 +145,9 @@ export function observePiSession(context: PiPortContext, lifecycle: PiSessionLif
 
 /** The input axis of one binding's port: the submissions pi itself attributed to the user. */
 export function onPiUserInput(context: PiPortContext): NonNullable<HarnessPort["onUserInput"]> {
-	return handler => {
-		// The adapter's whole job on this axis: read the one fact pi states about who submitted the
-		// input, and report the submission as the user's when it is the user's. A submission an
-		// extension made on its own behalf is deliberately not one — pi distinguishes the two, and
-		// reading that distinction is what keeps an agent's own input from being reported as the user's.
+	return (handler, admission) => {
 		context.keepSubscription(context.pi.on("input", (event, ctx) => {
-			if (event.source === "extension") return;
+			if (event.source === "extension" && !admission) return;
 			const feedback = feedbackTransport(ctx);
 			const delivery = defineAdapterDelivery("input", {
 				event: { kind: "user_input" },
@@ -156,7 +156,9 @@ export function onPiUserInput(context: PiPortContext): NonNullable<HarnessPort["
 				hasUI: ctx.hasUI,
 				feedback,
 			});
-			handler(delivery);
+			const result = handler(delivery, event.source !== "extension");
+			return result instanceof Promise ? result.then(value => value === "reject" ? { action: "handled" } as const : undefined)
+				: result === "reject" ? { action: "handled" } : undefined;
 		}));
 	};
 }

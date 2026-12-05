@@ -22,6 +22,21 @@ export interface PiSessionFileDir {
 
 const directories: string[] = [];
 
+export function withPiProviderParent<T>(parentId: string, start: () => T): T {
+	const child = process.env.PI_SUBAGENT_CHILD;
+	const parent = process.env.PI_SUBAGENT_PARENT_SESSION;
+	try {
+		process.env.PI_SUBAGENT_CHILD = "1";
+		process.env.PI_SUBAGENT_PARENT_SESSION = parentId;
+		return start();
+	} finally {
+		if (child === undefined) delete process.env.PI_SUBAGENT_CHILD;
+		else process.env.PI_SUBAGENT_CHILD = child;
+		if (parent === undefined) delete process.env.PI_SUBAGENT_PARENT_SESSION;
+		else process.env.PI_SUBAGENT_PARENT_SESSION = parent;
+	}
+}
+
 /** Called by each consuming suite after a case, once its complete lineage chain is no longer needed. */
 export function disposeSessionFiles(): void {
 	for (const dir of directories.splice(0)) rmSync(dir, { recursive: true, force: true });

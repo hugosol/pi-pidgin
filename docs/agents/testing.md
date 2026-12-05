@@ -86,9 +86,9 @@ For real-backend persistence failure checks, block the destination record path i
 
 Use Bun 1.4.4 and installed launchers only. `bun test tests/harness-dock/connect-bot-lifecycle.test.ts`
 drives real OMP new, branch, and switch hooks, plus an authenticated chief tool before and after
-transfer. `bun test tests/harness-dock/session-ready.test.ts -t 'installed Pi keeps managed Chat across replacement native runtime'`
+transfer. `bun test tests/harness-dock/session-ready.test.ts -t 'installed Pi releases managed admission before registering the replacement native runtime'`
 drives the actual Pi TUI, with both Connect Bot wrappers loaded. The Pi case checks one managed
-registration, authority across `/new`, and fresh admission after off. Both use loopback peers and
+registration, release and new authority across `/new`, and explicit fresh admission after off. Both use loopback peers and
 controlled providers. They do not exercise real model behavior or backend role policy.
 
 Role-only docks use explicit controlled credentials when testing a controlled HTTP peer. Paired

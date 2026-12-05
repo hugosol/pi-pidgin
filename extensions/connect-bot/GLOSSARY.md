@@ -12,6 +12,10 @@ _Avoid_: extension, harness, agent session
 The presence of a connect-bot session record in the panel. Unregistering removes that record; an offline session can remain registered.
 _Avoid_: online status, heartbeat, local activation
 
+**Business admission（业务接入）**:
+A live admission for a native session with registered chief, workflow or report tools. At most one such native session can hold business admission for a persistent Chat, even when ordinary sessions share the Chat. A business admission does not itself grant a role.
+_Avoid_: saved Chat role, ordinary panel registration, managed launch receipt
+
 **Panel registration attempt（面板登记尝试）**:
 An owner-scoped request to establish or renew a panel session registration, distinct from the registration already present in the panel. An attempt invalidated by an explicit stop or the end of its Owner’s life never becomes valid again, even if that Owner later returns.
 _Avoid_: panel session registration, local activation, online status

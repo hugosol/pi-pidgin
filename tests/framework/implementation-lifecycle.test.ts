@@ -3,11 +3,10 @@
  *
  * The seam is the production binding: a definition declared through `defineExtension`, an
  * assembly's factory handed to the binding through the adapter's own options, and the deliveries
- * a harness would resolve. The suite reads what the factory was handed, when the one-time
- * initialization ran relative to the first model request, and that the one cleanup runs exactly
- * once — never through an internal dispatch entry.
+ * a harness would resolve. The suite reads what the factory was handed, readiness and resources per entry, and that
+ * final instance cleanup is not followed by another delivery — never through internal dispatch.
  */
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test, vi } from "bun:test";
 import type {
 	OmpCommandContext,
 	OmpExtensionApi,
@@ -124,26 +123,290 @@ describe("the factory is called with the validated configuration, before anythin
 	});
 });
 
-describe("the one-time initialization runs at the owner session node, and the first request waits for it (P56)", () => {
-	test("the initialization runs once, at the first owner session, and is not repeated", async () => {
-		const owners: string[] = [];
-		const double = portDouble();
-		double.bind(probe("init-once"), {
-			config: reading("greeting: hello\n"),
-			factory: () => ({
-				initialize: delivery => {
-					owners.push(delivery.owner.kind === "owner" ? delivery.owner.key : "<not-an-owner>");
-				},
-			}),
-		});
-
-		double.deliverSession(OWNER, { event: start() });
-		await Promise.resolve();
-		double.deliverSession({ kind: "owner", key: "main:factory-2" }, { event: start("new") });
-		await Promise.resolve();
-
-		expect(owners).toEqual([OWNER.key]);
+// P34/P36, public authored implementation and registered command. A resource surviving its
+// owner or a tree navigation rebuilding it would be visible to both the owner and the fixture.
+test("session-identity-fork-groups P34 reentry replaces the session resource but tree navigation retains it", async () => {
+	const port = portDouble();
+	const open = new Set<string>();
+	let resource: string | undefined;
+	let nextResource = 0;
+	port.bind(actionsProbe("entry-resource"), {
+		initialize: delivery => {
+			if (delivery.owner.kind !== "owner") return;
+			const opened = `${delivery.owner.key}/${++nextResource}`;
+			open.add(opened);
+			resource = opened;
+			delivery.onCleanup(() => {
+				open.delete(opened);
+				if (resource === opened) resource = undefined;
+			});
+		},
+		commands: { "entry-resource-run": { report: delivery => {
+			delivery.feedback.notify("info", resource !== undefined && open.has(resource) ? resource : "unavailable");
+		} } },
 	});
+	const a = { kind: "owner", key: "main:a" } as const;
+	const b = { kind: "owner", key: "main:b" } as const;
+	const enter = (owner: typeof a | typeof b, reason?: SessionStartReason) => port.deliverSession(owner, {
+		event: start(reason), session: { sessionId: owner === a ? "a" : "b", kind: "main", unavailable: [] },
+	});
+	const leave = (owner: typeof a | typeof b, reason: "transferred" | "disposed" = "transferred") =>
+		port.deliverSession(owner, { event: { kind: "session_end", reason } });
+	const report = async (owner: typeof a | typeof b) => {
+		await port.initiateRun(owner);
+		return (await port.runToCompletion("entry-resource-run", { args: "report", owner })).feedback.map(notice => notice.message);
+	};
+
+	enter(a);
+	expect(await report(a)).toEqual(["main:a/1"]);
+	enter(a, "resume");
+	expect(await report(a)).toEqual(["main:a/1"]);
+	leave(a);
+	enter(b, "new");
+	expect(await report(b)).toEqual(["main:b/2"]);
+	expect([...open]).toEqual(["main:b/2"]);
+	leave(b);
+	enter(a, "resume");
+	expect(await report(a)).toEqual(["main:a/3"]);
+	expect([...open]).toEqual(["main:a/3"]);
+	leave(a, "disposed");
+	expect([...open]).toEqual([]);
+});
+
+// P35/P36/P37, public command and resource observations. Hold cleanup across a retry window:
+// a retry that overlaps cleanup or restarts the healthy binding will change the open handles.
+test("session-identity-fork-groups P35/P36/P37 retries read-only preparation without replaying writes or healthy resources", async () => {
+	vi.useFakeTimers();
+	const port = portDouble();
+	const cleanupStarted = Promise.withResolvers<void>();
+	const finishCleanup = Promise.withResolvers<void>();
+	const open = new Set<string>();
+	let attempt = 0;
+	let healthy = 0;
+	let writes = 0;
+	port.bind(actionsProbe("retry-local"), {
+		initialize: delivery => {
+			const resource = `recovering/${++attempt}`;
+			open.add(resource);
+			delivery.onCleanup(async () => {
+				if (resource === "recovering/1") {
+					cleanupStarted.resolve();
+					await finishCleanup.promise;
+				}
+				open.delete(resource);
+			});
+			if (resource === "recovering/1") throw new Error("read temporarily unavailable");
+		},
+		commands: { "retry-local-run": { report: delivery => {
+			delivery.feedback.notify("info", `${[...open].find(handle => handle.startsWith("recovering/"))}:${++writes}`);
+		} } },
+	});
+	const healthyBinding = port.bind(actionsProbe("retry-healthy"), {
+		initialize: delivery => {
+			const resource = `healthy/${++healthy}`;
+			open.add(resource);
+			delivery.onCleanup(() => { open.delete(resource); });
+		},
+		commands: { "retry-healthy-run": { report: delivery => {
+			delivery.feedback.notify("info", [...open].find(handle => handle.startsWith("healthy/")) ?? "unavailable");
+		} } },
+	});
+	const report = async (id: string) => (await port.runToCompletion(`${id}-run`, { args: "report", owner: OWNER })).feedback.map(notice => notice.message);
+	try {
+		if (!healthyBinding.bound) throw new Error("healthy binding refused");
+		port.deliverSession(OWNER, { event: start() });
+		const pending = port.initiateRun(OWNER);
+		await cleanupStarted.promise;
+		expect(await report("retry-healthy")).toEqual(["healthy/1"]);
+		expect(await report("retry-local")).toEqual(["recovering/1:1"]);
+		vi.advanceTimersByTime(250);
+		expect([...open]).toEqual(["recovering/1", "healthy/1"]);
+		finishCleanup.resolve();
+		for (let turn = 0; turn < 12; turn++) await Promise.resolve();
+		vi.advanceTimersByTime(250);
+		await pending;
+		expect(await report("retry-local")).toEqual(["recovering/2:2"]);
+		expect(await healthyBinding.initialization.retry(OWNER.key)).toEqual({ status: "ready" });
+		expect(await report("retry-healthy")).toEqual(["healthy/1"]);
+		expect([...open]).toEqual(["healthy/1", "recovering/2"]);
+	} finally {
+		finishCleanup.resolve();
+		port.deliverSession(OWNER, { event: { kind: "session_end", reason: "disposed" } });
+		vi.useRealTimers();
+	}
+});
+
+// P38, controlled platform time and public binding diagnostics. Three failed reads exhaust
+// two retries long before the total budget; counting the first read as a retry fails this trace.
+test("session-identity-fork-groups P38 counts two retries after the initial read", async () => {
+	vi.useFakeTimers();
+	const port = portDouble();
+	const reached: AbortSignal[] = [];
+	port.bind(defineExtension({ id: "count-budget", displayName: "Count budget" }), { initialize: delivery => {
+		reached.push(delivery.signal);
+		throw new Error("read refused");
+	} });
+	try {
+		port.deliverSession(OWNER, { event: start() });
+		for (let retry = 0; retry < 3; retry++) {
+			for (let turn = 0; turn < 12; turn++) await Promise.resolve();
+			if (retry < 2) vi.advanceTimersByTime(250);
+		}
+		await port.initiateRun(OWNER);
+		expect(reached.map(signal => signal.aborted)).toEqual([true, true, true]);
+		expect(port.diagnostics).toEqual(["count-budget: initialization failed: retry limit exhausted (read refused)"]);
+	} finally {
+		port.deliverSession(OWNER, { event: { kind: "session_end", reason: "disposed" } });
+		vi.useRealTimers();
+	}
+});
+
+// P38: one case spends the last 100 ms waiting; the other spends 250 ms waiting and
+// reaches a held second read. Resetting the clock for either wait or retry misses 15000 ms.
+test.each([
+	{ during: "backoff", firstReadMs: 14900, attempts: 1 },
+	{ during: "the second read", firstReadMs: 14700, attempts: 2 },
+])("session-identity-fork-groups P38 times out during $during on the original deadline", async ({ firstReadMs, attempts }) => {
+	vi.useFakeTimers();
+	const port = portDouble();
+	const answer = Promise.withResolvers<void>();
+	const second = Promise.withResolvers<void>();
+	const reached: AbortSignal[] = [];
+	port.bind(defineExtension({ id: "time-budget", displayName: "Time budget" }), { initialize: delivery => {
+		reached.push(delivery.signal);
+		return reached.length === 1 ? answer.promise : second.promise;
+	} });
+	try {
+		port.deliverSession(OWNER, { event: start() });
+		await Promise.resolve();
+		expect(reached).toHaveLength(1);
+		vi.advanceTimersByTime(firstReadMs);
+		answer.reject(new Error("read refused"));
+		for (let turn = 0; turn < 12; turn++) await Promise.resolve();
+		vi.advanceTimersByTime(14_999 - firstReadMs);
+		for (let turn = 0; turn < 12; turn++) await Promise.resolve();
+		expect(reached).toHaveLength(attempts);
+		expect(port.diagnostics).toEqual([]);
+		vi.advanceTimersByTime(1);
+		for (let turn = 0; turn < 12; turn++) await Promise.resolve();
+		expect(port.diagnostics).toEqual(["time-budget: initialization failed: total timeout after 15000 ms"]);
+		expect(reached.every(signal => signal.aborted)).toBe(true);
+		await port.initiateRun(OWNER);
+	} finally {
+		second.resolve();
+		port.deliverSession(OWNER, { event: { kind: "session_end", reason: "disposed" } });
+		vi.useRealTimers();
+	}
+});
+
+// P36/P38 explicit retry: the spent attempt ignores abort until the fixture answers. The new
+// budget must wait for its exit but still run past the original deadline, with no late feedback.
+test("session-identity-fork-groups P38 explicit retry gets a fresh budget without overlapping a late attempt", async () => {
+	vi.useFakeTimers();
+	const port = portDouble();
+	const first = Promise.withResolvers<void>();
+	const second = Promise.withResolvers<void>();
+	const open = new Set<AbortSignal>();
+	let attempts = 0;
+	const bound = port.bind(defineExtension({ id: "explicit-budget", displayName: "Explicit budget" }), { initialize: async delivery => {
+		open.add(delivery.signal);
+		delivery.onCleanup(() => { open.delete(delivery.signal); });
+		if (++attempts === 1) {
+			await first.promise;
+			delivery.feedback.notify("info", "abandoned result");
+		} else {
+			await second.promise;
+		}
+	} });
+	if (!bound.bound) throw new Error("initialization probe refused");
+	try {
+		const entered = port.deliverSession(OWNER, { event: start() });
+		const original = bound.initialization.wait(OWNER.key);
+		await Promise.resolve();
+		expect(open.size).toBe(1);
+		vi.advanceTimersByTime(15000);
+		expect(await original).toMatchObject({ status: "failed", reason: "timeout" });
+		expect(open.size).toBe(0);
+		const restarted = bound.initialization.retry(OWNER.key);
+		const joined = bound.initialization.retry(OWNER.key);
+		vi.advanceTimersByTime(1000);
+		expect(attempts).toBe(1);
+		first.resolve();
+		for (let turn = 0; turn < 12; turn++) await Promise.resolve();
+		expect(open.size).toBe(1);
+		expect(entered.feedback).toEqual([]);
+		vi.advanceTimersByTime(3000);
+		second.resolve();
+		expect(await restarted).toEqual({ status: "ready" });
+		expect(await joined).toEqual({ status: "ready" });
+		expect(attempts).toBe(2);
+	} finally {
+		first.resolve();
+		second.resolve();
+		port.deliverSession(OWNER, { event: { kind: "session_end", reason: "disposed" } });
+		vi.useRealTimers();
+	}
+});
+
+// P36: a late answer from A must neither complete B nor run against B's resources, even when
+// A is eventually entered again. Exercise the public wait while B's own read is held independently.
+test("session-identity-fork-groups P36 abandons the old readiness result and serializes the next entry", async () => {
+	const port = portDouble();
+	const first = Promise.withResolvers<void>();
+	const second = Promise.withResolvers<void>();
+	const began = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+	const other = { kind: "owner", key: "main:other" } as const;
+	let active: string | undefined;
+	let attempt = 0;
+	const bound = port.bind(actionsProbe("late-entry"), {
+		initialize: async delivery => {
+			const index = attempt++;
+			const resource = `${delivery.session.sessionId}/${index + 1}`;
+			delivery.onCleanup(() => { if (active === resource) active = undefined; });
+			began[index]?.resolve();
+			await (index === 0 ? first.promise : index === 1 ? second.promise : undefined);
+			delivery.feedback.notify("info", resource);
+			if (!delivery.signal.aborted) active = resource;
+		},
+		commands: { "late-entry-run": { report: delivery => delivery.feedback.notify("info", active ?? "unavailable") } },
+	});
+	if (!bound.bound) throw new Error("initialization probe refused");
+	const enter = (owner: typeof OWNER | typeof other, sessionId: string) => port.deliverSession(owner, {
+		event: start(), session: { sessionId, kind: "main", unavailable: [] },
+	});
+	const leave = (owner: typeof OWNER | typeof other, reason: "transferred" | "disposed" = "transferred") =>
+		port.deliverSession(owner, { event: { kind: "session_end", reason } });
+	try {
+		const a = enter(OWNER, "a");
+		await began[0]!.promise;
+		const old = bound.initialization.wait(OWNER.key);
+		leave(OWNER);
+		enter(other, "b");
+		const current = bound.initialization.wait(other.key);
+		let admitted = false;
+		void current.then(() => { admitted = true; });
+		expect(await old).toEqual({ status: "cancelled" });
+		expect(attempt).toBe(1);
+		first.resolve();
+		await began[1]!.promise;
+		expect(admitted).toBe(false);
+		expect(a.feedback).toEqual([]);
+		second.resolve();
+		expect(await current).toEqual({ status: "ready" });
+		expect((await port.runToCompletion("late-entry-run", { args: "report", owner: other })).feedback[0]?.message).toBe("b/2");
+		leave(other);
+		enter(OWNER, "a");
+		expect(await bound.initialization.wait(OWNER.key)).toEqual({ status: "ready" });
+		expect((await port.runToCompletion("late-entry-run", { args: "report", owner: OWNER })).feedback[0]?.message).toBe("a/3");
+	} finally {
+		first.resolve();
+		second.resolve();
+		leave(OWNER, "disposed");
+		leave(other, "disposed");
+	}
+});
+
+describe("initialization runs at the owner session node (P56)", () => {
 
 	test("the initialization delivery carries the approved surface and no internal transport", async () => {
 		const deliveries: InitializationDelivery[] = [];
@@ -161,11 +424,11 @@ describe("the one-time initialization runs at the owner session node, and the fi
 		const boundary = double.deliverSession(OWNER, { event: start(), hasUI: false });
 		await Promise.resolve();
 
-		// The actual delivery the framework constructed, not a type: it is exactly the four approved
-		// members, and each is usable as the extension's own. A fifth member — the marker area
+		// The actual delivery the framework constructed, not a type: it has only the approved
+		// members, and each is usable as the extension's own. An unexpected member — the marker area
 		// transport, an internal engine or anything else — would be visible here.
 		expect(deliveries).toHaveLength(1);
-		expect(Object.keys(deliveries[0]!).sort()).toEqual(["feedback", "hasUI", "owner", "subagents"]);
+		expect(Object.keys(deliveries[0]!).sort()).toEqual(["feedback", "hasUI", "nativeScope", "onCleanup", "owner", "session", "signal", "subagents"]);
 		expect(deliveries[0]!.owner).toEqual(OWNER);
 		expect(deliveries[0]!.hasUI).toBe(false);
 		expect(deliveries[0]!.subagents).toEqual({ mode: "none" });
@@ -695,9 +958,9 @@ describe("one implementation serves every binding of one adapter (P56)", () => {
 		expect(seen).toEqual([{ mode: "subagents" }]);
 	});
 
-	test("a binding after the instance's disposal builds and initializes a fresh one", async () => {
+	test("session-identity-fork-groups P36 an OMP rebind serves a fresh resource after disposal", async () => {
 		const built: number[] = [];
-		const initialized: number[] = [];
+		const open = new Set<number>();
 		const ran: number[] = [];
 		const cleaned: number[] = [];
 		const adapter = frameworkOmp.ompAdapter(actionsProbe("adapter-fresh"), {
@@ -707,8 +970,9 @@ describe("one implementation serves every binding of one adapter (P56)", () => {
 					built.push(instance);
 					return { instance };
 				},
-				initialize: state => {
-					initialized.push(state.instance);
+				initialize: (state, delivery) => {
+					open.add(state.instance);
+					delivery.onCleanup(() => { open.delete(state.instance); });
 				},
 				cleanup: state => {
 					cleaned.push(state.instance);
@@ -716,33 +980,38 @@ describe("one implementation serves every binding of one adapter (P56)", () => {
 				commands: {
 					"adapter-fresh-run": {
 						report: state => {
-							ran.push(state.instance);
+							if (open.has(state.instance)) ran.push(state.instance);
 						},
 					},
 				},
 			}),
 		});
 
-		// The first binding: one session's load, initialized once and disposed when the process
-		// shut that session down.
 		const first = loadedSession("18.5.0", "session-1", "adapter-fresh-run");
-		expect(adapter(first.api).bound).toBe(true);
+		const before = adapter(first.api);
+		if (!before.bound) throw new Error("initial owner binding refused");
 		first.start();
+		expect(await before.initialization.wait("main:session-1")).toEqual({ status: "ready" });
 		await first.command("report");
 		first.shutdown();
+		expect([...open]).toEqual([]);
 
 		// A later binding of the same adapter — how a harness that loads the extension per session
 		// reaches it. The instance the first binding built was cleaned up, so this one must be a new
 		// business instance initialized in its own right, never the spent object again.
 		const second = loadedSession("18.5.0", "session-2", "adapter-fresh-run");
-		expect(adapter(second.api).bound).toBe(true);
+		const after = adapter(second.api);
+		if (!after.bound) throw new Error("reentry binding refused");
 		second.start();
+		expect(await after.initialization.wait("main:session-2")).toEqual({ status: "ready" });
 		await second.command("report");
 
 		expect(built).toEqual([1, 2]);
-		expect(initialized).toEqual([1, 2]);
+		expect([...open]).toEqual([2]);
 		expect(ran).toEqual([1, 2]);
 		expect(cleaned).toEqual([1]);
+		second.shutdown();
+		expect([...open]).toEqual([]);
 	});
 });
 

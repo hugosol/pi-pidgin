@@ -30,7 +30,6 @@ export function envelopeOf({ init }: { readonly init: HttpRequestOptions; readon
 
 // Each case models a separate native process even when Bun runs them in one process.
 export function cleanupPanelTest(): void {
-	const current = botSessions.current;
-	if (current) stopLocalEffects(current.ownerKey);
+	for (const session of botSessions) stopLocalEffects(session);
 	setPanelRequestForTest(null);
 }

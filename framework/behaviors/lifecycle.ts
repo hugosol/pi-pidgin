@@ -1,48 +1,35 @@
-/**
- * The implementation lifecycle: when an extension's one-time initialization runs, when its one
- * cleanup runs, and what makes each of them happen at most once.
- *
- * The unit of the lifecycle is the *implementation*, not the binding. A definition may be bound
- * many times in one process — a session and each of its subagents — and the implementation an
- * assembly's factory built is the same object every time; the framework therefore keeps the
- * record beside that object rather than beside a binding. That is what makes an ordinary model,
- * session, tree or view change harmless: no binding creates a second business instance, and no
- * boundary runs the initialization again.
- *
- * Initialization is recorded rather than repeated. The first node that initializes an
- * implementation creates the one promise every later caller receives, and a rejection is reported
- * once rather than rethrown, because a failed prefetch must not turn into a failed model request.
- * Only a genuinely unfinished initialization is reported as pending: the run-initiation path
- * waits for one, so the promise it returns has to be cleared as soon as the initialization
- * settles, or every later run would be handed a promise for work that is already done.
- *
- * Cleanup is recorded rather than repeated for the same reason, and it has one extra rule: only a
- * session this implementation serves can end it — the session it serves *now*, which a switch has
- * already moved off the session that initialized it. A subagent binding never initializes (only a
- * session that is its own owner does) and never delivers the session end this module cleans up on,
- * so a subagent's traffic can never tear down the CLI's instance, and an ordinary switch only moves
- * the served owner rather than disposing anything. A disposed implementation is spent: the record
- * keeps saying so, so a later binding builds a new one instead of handing the spent object to an
- * extension that believes it is starting fresh.
- *
- * This module is harness-independent: it calls the implementation's own entries and the
- * reporting callback it was handed, and names no native API.
- */
+/** Owner-entry initialization is separate from process wiring, business activation, and disposal. */
 import type { ExtensionImplementation, InitializationDelivery, StartupDelivery } from "../interface/details/implementation";
 import type { SubagentIntegration } from "../interface/subagent";
+import { initializationPolicy, type InitializationPolicy } from "../core/initialization-config";
+import type { InitializationOutcome } from "../runtime/port";
 
-/** The completion of an implementation that declares no initialization: settled before it starts. */
-const SETTLED: Promise<void> = Promise.resolve();
+type Release = () => void | Promise<void>;
+type EntryDelivery = Omit<InitializationDelivery, "subagents" | "signal" | "onCleanup">;
 
-/** What one implementation's lifecycle has already done, kept beside the implementation. */
+interface Attempt {
+	readonly controller: AbortController;
+	readonly releases: Release[];
+	closing?: Promise<void>;
+}
+
+const READY: InitializationOutcome = { status: "ready" };
+const CANCELLED: InitializationOutcome = { status: "cancelled" };
+
+type CompleteBudget = (outcome: InitializationOutcome) => void;
+interface Entry {
+	readonly delivery: EntryDelivery;
+	attempt?: Attempt;
+	pending?: Promise<InitializationOutcome>;
+	outcome: InitializationOutcome | undefined;
+	complete?: CompleteBudget;
+}
+
 interface LifecycleRecord {
-	/** Whether the initialization entry has been reached. */
-	started: boolean;
-	/** The initialization's completion, while it is still running. */
-	pending?: Promise<void>;
-	/** The owner session this implementation currently serves, once one has started it. */
+	integration?: SubagentIntegration | Promise<SubagentIntegration>;
+	entry?: Entry;
+	lane: { work?: Promise<void> };
 	servingOwnerKey?: string;
-	/** Whether the implementation's cleanup entry has been called. */
 	cleanedUp: boolean;
 }
 
@@ -51,7 +38,7 @@ const lifecycleRecords = new WeakMap<ExtensionImplementation, LifecycleRecord>()
 function recordFor(implementation: ExtensionImplementation): LifecycleRecord {
 	const existing = lifecycleRecords.get(implementation);
 	if (existing !== undefined) return existing;
-	const created: LifecycleRecord = { started: false, cleanedUp: false };
+	const created: LifecycleRecord = { cleanedUp: false, lane: {} };
 	lifecycleRecords.set(implementation, created);
 	return created;
 }
@@ -85,9 +72,8 @@ export function isImplementationDisposed(implementation: ExtensionImplementation
  *
  * The framework has already applied the policy's effective choice to State — for a pure
  * declarative consumer that is the whole activation — and hands an external-effect consumer this
- * one delivery so its own business operation can begin. The call is deliberately outside every
- * wait chain: a register, a fetch or a timer it starts is not a reason to hold the session's first
- * model request, and the framework never awaits it. A synchronous throw and a rejected promise are
+ * one delivery so its own business operation can begin. The call itself is outside every wait chain. An independently declared input readiness check can
+ * wait for the business outcome, not for the startup callback. A synchronous throw and a rejected promise are
  * both reported once on the adapter's diagnostic channel.
  */
 export function startupImplementation(
@@ -109,93 +95,200 @@ export function startupImplementation(
 	}
 }
 
-/**
- * Initializes one implementation at most once, returning the promise every caller waits on.
- *
- * An implementation that declares no initialization settles immediately and records nothing
- * more, so a definition that only needs a command pays nothing for this path — and, in
- * particular, no run initiation is ever handed a promise on its behalf. The one exception is a
- * harness integration (`integration`): it is this process's own wiring — requiring the entry in
- * the sessions the harness spawns, and reading the harness's answer — so it is settled here even
- * for an implementation that declares no initialization, and a run initiation waits for it
- * exactly as it waits for an initialization.
- *
- * The integration is settled before the delivery is handed over: what the extension reads in its
- * own initialization is the one answer this process has, and an integration that never settles
- * would otherwise let a first request be issued with the wiring still open.
- */
+function reportError(extensionId: string, operation: string, error: unknown, report: (message: string) => void): void {
+	report(`${extensionId}: ${operation} failed: ${error instanceof Error ? error.message : String(error)}`);
+}
+
+function closeAttempt(attempt: Attempt | undefined, report: (error: unknown) => void): Promise<void> | undefined {
+	if (attempt === undefined) return;
+	attempt.controller.abort();
+	while (attempt.releases.length > 0) releaseResource(attempt, attempt.releases.pop()!, report);
+	return attempt.closing;
+}
+
+function releaseResource(attempt: Attempt, release: Release, report: (error: unknown) => void): void {
+	const run = () => {
+		try {
+			return release()?.catch(report);
+		} catch (error) {
+			report(error);
+		}
+	};
+	attempt.closing = attempt.closing === undefined ? run() : attempt.closing.then(run);
+}
+
+/** Leaves only the named entry; a transferred process implementation remains available. */
+export function leaveInitialization(
+	extensionId: string, implementation: ExtensionImplementation, ownerKey: string, reportFailure: (message: string) => void,
+): void {
+	const record = lifecycleRecords.get(implementation);
+	const entry = record?.entry;
+	if (record === undefined || entry === undefined || record.servingOwnerKey !== ownerKey) return;
+	record.entry = undefined;
+	entry.complete?.(CANCELLED);
+	const closing = closeAttempt(entry.attempt, error => reportError(extensionId, "initialization cleanup", error, reportFailure));
+	if (closing !== undefined) trackWork(record, record.lane.work?.then(() => closing) ?? closing);
+}
+
+function trackWork(record: LifecycleRecord, work: Promise<void>): void {
+	const lane = record.lane;
+	lane.work = work;
+	void work.then(() => { if (lane.work === work) lane.work = undefined; });
+}
+
+/** A rebind after disposal still waits for the old instance's attempt and releases to finish. */
+export function inheritInitializationLane(previous: ExtensionImplementation, next: ExtensionImplementation): void {
+	recordFor(next).lane = recordFor(previous).lane;
+}
+
+/** Starts one lifecycle per owner entry; native subagent integration is process wiring. */
 export function initializeImplementation(
 	extensionId: string,
 	implementation: ExtensionImplementation,
-	delivery: Omit<InitializationDelivery, "subagents">,
+	delivery: EntryDelivery,
 	reportFailure: (message: string) => void,
 	integration?: () => SubagentIntegration | Promise<SubagentIntegration>,
-): Promise<void> {
+): void {
+	if (delivery.owner.kind !== "owner") return;
 	const record = recordFor(implementation);
-	// The owner being served, recorded before the once-only guard: a session switch starts another
-	// owner session on this same implementation, and it is that session's end which disposes it.
-	if (delivery.owner.kind === "owner") record.servingOwnerKey = delivery.owner.key;
-	if (record.started) return record.pending ?? SETTLED;
-	record.started = true;
-
-	const initialize = implementation.initialize;
-	if (initialize === undefined && integration === undefined) return SETTLED;
-
-	// The harness's own answer is asked once here, before anything is recorded: a harness that
-	// integrates subagent observations itself answers with the value and nothing has to be waited
-	// for, while an answer that is a promise is the wiring this process still has to put in place —
-	// the requirement a provider has to take — and a run initiation waits for it exactly as it
-	// waits for an initialization.
-	const answered = integration?.();
-	if (initialize === undefined && !(answered instanceof Promise)) return SETTLED;
-
-	// Started before the entry runs, so a run initiation that arrives while it is in flight waits
-	// for it rather than racing it; cleared once it settled, so the runs that follow it are not
-	// made to wait for work that is already done.
-	const pending = Promise.resolve(answered)
-		.then(async (settled: SubagentIntegration | undefined) => {
-			// A harness that reports no integration at all is a harness that offers none: the
-			// extension is told that, rather than the member being absent from the delivery.
-			const subagents: SubagentIntegration = settled ?? { mode: "none" };
-			if (initialize === undefined) return;
-			// Explicitly the approved surface, not the internal facts: the delivery the extension
-			// receives carries no transport beyond the feedback channel it was given.
-			await initialize({
-				owner: delivery.owner,
-				hasUI: delivery.hasUI,
-				feedback: delivery.feedback,
-				subagents,
-			});
-		})
-		.catch((error: unknown) => {
-			const detail = error instanceof Error ? error.message : String(error);
-			reportFailure(`${extensionId}: initialization failed: ${detail}`);
-		})
-		.then(() => {
-			if (record.pending === pending) record.pending = undefined;
-		});
-	record.pending = pending;
-	return pending;
+	if (record.entry !== undefined && record.servingOwnerKey === delivery.owner.key) return;
+	if (record.servingOwnerKey !== undefined) leaveInitialization(extensionId, implementation, record.servingOwnerKey, reportFailure);
+	record.servingOwnerKey = delivery.owner.key;
+	const entry: Entry = { delivery, outcome: undefined };
+	record.entry = entry;
+	record.integration ??= integration?.() ?? { mode: "none" };
+	startBudget(extensionId, implementation, record, entry, reportFailure);
 }
 
-/**
- * The initialization still in flight for one implementation, or `undefined` when none is.
- *
- * The run-initiation path uses this rather than {@link initializeImplementation}: waiting for an
- * initialization the session node started is the contract, while *starting* one there would make
- * the node's own choice of position meaningless.
- */
-export function initializationPending(implementation: ExtensionImplementation): Promise<void> | undefined {
-	return lifecycleRecords.get(implementation)?.pending;
+function startBudget(
+	extensionId: string,
+	implementation: ExtensionImplementation,
+	record: LifecycleRecord,
+	entry: Entry,
+	reportFailure: (message: string) => void,
+): void {
+	const initialize = implementation.initialize;
+	const answer = record.integration!;
+	if (initialize === undefined && !(answer instanceof Promise)) {
+		entry.outcome = READY;
+		return;
+	}
+	const cleanupFailure = (error: unknown) => reportError(extensionId, "initialization cleanup", error, reportFailure);
+	let policy: InitializationPolicy;
+	try {
+		policy = initializationPolicy();
+	} catch (error) {
+		const message = error instanceof Error ? error.message : String(error);
+		entry.outcome = { status: "failed", reason: "configuration", message };
+		reportError(extensionId, "initialization", message, reportFailure);
+		return;
+	}
+	const pending = Promise.withResolvers<InitializationOutcome>();
+	entry.pending = pending.promise;
+	entry.outcome = undefined;
+	const deadline = performance.now() + policy.timeoutMs;
+	let resume: (() => void) | undefined;
+	let backoff: ReturnType<typeof setTimeout> | undefined;
+	let attempt: Attempt | undefined;
+	let finished = false;
+	const complete: CompleteBudget = outcome => {
+		if (finished) return;
+		finished = true;
+		clearTimeout(timer);
+		clearTimeout(backoff);
+		resume?.();
+		entry.complete = undefined;
+		entry.pending = undefined;
+		entry.outcome = outcome;
+		if (outcome.status !== "ready") closeAttempt(attempt, cleanupFailure);
+		pending.resolve(outcome);
+		if (outcome.status === "failed") reportError(extensionId, "initialization", outcome.message, reportFailure);
+	};
+	entry.complete = complete;
+	const timeout: InitializationOutcome = { status: "failed", reason: "timeout", message: `total timeout after ${policy.timeoutMs} ms` };
+	const timer = setTimeout(() => complete(timeout), policy.timeoutMs);
+	const withinBudget = (): boolean => {
+		if (!finished && performance.now() >= deadline) complete(timeout);
+		return !finished;
+	};
+	const integrated = record.lane.work?.then(() => answer) ?? Promise.resolve(answer);
+	const work = integrated.then(async subagents => {
+		if (initialize === undefined) {
+			if (withinBudget()) complete(READY);
+			return;
+		}
+		const delivery = entry.delivery;
+		for (let retries = 0; withinBudget(); retries++) {
+			const current: Attempt = { controller: new AbortController(), releases: [] };
+			attempt = entry.attempt = current;
+			const { signal } = current.controller;
+			try {
+				await initialize({ ...delivery, subagents, signal, onCleanup: release => {
+					if (signal.aborted) releaseResource(current, release, cleanupFailure);
+					else current.releases.push(release);
+				}, feedback: {
+					notify: (level, message) => { if (!signal.aborted) delivery.feedback.notify(level, message); },
+				} });
+				if (withinBudget()) complete(READY);
+				return;
+			} catch (error) {
+				await closeAttempt(current, cleanupFailure);
+				if (!withinBudget()) return;
+				if (retries === policy.maxRetries) {
+					const detail = error instanceof Error ? error.message : String(error);
+					complete({ status: "failed", reason: "retries-exhausted", message: `retry limit exhausted (${detail})` });
+					return;
+				}
+				const delay = Promise.withResolvers<void>();
+				resume = delay.resolve;
+				backoff = setTimeout(resume, policy.retryDelayMs);
+				await delay.promise;
+				resume = undefined;
+			}
+		}
+	}).catch((error: unknown) => {
+		if (!withinBudget()) return;
+		const message = error instanceof Error ? error.message : String(error);
+		complete({ status: "failed", reason: "configuration", message });
+	}).then(() => attempt?.closing);
+	trackWork(record, work);
+}
+
+/** Only the current owner's unfinished initialization can delay a run. */
+export function initializationPending(implementation: ExtensionImplementation, ownerKey: string): Promise<InitializationOutcome> | undefined {
+	const record = lifecycleRecords.get(implementation);
+	return record?.servingOwnerKey === ownerKey ? record.entry?.pending : undefined;
+}
+
+export async function waitForInitialization(implementation: ExtensionImplementation, ownerKey: string): Promise<InitializationOutcome> {
+	const record = lifecycleRecords.get(implementation);
+	const entry = record?.entry;
+	if (entry === undefined || record?.servingOwnerKey !== ownerKey) return CANCELLED;
+	const outcome = entry.outcome ?? await entry.pending!;
+	return record.entry === entry ? outcome : CANCELLED;
+}
+
+/** Starts a fresh budget only for a failed current entry. */
+export function retryInitialization(
+	extensionId: string, implementation: ExtensionImplementation, ownerKey: string, reportFailure: (message: string) => void,
+	restartPending = false,
+): Promise<InitializationOutcome> {
+	const record = lifecycleRecords.get(implementation);
+	const entry = record?.entry;
+	if (record !== undefined && entry !== undefined && record.servingOwnerKey === ownerKey &&
+		(entry.outcome?.status === "failed" || (restartPending && entry.pending !== undefined))) {
+		entry.complete?.(CANCELLED);
+		startBudget(extensionId, implementation, record, entry, reportFailure);
+	}
+	return waitForInitialization(implementation, ownerKey);
 }
 
 /**
  * Runs one implementation's cleanup at most once.
  *
  * Both failures are the implementation's own and neither is rethrown: a synchronous throw and a
- * rejected promise are each reported once on the adapter's diagnostic channel, and the session
- * that was ending still ends — nothing the framework does here waits for the extension's work,
- * which is exactly what keeps an ending session from being held by a remote call.
+ * rejected promise are each reported once. The closing harness does not wait for process cleanup;
+ * a new binding waits for it before attempting initialization.
  */
 export function cleanupImplementation(
 	extensionId: string,
@@ -205,16 +298,17 @@ export function cleanupImplementation(
 	const record = recordFor(implementation);
 	if (record.cleanedUp) return;
 	record.cleanedUp = true;
+	if (record.servingOwnerKey !== undefined) leaveInitialization(extensionId, implementation, record.servingOwnerKey, reportFailure);
 
 	const cleanup = implementation.cleanup;
 	if (cleanup === undefined) return;
 	try {
-		Promise.resolve(cleanup()).catch((error: unknown) => {
-			const detail = error instanceof Error ? error.message : String(error);
-			reportFailure(`${extensionId}: cleanup failed: ${detail}`);
-		});
+		const completed = cleanup();
+		if (completed !== undefined) {
+			const settled = completed.catch(error => reportError(extensionId, "cleanup", error, reportFailure));
+			trackWork(record, record.lane.work?.then(() => settled) ?? settled);
+		}
 	} catch (error) {
-		const detail = error instanceof Error ? error.message : String(error);
-		reportFailure(`${extensionId}: cleanup failed: ${detail}`);
+		reportError(extensionId, "cleanup", error, reportFailure);
 	}
 }

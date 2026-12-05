@@ -25,6 +25,13 @@ import type { HttpRequestOptions, HttpRequestResult } from "../../framework/inte
 import { botSessions } from "../../extensions/connect-bot/shared-logic/session/session";
 import connectBot from "../../extensions/connect-bot/harnesses/omp";
 import { type OmpDouble, ompDouble } from "./support/omp-double";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { ompAdapter } from "../../adapters/omp";
+import { defineExtension } from "../../framework/interface";
+import { MANAGER_CHAT } from "../../extensions/workflow-chat/manager-chat/definition";
+import { MANAGER_IMPLEMENTATION } from "../../extensions/workflow-chat/manager-chat/shared-logic/implementation";
 
 afterEach(cleanupPanelTest);
 
@@ -76,6 +83,217 @@ function markerShown(double: OmpDouble): boolean {
 	return double.widgets.some(write => write.lines?.includes(MARKER_TEXT) ?? false);
 }
 
+let managerFixture = 0;
+function managerRole(host: OmpDouble) {
+	const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
+		if (request.method !== "POST" || new URL(request.url).pathname !== "/api/workflow/manager/status") return new Response(null, { status: 404 });
+		return Response.json({ code: "manager-unassociated" }, { status: 403 });
+	} });
+	const root = mkdtempSync(join(tmpdir(), "connect-bot-role-"));
+	const path = join(root, "config.yaml");
+	writeFileSync(path, `endpoint: ${JSON.stringify(server.url.origin)}\nrequestTimeoutMs: 2000\ncollectTimeoutMs: 2000\nreportConfirmationTimeoutMs: 2000\napproveConfirmationTimeoutMs: 2000\n`);
+	const definition = defineExtension({ ...MANAGER_CHAT, id: `connect-bot-manager-fixture-${++managerFixture}`, config: { ...MANAGER_CHAT.config!, path } });
+	expect(ompAdapter(definition, { implementation: MANAGER_IMPLEMENTATION })(host.api).bound).toBe(true);
+	return () => { server.stop(true); rmSync(root, { recursive: true, force: true }); };
+}
+
+// Seam: actual panel assembly through native input; a register receipt is not an
+// authenticated state acknowledgement. Keep the latter pending after registration.
+test("session-identity-fork-groups P32 waits for the current panel credential to be acknowledged", async () => {
+	const stateArrived = Promise.withResolvers<void>();
+	const state = heldRequest();
+	const host = bound(async (_url, init = {}) => {
+		const { kind } = envelopeOf({ init });
+		if (kind === "register") return panelAnswer(200, registered());
+		if (kind !== "state") return panelAnswer(200, { outcome: "accepted" });
+		stateArrived.resolve();
+		return state.promise;
+	});
+	const closeRole = managerRole(host);
+	const ctx = host.context({ sessionId: "input-confirmed-panel", cwd: "E:/work/registration" });
+	try {
+		host.startSession(ctx);
+		await host.submit("/connect-bot", ctx);
+		await stateArrived.promise;
+		let released = false;
+		const input = host.submit("held until acknowledged", ctx).then(result => { released = true; return result; });
+		await settleAll();
+		expect(released).toBe(false);
+		state.release(panelAnswer(200, { outcome: "accepted" }));
+		expect(await input).toBe(true);
+	} finally {
+		state.release(panelAnswer(200, { outcome: "accepted" }));
+		host.shutdown(ctx);
+		closeRole();
+		await settleAll();
+	}
+});
+
+// Seam: the native input and slash-command callbacks of the actual panel assembly.
+// A refused register may not silently turn a managed input into ordinary conversation;
+// retry and off must reach their commands even while a subsequent registration is held.
+test("session-identity-fork-groups P40/P41/P43 panel commands bypass a pending admission without replay", async () => {
+	const arrived = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+	const receipt = [heldRequest(), heldRequest()];
+	let attempts = 0;
+	const host = bound(async (_url, init = {}) => {
+		if (envelopeOf({ init }).kind === "register") {
+			const index = attempts++;
+			arrived[index]!.resolve();
+			return receipt[index]!.promise;
+		}
+		return panelAnswer(200, { outcome: "accepted" });
+	});
+	const closeRole = managerRole(host);
+	const ctx = host.context({ sessionId: "input-panel-retry", cwd: "E:/work/registration" });
+	try {
+		host.startSession(ctx);
+		await host.submit("/connect-bot", ctx);
+		await arrived[0]!.promise;
+		const first = host.submit("first input must be refused", ctx);
+		receipt[0]!.release(panelAnswer(409, { code: "chat-occupied", diagnostic: "fixture-private-data" }));
+		expect(await first).toBe(false);
+		expect(host.notifications).toContainEqual(expect.stringContaining("Chat admission is not ready"));
+		await host.submit("/connect-bot", ctx);
+		await arrived[1]!.promise;
+		const interrupted = host.submit("second pending input must be refused", ctx);
+		await settleAll();
+		await host.submit("/connect-bot off", ctx);
+		expect(await interrupted).toBe(false);
+		expect(await host.submit("new ordinary input after close", ctx)).toBe(true);
+		expect(JSON.stringify(host.notifications)).not.toContain("fixture-private-data");
+		expect(attempts).toBe(2);
+	} finally {
+		for (const hold of receipt) hold.release(panelAnswer(409, { code: "chat-occupied" }));
+		host.shutdown(ctx);
+		closeRole();
+		await settleAll();
+	}
+});
+
+test.each(["unavailable", "history-save-failed", "session-occupied"] as const)("ordinary input handles panel registration %s without losing native lifecycle", async failure => {
+	const arrived = Promise.withResolvers<void>();
+	const receipt = heldRequest();
+	const host = bound(async (_url, init = {}) => {
+		if (envelopeOf({ init }).kind !== "register") return panelAnswer(200, { outcome: "accepted" });
+		arrived.resolve();
+		return receipt.promise;
+	});
+	const ctx = host.context({ sessionId: `ordinary-${failure}`, cwd: "E:/work/registration" });
+	host.startSession(ctx);
+	try {
+		const settled = host.nextNotification();
+		host.run("connect-bot", "", ctx);
+		await arrived.promise;
+		expect(await host.submit("cache a turn while the panel has not answered", ctx)).toBe(true);
+		receipt.release(failure === "unavailable"
+			? { ok: false, failure: { kind: "transport", error: new Error("peer unavailable") } }
+			: panelAnswer(409, { code: failure }));
+		await settled;
+		expect(await host.submit("input after registration result", ctx)).toBe(failure !== "session-occupied");
+		if (failure === "session-occupied") {
+			expect(await host.submit("still a duplicate", ctx)).toBe(false);
+			host.run("connect-bot", "off", ctx);
+			expect(await host.submit("new ordinary input after explicit off", ctx)).toBe(true);
+		}
+	} finally { receipt.release(panelAnswer(409, { code: failure })); host.shutdown(ctx); }
+});
+
+test.each([false, true])("a settled heartbeat outage gates only protected business input (business=%s)", async business => {
+	let unavailable = false;
+	const observed = Promise.withResolvers<unknown>();
+	const host = bound(async (_url, init = {}) => {
+		const event = envelopeOf({ init });
+		if (event.kind === "register") {
+			observed.resolve(event.data);
+			return panelAnswer(200, registered());
+		}
+		return unavailable ? { ok: false, failure: { kind: "transport", error: new Error("peer stopped") } }
+			: panelAnswer(200, { outcome: "accepted" });
+	});
+	const closeRole = business ? managerRole(host) : undefined;
+	const ctx = host.context({ sessionId: `outage-scope-${business}`, cwd: "E:/work/registration" });
+	host.startSession(ctx);
+	try {
+		const armed = host.nextNotification();
+		host.run("connect-bot", "", ctx);
+		expect(await observed.promise).toMatchObject({ business });
+		await armed;
+		expect(await host.submit("turn while healthy", ctx)).toBe(true);
+		await settleAll();
+		unavailable = true;
+		const outage = host.nextNotification();
+		host.timers[0]!.callback();
+		expect(await outage).toContain("连接中断");
+		const submission = host.submit("turn after the outage", ctx);
+		if (business) {
+			let admitted = false;
+			void submission.then(result => { admitted = result; });
+			await settleAll();
+			expect(admitted).toBe(false);
+			host.run("connect-bot", "off", ctx);
+			expect(await submission).toBe(false);
+		} else expect(await submission).toBe(true);
+	} finally { host.shutdown(ctx); closeRole?.(); }
+});
+
+test("late role bindings replace ordinary admission only for their native owner, and never survive a switch", async () => {
+	const registrations: Array<{ sessionId: string | undefined; data: unknown }> = [];
+	const peer: PanelRequest = async (_url, init = {}) => {
+		const event = envelopeOf({ init });
+		if (event.kind !== "register") return panelAnswer(200, { outcome: "accepted" });
+		registrations.push({ sessionId: event.sessionId, data: event.data });
+		const data = event.data as { business: boolean };
+		return data.business
+			? { ok: false, failure: { kind: "transport", error: new Error("business registration unavailable") } }
+			: panelAnswer(200, registered(1, "shared-chat", `toolkit-scope-token-${registrations.length}`));
+	};
+	const host = bound(peer);
+	const neighbor = bound(peer);
+	const role = ompDouble();
+	const closeRole = managerRole(role);
+	const left = host.context({ sessionId: "scope-left", cwd: "E:/work/registration" });
+	const ordinary = neighbor.context({ sessionId: "scope-neighbor", cwd: "E:/work/registration" });
+	const replacement = host.context({ sessionId: "scope-replacement", cwd: "E:/work/registration" });
+	host.startSession(left);
+	neighbor.startSession(ordinary);
+	try {
+		const armed = host.nextNotification();
+		host.run("connect-bot", "", left);
+		await armed;
+		expect(await host.submit("cache an ordinary turn", left)).toBe(true);
+		const refused = host.nextNotification();
+		role.startSession(left);
+		expect(await refused).toContain("无法连接");
+		expect(await host.submit("stale ordinary admission must not pass", left)).toBe(false);
+		const admitted = neighbor.nextNotification();
+		neighbor.run("connect-bot", "", ordinary);
+		await admitted;
+		expect(await neighbor.submit("unrelated ordinary input", ordinary)).toBe(true);
+		const restored = host.nextNotification();
+		role.shutdown(left);
+		await restored;
+		expect(await host.submit("input after the role tools unbind", left)).toBe(true);
+		const switched = host.nextNotification();
+		host.switchSession(replacement, "new");
+		await switched;
+		expect(await host.submit("new ordinary owner", replacement)).toBe(true);
+		expect(registrations).toEqual([
+			{ sessionId: "scope-left", data: expect.objectContaining({ business: false }) },
+			{ sessionId: "scope-left", data: expect.objectContaining({ business: true }) },
+			{ sessionId: "scope-neighbor", data: expect.objectContaining({ business: false }) },
+			{ sessionId: "scope-left", data: expect.objectContaining({ business: false }) },
+			{ sessionId: "scope-replacement", data: expect.objectContaining({ business: false }) },
+		]);
+	} finally {
+		role.shutdown(left);
+		host.shutdown(replacement);
+		neighbor.shutdown(ordinary);
+		closeRole();
+		await settleAll();
+	}
+});
+
 describe("an invalidated registration attempt never creates effects (E7, P28)", () => {
 	test("an off invalidates a register still in flight", async () => {
 		const held = heldRequest();
@@ -83,11 +301,12 @@ describe("an invalidated registration attempt never creates effects (E7, P28)", 
 		const double = bound(async (url, init = {}) => {
 			const request = { url, init };
 			requests.push(request);
-			return envelopeOf(request).kind === "register" ? held.promise : panelAnswer(200, {});
+			return envelopeOf(request).kind === "register" ? held.promise : panelAnswer(200, { outcome: "accepted" });
 		});
 		const ctx = double.context({ sessionId: "interrupted-off", cwd: "E:/work/registration" });
 		double.startSession(ctx);
 		double.run("connect-bot", "", ctx);
+		await settleAll();
 		expect(requests.map(request => envelopeOf(request).kind)).toEqual(["register"]);
 
 		// The operator asks off before the panel has answered: the attempt is invalidated now, and
@@ -101,21 +320,23 @@ describe("an invalidated registration attempt never creates effects (E7, P28)", 
 		expect(botSessions.get(ownerKey("interrupted-off"))).toBeUndefined();
 		expect(double.timers).toEqual([]);
 		expect(markerShown(double)).toBe(false);
-		expect(double.notifications).toEqual([]);
+		expect(double.notifications).toEqual([DISCONNECTED]);
 	});
 
-	test("a native switch and return do not invalidate the pending Chat admission", async () => {
+	test("session-identity-fork-groups P30: a native switch and return retire the late admission without replay", async () => {
 		const held = heldRequest();
 		const requests: Request[] = [];
 		const double = bound(async (url, init = {}) => {
 			const request = { url, init };
 			requests.push(request);
-			return envelopeOf(request).kind === "register" ? held.promise : panelAnswer(200, {});
+			if (envelopeOf(request).kind !== "register") return panelAnswer(200, { outcome: "accepted" });
+			return requests.length === 1 ? held.promise : panelAnswer(200, registered(1, "test-chat", "fresh-test-token"));
 		});
 		const ctx = double.context({ sessionId: "interrupted-switch", cwd: "E:/work/registration" });
 		double.startSession(ctx);
 		double.run("connect-bot", "", ctx);
 
+		await settleAll();
 		// Another identity takes the session's place while the register is unanswered, and the
 		// session then returns: the attempt still belongs to the life that ended.
 		double.switchSession(double.context({ sessionId: "interrupted-next", cwd: "E:/work/registration" }), "new");
@@ -123,7 +344,10 @@ describe("an invalidated registration attempt never creates effects (E7, P28)", 
 		held.release(panelAnswer(200, registered(1)));
 		await settleAll();
 
-		expect(requests.map(request => envelopeOf(request).kind)).toEqual(["register", "state"]);
+		expect(requests.map(request => envelopeOf(request).kind)).toEqual(["register", "unregister", "register", "state"]);
+		expect(envelopeOf(requests[2]!).sessionId).toBe("interrupted-switch");
+		expect(new Headers(requests[3]!.init.headers).get("authorization")).toBe("Bearer fresh-test-token");
+		expect(double.appended).toEqual([]);
 		expect(botSessions.get(ownerKey("interrupted-switch"))?.connection.chatId).toBe("test-chat");
 		expect(double.timers.filter(timer => !timer.cancelled)).toHaveLength(1);
 		expect(markerShown(double)).toBe(true);
@@ -139,7 +363,7 @@ describe("one registration may be pending for the process", () => {
 		const double = bound(async (url, init = {}) => {
 			const request = { url, init };
 			requests.push(request);
-			if (envelopeOf(request).kind !== "register") return panelAnswer(200, {});
+			if (envelopeOf(request).kind !== "register") return panelAnswer(200, { outcome: "accepted" });
 			registerCount += 1;
 			return registerCount === 1 ? first.promise : panelAnswer(200, registered(2));
 		});
@@ -149,6 +373,7 @@ describe("one registration may be pending for the process", () => {
 		const announced = double.nextNotification();
 		double.run("connect-bot", "", ctx);
 		double.run("connect-bot", "", ctx);
+		await settleAll();
 		expect(requests.map(request => envelopeOf(request).kind)).toEqual(["register"]);
 		first.release(panelAnswer(200, registered(1)));
 		await announced;
@@ -165,7 +390,7 @@ describe("registration completion failures stay owned", () => {
 		const first = heldRequest();
 		let registerCount = 0;
 		const double = bound(async (_url, init = {}) => {
-			if (envelopeOf({ url: "", init }).kind !== "register") return panelAnswer(200, {});
+			if (envelopeOf({ url: "", init }).kind !== "register") return panelAnswer(200, { outcome: "accepted" });
 			registerCount += 1;
 			return registerCount === 1 ? first.promise : panelAnswer(200, registered(registerCount));
 		});
@@ -227,7 +452,7 @@ describe("registration completion failures stay owned", () => {
 		const double = bound(async (_url, init = {}) => {
 			const kind = envelopeOf({ url: "", init }).kind;
 			if (kind === "register") return panelAnswer(200, registered(++registerCount));
-			return kind === "unregister" ? unregister.promise : panelAnswer(200, {});
+			return kind === "unregister" ? unregister.promise : panelAnswer(200, { outcome: "accepted" });
 		});
 		const ctx = double.context({ sessionId: "off-completion-failure", cwd: "E:/work/registration" });
 		double.startSession(ctx);
@@ -244,7 +469,7 @@ describe("registration completion failures stay owned", () => {
 		process.on("unhandledRejection", onUnhandled);
 		try {
 			double.run("connect-bot", "off", ctx);
-			unregister.release(panelAnswer(200, {}));
+			unregister.release(panelAnswer(200, { outcome: "accepted" }));
 			await settleAll();
 			expect(botSessions.get(ownerKey("off-completion-failure"))).toBeUndefined();
 			expect(diagnostics).toHaveBeenCalledTimes(1);
@@ -281,7 +506,7 @@ describe("the disconnecting window refuses a new activation and then reopens (E7
 				registerCount += 1;
 				return panelAnswer(200, registered(registerCount));
 			}
-			return kind === "unregister" ? unregister.promise : panelAnswer(200, {});
+			return kind === "unregister" ? unregister.promise : panelAnswer(200, { outcome: "accepted" });
 		});
 		const ctx = double.context({ sessionId: "window", cwd: "E:/work/registration" });
 		double.startSession(ctx);
@@ -301,7 +526,7 @@ describe("the disconnecting window refuses a new activation and then reopens (E7
 
 		// The unregister settles: the window reopens and the operator may connect again.
 		const disconnected = double.nextNotification();
-		unregister.release(panelAnswer(200, {}));
+		unregister.release(panelAnswer(200, { outcome: "accepted" }));
 		await disconnected;
 		await settleAll();
 		expect(double.notifications).toEqual([CONNECTED(1), DISCONNECTING, DISCONNECTED]);

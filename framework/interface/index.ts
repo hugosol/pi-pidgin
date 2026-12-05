@@ -7,7 +7,7 @@
  * - the *definition* — plain data: identity, State, commands, prompts, marker and configuration —
  *   owned by `details/definition.ts`; integration requirements are derived from source use;
  * - the *implementation* — the authored declaration a harness assembly supplies, the context its
- *   state is built from, the one-time initialization and cleanup, and the generic assembly
+ *   state is built from, per-entry initialization and final cleanup, and the generic assembly
  *   information — owned by `details/implementation.ts`.
  *
  * `defineImplementation` is the one authoring entry for the implementation half: it separates the
@@ -54,5 +54,10 @@ export type {
 	ImplementationEventHandlers,
 	ImplementationSubscription,
 	InitializationDelivery,
+	InputReadinessDeclaration,
+	InputReadinessDelivery,
+	InputReadinessHandle,
+	SessionRoleTools,
+	InputReadinessResult,
 	StartupDelivery,
 } from "./details/implementation";

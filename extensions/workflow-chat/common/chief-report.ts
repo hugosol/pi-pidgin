@@ -20,7 +20,7 @@ export interface ChiefReport {
 const text = (value: unknown): value is string => typeof value === "string" && !!value.trim();
 const strings = (value: unknown): value is string[] => Array.isArray(value) && value.every(item => typeof item === "string");
 
-function isReportBody(value: unknown): value is ChiefReport["body"] {
+export function isReportBody(value: unknown): value is ChiefReport["body"] {
 	if (!value || typeof value !== "object" || Array.isArray(value)) return false;
 	const body = value as Record<string, unknown>;
 	return text(body.background) && text(body.execution) && text(body.summary)
@@ -54,9 +54,7 @@ const reportProperties = {
 	} },
 } as const;
 
-/** Shared by standalone chief-report and manager-chat, never by internal node-chat.
- * Visibility grants no eligibility: the backend resolves actual delegation provenance.
- */
+/** The chief-report extension registers this tool. The backend resolves actual delegation provenance. */
 export const CHIEF_REPORT_TOOL: ToolDeclaration<ReportState> = {
 	name: "chief_report", label: "Chief report",
 	description: "向当前 chief 提交本次委派结果，经原生确认后发送。",

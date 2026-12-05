@@ -15,9 +15,10 @@
  * answer — that its own submissions really publish this event, for a prompt and for a skill — is
  * the dock's, not this file's.
  */
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test, vi } from "bun:test";
 import type { OmpCommandContext, OmpExtensionApi, OmpSessionContext } from "../../adapters/omp";
 import * as frameworkOmp from "../../adapters/omp";
+import type { InputReadinessDeclaration } from "../../framework/interface/details/implementation";
 import type { UserInputDelivery } from "../../framework/interface/session";
 import {
 	type ExtensionDefinition,
@@ -131,6 +132,265 @@ function boundSurface(
 				);
 			}
 		},
+	};
+}
+
+// Seam: native OMP input on a production adapter binding. P32 requires that input,
+// not only run initiation, await identity. A late prompt-only barrier returns here early.
+test("session-identity-fork-groups P32 native input waits for owner initialization", async () => {
+	const started = Promise.withResolvers<void>();
+	const initialized = Promise.withResolvers<void>();
+	const native = new Map<string, (event: { type: string; source?: string; text?: string }, ctx: OmpSessionContext) => unknown>();
+	const ctx: OmpSessionContext = {
+		agent: { kind: "main", id: "Main" },
+		sessionManager: { getSessionId: () => "ready-input-identity", getBranch: () => [] },
+		hasUI: false,
+		ui: { notify: () => {}, setWidget: () => {} },
+	};
+	const api: OmpExtensionApi = {
+		setLabel() {}, registerTool() {}, registerCommand() {}, appendEntry() {},
+		on(event: string, handler: never) { native.set(event, handler); },
+	};
+	frameworkOmp.ompAdapter(defineExtension({ id: "input-identity", displayName: "Input identity" }), {
+		implementation: defineImplementation({
+			create: () => ({}),
+			initialize: () => { started.resolve(); return initialized.promise; },
+		}),
+	})(api);
+	await native.get("session_start")?.({ type: "session_start" }, ctx);
+	await started.promise;
+	let admitted = false;
+	const input = Promise.resolve(native.get("input")?.({ type: "input", source: "rpc", text: "first input" }, ctx))
+		.then(result => { admitted = true; return result; });
+	try {
+		await Promise.resolve();
+		expect(admitted).toBe(false);
+	} finally {
+		initialized.resolve();
+		await input;
+		await native.get("session_shutdown")?.({ type: "session_shutdown" }, ctx);
+	}
+	expect(await input).toBeUndefined();
+});
+
+// Independent expectation P32: the native seam cannot release while either external
+// prerequisite is absent, even though both bindings have initialized successfully.
+test("session-identity-fork-groups P32 input waits for admission and then role context across bindings", async () => {
+	const host = readinessHost();
+	const admitted = Promise.withResolvers<void>();
+	const roleRead = Promise.withResolvers<void>();
+	const role = Promise.withResolvers<void>();
+	host.bind("admission", { stage: "admission", wait: async () => { await admitted.promise; return true; } });
+	host.bind("role", { stage: "role", wait: async () => { roleRead.resolve(); await role.promise; return true; } });
+	await host.start();
+	let released = false;
+	const first = host.submit().then(result => { released = true; return result; });
+	try {
+		await settledTasks();
+		expect(released).toBe(false);
+		admitted.resolve();
+		await roleRead.promise;
+		await settledTasks();
+		expect(released).toBe(false);
+		role.resolve();
+		expect(await first).toBeUndefined();
+	} finally {
+		admitted.resolve();
+		role.resolve();
+		await host.end();
+	}
+});
+
+// Seam: OMP native submission and the public readiness handle. The 15s deadline in
+// framework/config.yaml must include both stages; changing phase must not restart it.
+test.each(["admission", "role"] as const)("session-identity-fork-groups P39/P40 refuses a held %s phase within the original deadline", async phase => {
+	vi.useFakeTimers();
+	const host = readinessHost();
+	const reached = Promise.withResolvers<void>();
+	const release = Promise.withResolvers<boolean>();
+	const admissionStarted = Promise.withResolvers<void>();
+	const admission = Promise.withResolvers<boolean>();
+	host.bind("admission", { stage: "admission", wait: () => {
+		admissionStarted.resolve();
+		if (phase === "admission") { reached.resolve(); return release.promise; }
+		return admission.promise;
+	} });
+	host.bind("role", { stage: "role", wait: () => { reached.resolve(); return release.promise; } });
+	try {
+		await host.start();
+		const first = host.submit();
+		await admissionStarted.promise;
+		if (phase === "role") {
+			vi.advanceTimersByTime(14_500);
+			admission.resolve(true);
+		}
+		await reached.promise;
+		vi.advanceTimersByTime(phase === "role" ? 500 : 15_000);
+		expect(await first).toEqual({ handled: true });
+		expect(host.notices).toEqual([expect.stringContaining(phase === "role" ? "role context timed out" : "Chat admission timed out")]);
+		release.resolve(true);
+		expect(await host.submit()).toEqual({ handled: true });
+	} finally {
+		admission.resolve(true);
+		release.resolve(true);
+		await host.end();
+		vi.useRealTimers();
+	}
+});
+
+// Exhaust the original deadline, then complete a distinct input well beyond it without
+// resuming the Session. A reused deadline or old input replay changes the outcome.
+test("session-identity-fork-groups P41 a timed-out input does not carry over to an explicit retry", async () => {
+	vi.useFakeTimers();
+	const host = readinessHost();
+	const old = Promise.withResolvers<boolean>();
+	const oldReached = Promise.withResolvers<void>();
+	const next = Promise.withResolvers<boolean>();
+	const nextReached = Promise.withResolvers<void>();
+	let reads = 0;
+	const binding = host.bind("role", { stage: "role", wait: () => {
+		if (++reads === 1) { oldReached.resolve(); return old.promise; }
+		nextReached.resolve();
+		return next.promise;
+	} });
+	if (!binding.bound) throw new Error("Readiness probe did not bind");
+	try {
+		await host.start();
+		const submitted = host.submit();
+		await oldReached.promise;
+		vi.advanceTimersByTime(15_000);
+		expect(await submitted).toEqual({ handled: true });
+		binding.inputReadiness.retry();
+		old.resolve(true);
+		const newInput = host.submit();
+		await nextReached.promise;
+		vi.advanceTimersByTime(14_999);
+		next.resolve(true);
+		expect(await newInput).toBeUndefined();
+		expect(await submitted).toEqual({ handled: true });
+		expect(host.notices).toHaveLength(1);
+	} finally {
+		old.resolve(true);
+		next.resolve(true);
+		await host.end();
+		vi.useRealTimers();
+	}
+});
+
+// A late success or exception from the old session cannot admit either submission.
+test.each(["fork", "resume"] as const)("session-identity-fork-groups P33/P42 %s discards the old session's pending role read", async reason => {
+	const host = readinessHost();
+	const entered = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+	const answer = [Promise.withResolvers<boolean>(), Promise.withResolvers<{ systemContext: string }>()] as const;
+	const identities: string[] = [];
+	host.bind("role", { stage: "role", wait: (_state, delivery) => {
+		identities.push(delivery.session.sessionId);
+		const index = delivery.session.sessionId === "readiness-a" ? 0 : 1;
+		entered[index]!.resolve();
+		return answer[index].promise;
+	} });
+	try {
+		await host.start();
+		const old = host.submit();
+		await entered[0]!.promise;
+		await host.switch(`readiness-${reason}`, reason);
+		expect(await old).toEqual({ handled: true });
+		let currentReleased = false;
+		const current = host.submit().then(result => { currentReleased = true; return result; });
+		await entered[1]!.promise;
+		if (reason === "fork") answer[0].resolve(true);
+		else answer[0].reject(new Error("late old read failed"));
+		await settledTasks();
+		expect(currentReleased).toBe(false);
+		answer[1].resolve({ systemContext: "current authenticated role" });
+		expect(await current).toBeUndefined();
+		expect(identities).toEqual(["readiness-a", `readiness-${reason}`]);
+		expect(await host.run()).toEqual({ systemPrompt: ["base system prompt", "current authenticated role"] });
+		expect(host.notices).toEqual([expect.stringContaining("native session changed")]);
+	} finally {
+		answer[0].resolve(true);
+		answer[1].resolve({ systemContext: "current authenticated role" });
+		await host.end();
+	}
+});
+
+// Exercise management while the public input is actually held at each of the three phases.
+// The old input must settle before releasing the old work; only a new submission may succeed.
+test.each(["initialization", "admission", "role"] as const)("session-identity-fork-groups P41/P43 retries and closes during %s without replay", async phase => {
+	for (const action of ["retry", "close"] as const) {
+		const host = readinessHost();
+		const reached = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		let firstAttempt = true;
+		const wait = async () => {
+			if (!firstAttempt) return;
+			firstAttempt = false;
+			reached.resolve();
+			await release.promise;
+		};
+		const binding = phase === "initialization" ? host.bind("initialization", undefined, wait)
+			: host.bind(phase, { stage: phase, wait: async () => { await wait(); return true; } });
+		if (!binding.bound) throw new Error("Readiness probe did not bind");
+		try {
+			await host.start();
+			const old = host.submit();
+			await reached.promise;
+			binding.inputReadiness[action]();
+			expect(await old).toEqual({ handled: true });
+			expect(host.notices).toEqual([expect.stringContaining(`readiness ${action}`)]);
+			if (action === "retry" || phase === "initialization") release.resolve();
+			expect(await host.submit()).toBeUndefined();
+		} finally {
+			release.resolve();
+			await host.end();
+		}
+	}
+});
+
+function settledTasks(): Promise<void> {
+	const { promise, resolve } = Promise.withResolvers<void>();
+	setImmediate(resolve);
+	return promise;
+}
+
+function readinessHost() {
+	const handlers = new Map<string, ((event: Record<string, unknown>, ctx: OmpSessionContext) => unknown)[]>();
+	let sessionId = "readiness-a";
+	const notices: string[] = [];
+	const ctx: OmpSessionContext = {
+		agent: { kind: "main", id: "Main" },
+		sessionManager: { getSessionId: () => sessionId, getBranch: () => [] },
+		hasUI: true,
+		ui: { notify: text => { notices.push(text); }, setWidget() {} },
+	};
+	const api: OmpExtensionApi = {
+		setLabel() {}, registerTool() {}, registerCommand() {}, appendEntry() {},
+		on(event: string, handler: never) {
+			const list = handlers.get(event) ?? [];
+			list.push(handler);
+			handlers.set(event, list);
+		},
+	};
+	const emit = async (type: string, fields: Record<string, unknown> = {}) => {
+		for (const handler of handlers.get(type) ?? []) {
+			const result = await handler({ type, ...fields }, ctx);
+			if (result !== undefined) return result;
+		}
+	};
+	return {
+		notices,
+		bind(id: string, readiness?: InputReadinessDeclaration<object>, initialize?: () => Promise<void>) {
+			return frameworkOmp.ompAdapter(defineExtension({ id, displayName: id }), {
+				implementation: defineImplementation({ create: () => ({}),
+					...(readiness ? { inputReadiness: readiness } : {}), ...(initialize ? { initialize } : {}),
+				}),
+			})(api);
+		},
+		start: () => emit("session_start"),
+		end: () => emit("session_shutdown"),
+		submit: () => emit("input", { source: "rpc", text: "test submission" }),
+		run: () => emit("before_agent_start", { systemPrompt: ["base system prompt"] }),
+		switch: (id: string, reason: "fork" | "resume") => { sessionId = id; return emit("session_switch", { reason }); },
 	};
 }
 

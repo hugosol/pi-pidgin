@@ -137,21 +137,17 @@ class PanelDouble {
 			port: 0,
 			hostname: "127.0.0.1",
 			fetch: async request => {
-				const body = await request.text();
-				try {
-					const envelope = JSON.parse(body) as { sessionId?: unknown; kind?: unknown; data?: Record<string, unknown> };
-					double.#events.push({
-						sessionId: String(envelope.sessionId),
-						kind: String(envelope.kind),
-						value: envelope.data?.value,
-						reason: envelope.data?.reason,
-					});
-				} catch {
-					// A push this endpoint cannot read is still a request it received; nothing is recorded.
-				}
-				return double.#refusing
-					? Response.json({ error: "the panel refuses this session" }, { status: 503 })
-					: Response.json({ outcome: "registered", onlineCount: 1, chatId: "consumer-chat", token: "consumer-test-token", historySaved: true });
+				const envelope = await request.json() as { sessionId?: unknown; kind?: unknown; data?: Record<string, unknown> };
+				double.#events.push({
+					sessionId: String(envelope.sessionId),
+					kind: String(envelope.kind),
+					value: envelope.data?.value,
+					reason: envelope.data?.reason,
+				});
+				if (double.#refusing) return Response.json({ error: "the panel refuses this session" }, { status: 503 });
+				return Response.json(envelope.kind === "register"
+					? { outcome: "registered", onlineCount: 1, chatId: "consumer-chat", token: "consumer-test-token", historySaved: true }
+					: { outcome: "accepted" });
 			},
 		});
 		return double;
@@ -363,7 +359,7 @@ describe("three deployed consumers bound in one real session (P50)", () => {
 			expect(lastAreaLines(session)).toEqual([CODEBASE_TOOLS_LINE]);
 
 			// The panel refuses the other consumer's arm: the operator is told in that extension's own
-			// words, nothing is armed — and the session, and the consumer beside it, go on.
+			// words and nothing is armed. The other consumer keeps its state even though input is refused.
 			run.panel.refuse();
 			const refused = await session.prompt(`/${CONNECT_BOT_COMMAND}`);
 			expect(refused.status).toBe("completed");
@@ -371,8 +367,10 @@ describe("three deployed consumers bound in one real session (P50)", () => {
 			expect(await waitFor(() => run.panel.kinds("register").length === 1)).toBe(true);
 			expect(lastAreaLines(session)).toEqual([CODEBASE_TOOLS_LINE]);
 
-			const stillServing = await session.prompt("a turn served after that refusal");
-			expect(stillServing.status).toBe("completed");
+			const requestCount = run.capture.requests().length;
+			const refusedInput = await session.request({ type: "prompt", message: "a turn submitted after that refusal" });
+			expect(refusedInput.data).toEqual({ agentInvoked: false });
+			expect(run.capture.requests()).toHaveLength(requestCount);
 			expect(lastAreaLines(session)).toEqual([CODEBASE_TOOLS_LINE]);
 
 			// The panel answers as a register: the second consumer's line joins the first one's, in

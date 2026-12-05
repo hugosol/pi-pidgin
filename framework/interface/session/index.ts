@@ -6,7 +6,20 @@
  */
 import type { SessionObservationReader } from "./observation";
 
+/** Direct history provenance, distinct from the agent's spawning parent or a binding transfer. */
+export type SessionForkSource =
+	| { readonly kind: "fork"; readonly sessionId: string }
+	| { readonly kind: "root" }
+	| { readonly kind: "unknown"; readonly reason: string };
+
 export interface SessionCapability {
+	/**
+	 * Read the specified native session's direct fork source in this harness.
+	 * This query neither switches the binding nor requires observing the original fork event.
+	 * Native records remain authoritative; unavailable or ambiguous provenance is unknown, not root.
+	 * No ancestry/group identity, persistence, State authority or agent-parent relation is inferred.
+	 */
+	readonly forkSource: (sessionId: string) => Promise<SessionForkSource>;
 	/** Current readings, including observations collected before the extension attached. */
 	readonly observations: SessionObservationReader;
 	/**

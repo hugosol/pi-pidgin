@@ -515,9 +515,9 @@ export interface PresentationInputs {
 	/** The catalog query the ratio reads a model's current price through, exactly as the framework does. */
 	readonly priceOf: (provider: string, model: string) => CatalogPrice | undefined;
 	/** The provider balance reading this process holds. */
-	readonly balance: ProviderBalance;
+	readonly balance: Pick<ProviderBalance, "result">;
 	/** The Codex allowance windows this process holds. */
-	readonly quota: CodexQuota;
+	readonly quota: Pick<CodexQuota, "result">;
 	/** The Codex ratio measurement this process holds. */
 	readonly estimate: CodexEstimate;
 	/** The open accounting period's own facts: its holiday flag and its session records. */

@@ -73,7 +73,7 @@ import type {
 } from "../../../framework/interface/session";
 import type { SubagentIntegration } from "../../../framework/interface/subagent";
 import type { HttpRequestOptions, HttpRequestResult } from "../../../framework/interface/general/http";
-import { DEFAULT_CODEX_QUOTA_TTL_MS, type CodexQuotaFailure, createCodexQuota } from "./business/allowance/codex-quota";
+import { DEFAULT_CODEX_QUOTA_TTL_MS, type CodexQuota, type CodexQuotaFailure, createCodexQuota } from "./business/allowance/codex-quota";
 import { CodexEstimateStore } from "./business/allowance/codex-estimate-store";
 import {
 	type BaselineLoad,
@@ -91,7 +91,7 @@ import { type ConsumptionPresenter, createPresentation } from "./presentation/di
 import { createDisplayPreference, displayFormNotice, displayFormUnavailableNotice } from "./presentation/display-preference";
 import { SessionActivityRegistry } from "./foundation/session/session-activity";
 import type { SessionContextReader } from "./business/context/session-context";
-import { DEFAULT_BALANCE_TTL_MS, type ProviderBalanceFailure, createProviderBalance } from "./business/pricing/provider-balance";
+import { DEFAULT_BALANCE_TTL_MS, type ProviderBalance, type ProviderBalanceFailure, createProviderBalance } from "./business/pricing/provider-balance";
 import { type ConsumptionView, createRequestAccounting } from "./foundation/session/request-accounting";
 import { resolveStorageRoot } from "./foundation/storage/storage-root";
 
@@ -406,36 +406,11 @@ export function createModelCostRuntime(inputs: ModelCostRuntimeInputs): ModelCos
 		published: listener => accounting.view.subscribe(listener),
 	});
 
-	// The provider balance reading: one per process, refreshed only by a settled request of its own
-	// provider when the reading it holds has outlived the configured success TTL. Its changes are
-	// published through the accounting's own change notification, so a frontend keeps the one
-	// subscription it already has for everything this extension's read-only result carries.
-	const balance = createProviderBalance({
-		...(inputs.providerAccess === undefined ? {} : { access: inputs.providerAccess }),
-		now: inputs.now ?? Date.now,
-		ttlMs: balanceTtlMs(inputs.config),
-		onChange: () => accounting.announceChanged(),
-		...(inputs.httpRequest === undefined ? {} : { httpRequest: inputs.httpRequest }),
-	});
-
-	// The Codex allowance windows: one set per process, seeded once by the account API query at
-	// initialization and refreshed by a settled Codex request under the same success-TTL policy the
-	// balance reading uses. Nothing else queries them, so no view change, model switch, Round edge or
-	// elapsed budget reaches a provider.
-	// The Codex ratio measurement: one measurement per process, fed only by the paired readings a
-	// single report carried and persisted independently of the consumption document, so a consumption
-	// reset never touches it and a restart continues measuring from the same baseline.
+	// Account readings are scoped to an owner entry. The consumption period and its paired
+	// quota measurement remain process-wide and are not reset by a session switch.
 	const estimate = new CodexEstimateStore(storage.storageDirectory, now);
-	/** The one subagent integration answer this instance recorded at its initialization node. */
+	let providers: { balance: ProviderBalance; quota: CodexQuota } | undefined;
 	let recordedSubagentIntegrationMode: SubagentIntegration["mode"] | undefined;
-	const quota = createCodexQuota({
-		...(inputs.providerAccess === undefined ? {} : { access: inputs.providerAccess }),
-		now,
-		ttlMs: codexQuotaTtlMs(inputs.config),
-		onChange: () => accounting.announceChanged(),
-		estimate,
-		...(inputs.httpRequest === undefined ? {} : { httpRequest: inputs.httpRequest }),
-	});
 
 	/**
 	 * The provider failures this instance has already stated, each by the failed attempt's own
@@ -471,7 +446,7 @@ export function createModelCostRuntime(inputs: ModelCostRuntimeInputs): ModelCos
 	 */
 	const stateProviderFailures = (delivery: { readonly hasUI: boolean; readonly feedback: FeedbackTransport }): void => {
 		if (delivery.hasUI) return;
-		const balanceFailure = balance.result().failure;
+		const balanceFailure = providers?.balance.result().failure;
 		if (
 			balanceFailure !== undefined &&
 			balanceFailure !== statedBalanceFailure &&
@@ -480,7 +455,7 @@ export function createModelCostRuntime(inputs: ModelCostRuntimeInputs): ModelCos
 			statedBalanceFailure = balanceFailure;
 			delivery.feedback.notify("error", `余额读取失败（${balanceFailure.detail}）；本次未取得余额读数。`);
 		}
-		const quotaFailure = quota.result().failure;
+		const quotaFailure = providers?.quota.result().failure;
 		if (
 			quotaFailure !== undefined &&
 			quotaFailure !== statedQuotaFailure &&
@@ -514,9 +489,8 @@ export function createModelCostRuntime(inputs: ModelCostRuntimeInputs): ModelCos
 				feedback.notify(notice.level, notice.message);
 			}
 		}
-		// The estimate document is read after the storage root's own load — which is what creates the
-		// root this document lives in — and before any source can report a reading, so the measurement
-		// continues from what the file holds rather than re-anchoring on the first report.
+		// Read the estimate before accepting a source report so the measurement can continue
+		// from what is already stored. Neither read creates the storage root.
 		await estimate.load();
 		return load;
 	};
@@ -539,6 +513,9 @@ export function createModelCostRuntime(inputs: ModelCostRuntimeInputs): ModelCos
 		preparation = loadBaseline(feedback).then(load => {
 			prepared = true;
 			return load;
+		}).catch(error => {
+			preparation = undefined;
+			throw error;
 		});
 		return preparation;
 	};
@@ -555,48 +532,37 @@ export function createModelCostRuntime(inputs: ModelCostRuntimeInputs): ModelCos
 	const account = (feedback: FeedbackTransport, work: () => void | Promise<void>): void | Promise<void> =>
 		prepared ? work() : prepare(feedback).then(() => work());
 
-	/**
-	 * Whether this instance began its own root-side start: the owner session's initialization, which
-	 * is what asks the CLI's two provider sources and holds their readings.
-	 *
-	 * It decides one thing here. The balance and the allowance windows are facts of the provider
-	 * account rather than of a session, and this process reads each of them once — at the owner
-	 * session's initialization and, later, refreshed by a settled request of its own provider. An
-	 * instance that serves a session without being the owner of it — a spawned session's own binding,
-	 * in this process or in the child process the provider ran — therefore refreshes nothing: it holds
-	 * no such reading, and starting one there would be a second root-side read of the same account
-	 * rather than the request-triggered refresh of the reading this instance obtained.
-	 */
-	let rootSideStarted = false;
-
-	/**
-	 * The one operator feedback channel this process's native callbacks use.
-	 *
-	 * It is the channel the framework handed the implementation at initialization, mapped by the
-	 * selected adapter through its actual UI/stderr output. A native message hook has no delivery
-	 * of its own, so it reuses this one rather than constructing a second output implementation.
-	 */
+	/** Native callbacks without a delivery use the entered owner's operator feedback. */
 	let operatorFeedback: FeedbackTransport | undefined;
 
 	const initialize = async (delivery: InitializationDelivery): Promise<BaselineLoad> => {
-		// The root-side start is recorded before the preparation is awaited, because what the refresh
-		// above belongs to is this instance's own read of the account rather than the file's readiness.
-		rootSideStarted = true;
+		const source = {
+			access: inputs.providerAccess,
+			httpRequest: inputs.httpRequest,
+			signal: delivery.signal,
+			now,
+			onChange: () => accounting.announceChanged(),
+		};
+		const entry = {
+			balance: createProviderBalance({ ...source, ttlMs: balanceTtlMs(inputs.config) }),
+			quota: createCodexQuota({ ...source, estimate, ttlMs: codexQuotaTtlMs(inputs.config) }),
+		};
+		delivery.onCleanup(() => {
+			entry.balance.dispose();
+			entry.quota.dispose();
+			if (providers !== entry) return;
+			providers = undefined;
+			operatorFeedback = undefined;
+			statedBalanceFailure = undefined;
+			statedQuotaFailure = undefined;
+		});
+		providers = entry;
 		operatorFeedback = delivery.feedback;
 		const load = await prepare(delivery.feedback);
-		// The CLI's one prefetch of its two provider sources, started at the same instant rather than
-		// one after the other: the DeepSeek balance reading and the Codex allowance windows are asked
-		// in parallel, so the initialization is bounded by the slower of the two rather than by their
-		// sum. Both are asked here because this is where the instance starts; neither depends on the
-		// model the session runs, on what is being viewed, or on the other source answering. A source
-		// this host cannot authenticate asks nothing (the balance's own prefetch skips it, the account
-		// query states it), and neither failure is allowed to reject the initialization: this promise
-		// is what the first model request waits on, and a prefetch that could not be made must not
-		// become a model request that could not be issued.
-		await Promise.all([balance.prefetch(), quota.startup()]);
-		// The two startup attempts have settled by now, so what either of them failed to obtain is
-		// already a fact — and this is the one delivery whose own initialization waited for them.
-		stateProviderFailures(delivery);
+		if (!delivery.signal.aborted) {
+			await Promise.all([entry.balance.prefetch(), entry.quota.startup()]);
+			if (!delivery.signal.aborted) stateProviderFailures(delivery);
+		}
 		return load;
 	};
 
@@ -723,7 +689,7 @@ export function createModelCostRuntime(inputs: ModelCostRuntimeInputs): ModelCos
 	const periodSwitch = createPeriodSwitch({
 		storage,
 		savePending: () => accounting.savePending(),
-		boundaryReading: () => balance.boundaryReading(),
+		boundaryReading: () => providers?.balance.boundaryReading() ?? Promise.resolve(undefined),
 		onReset: () => accounting.periodSwitched(),
 		now,
 	});
@@ -737,8 +703,7 @@ export function createModelCostRuntime(inputs: ModelCostRuntimeInputs): ModelCos
 	// Every accounting delivery below runs through `account`: this instance's preparation (the
 	// baseline and the estimate) is what the accounting reads, so a delivery this instance serves
 	// while it is still being prepared is processed once it settled rather than dropped as one of a
-	// baseline nobody loaded. The root-side effects are not part of that preparation — see
-	// `rootSideStarted` for the one place the distinction is visible.
+	// baseline nobody loaded. Account reads are scoped separately to an active owner entry.
 	const handleTurnStart = (delivery: TurnStartDelivery): void | Promise<void> => {
 		stateProviderFailures(delivery);
 		return account(delivery.feedback, () => accounting.turnStarted(delivery));
@@ -750,6 +715,7 @@ export function createModelCostRuntime(inputs: ModelCostRuntimeInputs): ModelCos
 		// span too — and its reported usage is accounted once, or the skip is reported. The end is
 		// observed whether or not the accounting has anything to count for this Turn, and a Round
 		// that never ends costs the reading nothing.
+		const entry = providers;
 		return account(delivery.feedback, () => {
 			accounting.turnSettled(delivery);
 			// The usage-driven provider refresh reads the *request's* own provider rather than whatever
@@ -762,9 +728,9 @@ export function createModelCostRuntime(inputs: ModelCostRuntimeInputs): ModelCos
 			// serving a spawned session without owning it holds no such reading, and asking the account
 			// there would be a second root-side read of the same account rather than a refresh of this
 			// instance's own reading.
-			if (!rootSideStarted) return;
-			balance.usageSettled(delivery.turn.provider);
-			quota.usageSettled(delivery.turn.provider);
+			if (entry === undefined || providers !== entry) return;
+			entry.balance.usageSettled(delivery.turn.provider);
+			entry.quota.usageSettled(delivery.turn.provider);
 		});
 	};
 	// Both edges of a Round. Each one is an accounting boundary — the start fixes the snapshot its
@@ -898,8 +864,10 @@ export function createModelCostRuntime(inputs: ModelCostRuntimeInputs): ModelCos
 	const cleanup = (): void => {
 		closed = true;
 		redraw.dispose();
-		balance.dispose();
-		quota.dispose();
+		providers?.balance.dispose();
+		providers?.quota.dispose();
+		providers = undefined;
+		operatorFeedback = undefined;
 		accounting.dispose();
 	};
 
@@ -914,8 +882,8 @@ export function createModelCostRuntime(inputs: ModelCostRuntimeInputs): ModelCos
 			data,
 			priceOf: (provider, model) => catalog.priceOf(provider, model),
 			display,
-			balance,
-			quota,
+			balance: { result: () => providers?.balance.result() ?? {} },
+			quota: { result: () => providers?.quota.result() ?? {} },
 			estimate,
 			// The open period's own facts, as the store holds them: its holiday flag, and every
 			// harness's session records as the last load or commit left them — the period's consumption

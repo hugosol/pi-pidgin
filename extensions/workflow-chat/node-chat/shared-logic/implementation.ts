@@ -1,5 +1,6 @@
 import { defineImplementation } from "../../../../framework/interface";
 import { WorkflowRequests } from "../../common/requests";
+import { waitForRole } from "../../common/role-readiness";
 import { NodeReports } from "./report";
 import { NODE_TOOLS } from "./tools";
 
@@ -13,10 +14,7 @@ export const NODE_IMPLEMENTATION = defineImplementation<NodeState>({
 		const requests = new WorkflowRequests(context);
 		return { requests, operations: new NodeReports(requests) };
 	},
-	subscriptions: [{ scope: "owner", events: {
-		session_start: (state, delivery) => state.requests.start(delivery.session.sessionId),
-		session_end: (state, delivery) => state.requests.end(delivery.session.sessionId),
-	} }],
+	initialize: (state, delivery) => state.requests.enter(delivery.nativeScope, delivery.session.sessionId, delivery.signal),
+	inputReadiness: { stage: "role", wait: (state, delivery) => waitForRole(state.requests, "node", delivery) },
 	tools: NODE_TOOLS,
-	cleanup: state => state.requests.close(),
 });

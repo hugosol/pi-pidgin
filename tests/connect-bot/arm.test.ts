@@ -114,17 +114,15 @@ describe("native Pi registration facts", () => {
 		connectBotPi(surface.api);
 		setPanelRequestForTest(request);
 		const { promise: announced, resolve: announce } = Promise.withResolvers<void>();
+		const native = { sessionId: "pi-native-registration", name: "omp", idle: true, pending: false };
+		await surface.sessionStarts(native, "startup");
 		const ctx = {
 			cwd: "E:/work/pi-native",
 			model: { name: "omp" },
 			hasUI: true,
 			isIdle: () => true,
 			hasPendingMessages: () => false,
-			sessionManager: {
-				getSessionId: () => "pi-native-registration",
-				getSessionName: () => "omp",
-				getBranch: () => [],
-			},
+			sessionManager: surface.contextOf(native).sessionManager,
 			ui: { notify: () => announce(), setWidget: () => {} },
 		} as unknown as PiExtensionContext;
 		const command = surface.commands.get("connect-bot")!;
@@ -134,7 +132,7 @@ describe("native Pi registration facts", () => {
 			expect(envelopeOf(requests[0]!)).toEqual({
 				sessionId: "pi-native-registration",
 				kind: "register",
-				data: { cwd: "E:/work/pi-native", agentType: "pi", sessionName: "omp", model: "omp", pid: process.pid },
+				data: { cwd: "E:/work/pi-native", agentType: "pi", sessionName: "omp", model: "omp", pid: process.pid, business: false, forkSources: [{ kind: "unknown", sessionId: "pi-native-registration", reason: "unreadable" }] },
 			});
 		} finally {
 			await command.handler("off", ctx);
@@ -168,7 +166,7 @@ describe("an empty argument arms this session (E2, E17, E18)", () => {
 		expect(JSON.parse(requests[0]?.init.body ?? "")).toEqual({
 			sessionId: "arm-1",
 			kind: "register",
-			data: { cwd: "E:/work/alpha", agentType: "omp", sessionName: "alpha", model: "deepseek", pid: process.pid },
+			data: { cwd: "E:/work/alpha", agentType: "omp", sessionName: "alpha", model: "deepseek", pid: process.pid, business: false, forkSources: [{ kind: "unknown", sessionId: "arm-1", reason: "unreadable" }] },
 		});
 
 		// The receipt's online count is what the operator is told, and the area shows the marker.
@@ -194,7 +192,7 @@ describe("an empty argument arms this session (E2, E17, E18)", () => {
 
 		const envelope = JSON.parse(requests[0]?.init.body ?? "") as Record<string, unknown>;
 		expect(Object.keys(envelope).sort()).toEqual(["data", "kind", "sessionId"]);
-		expect(envelope.data).toEqual({ cwd: "E:/work/empty", agentType: "omp", pid: process.pid });
+		expect(envelope.data).toEqual({ cwd: "E:/work/empty", agentType: "omp", pid: process.pid, business: false, forkSources: [{ kind: "unknown", sessionId: "arm-2", reason: "unreadable" }] });
 	});
 });
 
@@ -383,10 +381,12 @@ describe("an arm that fails leaves nothing behind and can be retried (E4, story 
 	test("a register the panel never answers fails within its configured budget", async () => {
 		jest.useFakeTimers();
 		const attempts: Request[] = [];
+		const sent = Promise.withResolvers<void>();
 		const double = bound(
 			(url, init = {}) =>
 				new Promise<HttpRequestResult>((resolve) => {
 					attempts.push({ url, init });
+					sent.resolve();
 					// A panel that is gone never answers: the call is abandoned when the wait it declared
 					// runs out — the same budget a real one would be imposed under. The clock is this
 					// file's own fake one, advanced by exactly that declared wait below.
@@ -398,6 +398,7 @@ describe("an arm that fails leaves nothing behind and can be retried (E4, story 
 
 		const announced = double.nextNotification();
 		double.run("connect-bot", "", ctx);
+		await sent.promise;
 		// In flight, and nothing has been reported yet: the request owns its own budget.
 		expect(attempts.length).toBe(1);
 		expect(double.notifications).toEqual([]);

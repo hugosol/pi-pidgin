@@ -8,7 +8,7 @@ import { portDouble } from "../../framework/support/harness-port-double";
 let fixtureId = 0;
 
 /** Real framework configuration and Session observations, without any native tool schema. */
-export function businessRoles(endpoint: string) {
+export function businessRoles(endpoint: string, native?: { readonly scope: object; readonly sessionId: string }) {
 	const port = portDouble();
 	let requests: WorkflowRequests | undefined;
 	const binding = port.bind(defineExtension({
@@ -23,17 +23,19 @@ export function businessRoles(endpoint: string) {
 		},
 	});
 	if (!binding.bound || !requests) throw new Error(`Business fixture binding failed: ${port.diagnostics.join("; ")}`);
-	const sessionId = "business-native-session";
+	const sessionId = native?.sessionId ?? "business-native-session";
+	const nativeScope = native?.scope ?? {};
 	port.deliverSession({ kind: "owner", key: "main:workflow-business" }, {
 		session: { sessionId, kind: "main", unavailable: [] },
 	});
-	requests.start(sessionId);
+	const lifetime = new AbortController();
+	requests.enter(nativeScope, sessionId, lifetime.signal);
 	const chatId = "business-chat";
-	const authority = openChatConnection(chatCredentials(chatId, "business-test-token"));
+	const authority = native ? undefined : openChatConnection(nativeScope, sessionId, chatCredentials(chatId, "business-test-token"), { business: true, roleReadiness: "transport-only" });
 	return {
 		sessionId, chatId,
 		manager: new ManagerActions(requests),
 		node: new NodeReports(requests),
-		close() { authority.close(); requests!.close(); },
+		close() { authority?.close(); lifetime.abort(); },
 	};
 }

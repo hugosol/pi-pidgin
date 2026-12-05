@@ -37,7 +37,7 @@ for (const host of ["omp", "pi"] as const) {
 	try {
 		const created = await backend.post("/api/tasks", { name: "chief-lookup-task", taskType: "normal", agent: "omp", chatName: "{chat.no}", model: "default", thinking: "default", skill: null, prompt: "Independent definition lookup fixture" });
 		const task = created.tasks.find((item: { name: string }) => item.name === "chief-lookup-task");
-		writeFileSync(join(backend.root.path, "bots", "chief-lookup.json"), JSON.stringify({ id: "chief-lookup", name: "Lookup evidence", when: "Use for independent chief lookup evidence", plan_guide: "", node_guide: "", task_id: task.id }));
+		writeFileSync(join(backend.root.path, "bots", "chief-lookup.json"), JSON.stringify({ id: "chief-lookup", name: "Lookup evidence", when: "Use for independent chief lookup evidence", description: "", input_rule: "", output_rule: "", task_id: task.id }));
 		dock = await chiefDock(host, backend.endpoint);
 		await startChief(backend, dock, host);
 		const result = await dock.call({ kind: "bots" });
@@ -72,7 +72,7 @@ for (const host of ["omp", "pi"] as const) {
 		try {
 			const created = await backend.post("/api/tasks", { name: "chief-target", taskType: "normal", agent: "omp", chatName: "{chat.no}", model: "default", thinking: "default", skill: null, prompt: "TARGET-DEFINITION-BUSINESS-GUIDANCE" });
 			const task = created.tasks.find((item: { name: string }) => item.name === "chief-target");
-			writeFileSync(join(backend.root.path, "maps", "chief flow.json"), JSON.stringify({ title: "CHIEF-MAP-TARGET", description: "Independent map", input_requirements: "Named source required", nodes: {} }));
+			writeFileSync(join(backend.root.path, "maps", "chief flow.json"), JSON.stringify({ title: "CHIEF-MAP-TARGET", description: "Independent map", map_input_rule: { description: "Named source required", files: [{ id: "source", required: true }] }, nodes: {} }));
 			await backend.post("/api/zones", { id: "chief/explicit-worker", path: backend.root.workDir });
 			dock = await chiefDock(host, backend.endpoint);
 			await startChief(backend, dock, host);
@@ -81,7 +81,7 @@ for (const host of ["omp", "pi"] as const) {
 			const tasks = await dock.call({ kind: "tasks" });
 			expect(tasks.content[0]!.text).toContain("chief-target");
 			const map = await dock.call({ kind: "maps", id: "chief flow.json" });
-			expect(map).toMatchObject({ isError: false, details: { httpStatus: 200, body: { title: "CHIEF-MAP-TARGET", input_requirements: "Named source required" } } });
+			expect(map).toMatchObject({ isError: false, details: { httpStatus: 200, body: { title: "CHIEF-MAP-TARGET", map_input_rule: { description: "Named source required", files: [{ id: "source", required: true }] } } } });
 			const maps = await dock.call({ kind: "maps" });
 			expect(maps.content[0]!.text).toContain("chief flow.json");
 			const zones = await dock.call({ kind: "zones" });

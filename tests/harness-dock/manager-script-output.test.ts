@@ -260,7 +260,7 @@ for (const host of ["omp", "pi"] as const) {
 			expect(JSON.stringify(completed.content)).toBe(JSON.stringify([{ type: "text", text: JSON.stringify(business) }]));
 			const completedRequests = dock.capture.requests();
 			expect(JSON.stringify(completedRequests[completedRequests.length - 1]?.json)).not.toMatch(/LIVE-CLEAN|FINAL-CLEAN|CANCEL-KEEPS-THIS/);
-			expect(observedBodies).toEqual(observedBodies.map(() => ({ sessionId: identity.sessionId })));
+			expect(observedBodies).toEqual(observedBodies.map(() => ({ chatId: `fixture-chat-${identity.sessionId}` })));
 		} finally {
 			release.resolve();
 			try { await pending; } finally {

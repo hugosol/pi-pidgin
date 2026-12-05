@@ -238,8 +238,13 @@ if (plan.requireUserHome !== undefined && userHomeDirectory !== plan.requireUser
 			harness: plan.harness ?? plan.commits?.[0]?.harness ?? "omp",
 			session: testSessionCapability(),
 		});
+		const lifetime = new AbortController();
 		const load = await runtime.initialize({
+			nativeScope: {},
 			owner: { kind: "owner", key: "store-child" },
+			session: { sessionId: "store-child", kind: "main", unavailable: [] },
+			signal: lifetime.signal,
+			onCleanup: release => lifetime.signal.addEventListener("abort", () => { void release(); }, { once: true }),
 			hasUI: false,
 			feedback: { notify: (level, message) => notices.push({ level, message }) },
 			// This child drives the store directly, so the entry it stands in for is one whose harness
@@ -266,6 +271,8 @@ if (plan.requireUserHome !== undefined && userHomeDirectory !== plan.requireUser
 			);
 		}
 		const period = runtime.storage.period();
+		lifetime.abort();
+		runtime.cleanup();
 		const pauseReason = runtime.storage.pauseReason();
 		answer({
 			kind: "ran",

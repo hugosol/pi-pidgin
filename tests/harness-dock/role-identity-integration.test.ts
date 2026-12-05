@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { customMessages } from "./session-log";
+import { launchMap } from "../workflow-chat/support/map-launch";
 import { workflowBackend } from "../workflow-chat/support/backend";
 import { collectTransport } from "../workflow-chat/support/collect-transport";
 import { promptDock } from "../workflow-chat/support/prompt-dock";
@@ -72,13 +73,13 @@ test("P1/P2/P6 roles require Chat admission and preserve native identity as evid
 			const result = await backend.post("/api/tasks", { name: `identity-${role}`, taskType: role === "node" ? "normal" : "manager", agent: "omp", chatName: "{chat.no}", model: "default", thinking: "default", skill: null, prompt: `FIXED-${role}` });
 			tasks[role] = result.tasks.find((task: { name: string }) => task.name === `identity-${role}`).id;
 		}
-		writeFileSync(join(backend.root.path, "bots/identity-worker.json"), JSON.stringify({ id: "identity-worker", name: "worker", when: "", plan_guide: "", node_guide: "", task_id: tasks.node }));
+		writeFileSync(join(backend.root.path, "bots/identity-worker.json"), JSON.stringify({ id: "identity-worker", name: "worker", when: "", description: "", input_rule: "", output_rule: "", task_id: tasks.node }));
 		writeFileSync(join(backend.root.path, "maps/identity.json"), JSON.stringify({ title: "Native role identity", description: "independent backend acceptance", nodes: {
 			A: { title: "A", bot_id: "identity-worker", input: "alpha", zone: "test/node", blocked_by: [] },
 			B: { title: "B", bot_id: "identity-worker", input: "beta", zone: "test/node", blocked_by: [] },
 		} }));
 		backend.behavior(managerId, backend.root.path);
-		const started = await backend.post("/api/scheduler/maps/identity.json/runs", { managerTaskId: tasks.manager, zone: "test/manager", userInput: "Native identity acceptance" });
+		const started = await launchMap(backend.endpoint, "identity.json", { managerTaskId: tasks.manager, zone: "test/manager", userInput: "Native identity acceptance" });
 		const status = await call(manager, "run", { action: "status" });
 		expect(status.details.httpStatus).toBe(200);
 		expect(status.body.snapshot.id).toBe(started.id);
@@ -113,8 +114,8 @@ test("P1/P2/P6 roles require Chat admission and preserve native identity as evid
 		const workspaces = JSON.parse(readFileSync(inventory, "utf8"));
 		workspaces.push({ workspace_id: "w-conflicting-manager", label: basename(node.root.workDir) });
 		writeFileSync(inventory, JSON.stringify(workspaces));
-		backend.behavior(nodeId, node.root.workDir);
-		const conflicting = await backend.post("/api/scheduler/maps/identity.json/runs", { managerTaskId: tasks.manager, zone: "test/node", userInput: "Conflicting role association" });
+		backend.behavior("different-native-manager", node.root.workDir);
+		const conflicting = await launchMap(backend.endpoint, "identity.json", { managerTaskId: tasks.manager, zone: "test/node", userInput: "Independent manager control" });
 		const independent = await call(node, "report", { body: "the same native id cannot overwrite Chat attribution", can_complete: false });
 		expect(independent.body).toMatchObject({ saved: true, report: { from: { chatId: nodeChat }, to: { chatId: managerChat } } });
 		const secondPath = join(backend.root.path, "runs", conflicting.id, "run.json");
@@ -166,6 +167,10 @@ test("P1/P2/P6 roles require Chat admission and preserve native identity as evid
 				expect(data).not.toContain('"token"');
 			} finally { await reader.cancel(); }
 		} finally { observationAbort.abort(); }
+		// The controlled launcher does not heartbeat; finish online role probes before the launch deadline.
+		backend.behavior(nodeId, node.root.workDir);
+		const conflict = await launchMap(backend.endpoint, "identity.json", { managerTaskId: tasks.manager, zone: "test/node", userInput: "Conflicting role association" });
+		expect(conflict).toMatchObject({ run: { manager: null }, startupError: { stage: "identity", effects: { agentStarted: true, inputAttempted: false } } });
 		console.log(JSON.stringify({ promises: ["P1", "P2", "P6"], native: { manager: managerId, node: nodeId }, ownerKeys: observedOwners, cwd: [manager.root.workDir, node.root.workDir], runId: started.id, report: report.body.report, refusals: [unassociatedManager.body, unassociatedNode.body, nodeAmbiguous.body, crossRole.body, ambiguous.body], requests: transport.calls }));
 	} finally { for (const close of cleanup) await close(); }
 }, 300_000);

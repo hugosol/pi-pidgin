@@ -203,6 +203,7 @@ export interface AuthoredImplementationView {
 	readonly tools: readonly { readonly name: string; readonly execute?: ts.FunctionLikeDeclaration; readonly origin: AuthoringSourceLocation }[];
 	readonly catalog?: ts.FunctionLikeDeclaration;
 	readonly initialize?: ts.FunctionLikeDeclaration;
+	readonly inputReadiness?: ts.FunctionLikeDeclaration;
 	readonly cleanup?: ts.FunctionLikeDeclaration;
 }
 
@@ -1440,6 +1441,8 @@ function implementationView(
 	const create = functionFromStatic(declaration.properties.get("create")?.value, state);
 	const catalog = functionFromStatic(declaration.properties.get("catalog")?.value, state);
 	const initialize = functionFromStatic(declaration.properties.get("initialize")?.value, state);
+	const readiness = declaration.properties.get("inputReadiness")?.value;
+	const inputReadiness = readiness?.kind === "object" ? functionFromStatic(readiness.properties.get("wait")?.value, state) : undefined;
 	const cleanup = functionFromStatic(declaration.properties.get("cleanup")?.value, state);
 	return {
 		origin: sourceLocation(state, originNode),
@@ -1449,6 +1452,7 @@ function implementationView(
 		tools: toolViews(declaration.properties.get("tools"), state),
 		...(catalog === undefined ? {} : { catalog }),
 		...(initialize === undefined ? {} : { initialize }),
+		...(inputReadiness === undefined ? {} : { inputReadiness }),
 		...(cleanup === undefined ? {} : { cleanup }),
 	};
 }
@@ -1528,6 +1532,21 @@ function validateDeclarationObject(declaration: Extract<StaticValue, { kind: "ob
 				if (execute) validateCallable(execute, "Tool `execute`", state);
 				else report(state, "authoring/static-structure", tool.node, "A tool must declare `execute`.");
 			}
+		}
+	}
+
+	const readiness = declaration.properties.get("inputReadiness")?.value;
+	if (readiness !== undefined && readiness.kind !== "absent") {
+		if (readiness.kind !== "object") {
+			report(state, "authoring/static-structure", readiness.node, "`inputReadiness` must be a static stage and wait declaration.");
+		} else {
+			const stage = readiness.properties.get("stage")?.value;
+			if (stage?.kind !== "literal" || (stage.value !== "admission" && stage.value !== "role")) {
+				report(state, "authoring/static-structure", readiness.node, "`inputReadiness.stage` must be 'admission' or 'role'.");
+			}
+			const wait = readiness.properties.get("wait");
+			if (wait) validateCallable(wait, "`inputReadiness.wait`", state);
+			else report(state, "authoring/static-structure", readiness.node, "`inputReadiness` must declare `wait`.");
 		}
 	}
 

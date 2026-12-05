@@ -12,12 +12,9 @@
  * integration query below describes that native path; it is not an offline capability inventory.
  */
 import type { SubagentIntegration } from "../../../../framework/interface/subagent";
-import type { OmpExtensionApi } from "../extensibility/extensions/types";
+import type { OmpExtensionApi, OmpSessionContext } from "../extensibility/extensions/types";
 
-/**
- * One agent as the harness's official registry holds it: the identity and the parent link
- * the registry itself publishes, plus the live session a resolvable owner is read from.
- */
+/** The native registry's agent identity, spawning parent and session handle. */
 export interface OmpAgentRef {
 	readonly id: string;
 	/** `"main"` for a top-level session, `"sub"` for a spawned one, `"advisor"` for an advisor. */
@@ -26,17 +23,15 @@ export interface OmpAgentRef {
 	readonly parentId?: string;
 	/** The live session, or null once the agent is parked and only its history remains. */
 	readonly session?: {
-		readonly sessionManager?: {
-			getSessionId(): string;
-			/** The session's own latest display name, when this host publishes one. */
-			getSessionName?(): string | undefined;
-		};
+		readonly sessionManager?: Pick<OmpSessionContext["sessionManager"], "getSessionId" | "getSessionName" | "getHeader">;
 	} | null;
+	readonly sessionFile?: string | null;
 }
 
 /** The harness's process-wide agent registry: the official graph of who spawned whom. */
 export interface OmpAgentRegistry {
 	get(id: string): OmpAgentRef | undefined;
+	list?(): readonly OmpAgentRef[];
 }
 
 /**

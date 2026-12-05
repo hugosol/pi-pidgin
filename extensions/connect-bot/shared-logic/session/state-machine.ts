@@ -27,7 +27,7 @@
  */
 import type { OwnerReference } from "../../../../framework/interface/state";
 import type { AgentState } from "./agent-state";
-import { botSessions } from "./session";
+import type { BotSession } from "./session";
 
 /** The semantic round edges that move an armed session's state. */
 export type RoundEdge = "round_start" | "round_end";
@@ -39,9 +39,7 @@ export type RoundEdge = "round_start" | "round_end";
  * The caller decides *whether* the value is worth reporting (arm always is, a round edge only
  * when it moved); this member only carries it to the panel.
  */
-export function reportState(ownerKey: string, value: AgentState): void {
-	const session = botSessions.get(ownerKey);
-	if (session === undefined) return;
+export function reportState(session: BotSession, value: AgentState): void {
 	session.outbox.enqueue({ chatId: session.connection.chatId, kind: "state", data: { value } });
 }
 
@@ -54,14 +52,12 @@ export function reportState(ownerKey: string, value: AgentState): void {
  * owner resolves to the main session it follows, or to nothing at all — never reaches another
  * session's record or queue on its own account.
  */
-export function applyRoundEdge(owner: OwnerReference, edge: RoundEdge): void {
-	if (owner.kind !== "owner") return;
-	const session = botSessions.get(owner.key);
-	if (session === undefined) return;
+export function applyRoundEdge(session: BotSession | undefined, owner: OwnerReference, edge: RoundEdge): void {
+	if (owner.kind !== "owner" || session?.ownerKey !== owner.key || session.connection.signal.aborted) return;
 	// Taking up input is 工作中; reaching quiescence is 等待用户输入 whatever ended the round —
 	// an ordinary answer, an error or an abort all leave the agent waiting for the operator.
 	const value: AgentState = edge === "round_start" ? "working" : "awaiting-input";
 	if (value === session.state) return;
 	session.state = value;
-	reportState(owner.key, value);
+	reportState(session, value);
 }

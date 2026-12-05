@@ -39,7 +39,7 @@ for (const host of ["omp", "pi"] as const) {
 		finally { try { if (pending) { await dock?.cancel(); await pending; } } finally { try { await dock?.close(); } finally { peer.stop(true); } } }
 	}, 300_000);
 
-	for (const role of ["chief-report", "manager"] as const) test(`${host} ${role} resend preserves original ID and reports already received without claiming presentation`, async () => {
+	for (const role of ["chief-report", "manager+chief-report"] as const) test(`${host} ${role} resend preserves original ID and reports already received without claiming presentation`, async () => {
 		const calls: { method: string; path: string; body?: unknown }[] = [];
 		const peer = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
 			calls.push({ method: request.method, path: new URL(request.url).pathname, ...(request.method === "POST" ? { body: await request.json() } : {}) });

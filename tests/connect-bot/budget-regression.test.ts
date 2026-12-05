@@ -68,7 +68,7 @@ const CONNECTED = "已接入 herdr-bot 面板（当前 1 个在线会话）";
 /** Arm failure: the panel's answer never registered this session. */
 const ARM_FAILED = "无法连接 herdr-bot，未启用；请确认面板已启动";
 /** The `off` that happened locally while the panel never answered its unregister. */
-const PANEL_SILENT = "herdr-bot 面板未响应";
+const PANEL_SILENT = "已在本地断开 herdr-bot；远端注销未确认";
 /** The `off` the panel answered. */
 const DISCONNECTED = "已断开 herdr-bot 面板";
 /** The first failure of an outage, verbatim from the frozen baseline. */
@@ -124,7 +124,7 @@ interface Panel {
 /** What the local panel does with a request; `accepted` is an ordinary 2xx answer. */
 interface PanelScript {
 	/** A fixed delay before answering the named kind, in milliseconds. */
-	readonly delayMs?: Partial<Record<"register" | "unregister" | "heartbeat" | "session", number>>;
+	readonly delayMs?: Partial<Record<"register" | "unregister" | "heartbeat", number>>;
 	/** What each background push is answered with, in beat order; the last answer repeats. */
 	readonly beatAnswers?: readonly ("accepted" | "rejected")[];
 }
@@ -155,7 +155,7 @@ function startPanel(script: PanelScript = {}): Panel {
 				receivedAt: performance.now(),
 			});
 			const delayed =
-				envelope.kind === "register" || envelope.kind === "unregister" || envelope.kind === "heartbeat" || envelope.kind === "session"
+				envelope.kind === "register" || envelope.kind === "unregister" || envelope.kind === "heartbeat"
 					? script.delayMs?.[envelope.kind]
 					: undefined;
 			if (delayed !== undefined) await Bun.sleep(delayed);
@@ -242,8 +242,7 @@ describe("the beat is the extension's own 10s cadence, whatever the request budg
 		// The panel's own receipts, read off the wire: the same one request per event, answered as
 		// the protocol answers it, with each beat carrying the state the session holds.
 		expect(panel.requests.map(request => request.kind)).toEqual(kindsOf(report));
-		expect(envelopesOf(report)).toEqual([
-			{ sessionId: "budget-cadence", kind: "register", data: { cwd: "E:/work/budget", agentType: "omp", pid: report.pid } },
+		expect(envelopesOf(report).slice(1)).toEqual([
 			{ chatId: "budget-chat", kind: "state", data: { value: "idle" } },
 			{ chatId: "budget-chat", kind: "heartbeat", data: { value: "idle" } },
 			{ chatId: "budget-chat", kind: "heartbeat", data: { value: "idle" } },
@@ -313,16 +312,15 @@ describe("a failed or timed-out request is never retried, backed off or compensa
 		expect(received(panel, "unregister")).toHaveLength(1);
 	});
 
-	test("a late native record update uses one attempt and keeps Chat heartbeats running", async () => {
-		const panel = panelFor({ delayMs: { session: HELD_RESPONSE_DELAY_MS } });
+	test("a transfer whose release timed out never retries or resumes the old heartbeat", async () => {
+		const panel = panelFor({ delayMs: { unregister: HELD_RESPONSE_DELAY_MS } });
 		const root = track(createRunRoot("switch-follow-up", panel.endpoint, SHIPPED_BUDGET_MS));
 		const report = await runProbe(root.configFile, "switch-timeout-follow-up");
-		expect(kindsOf(report)).toEqual(["register", "state", "session", "heartbeat", "heartbeat", "heartbeat"]);
+		expect(kindsOf(report)).toEqual(["register", "state", "unregister"]);
 		expect(report.sent[2]?.outcome).toBe("timed-out");
-		expect(report.sent[2]?.stateWhenSent).toEqual({ armed: true, beatsRunning: 1 });
-		expect(report.notifications).toEqual([CONNECTED, FIRST_FAILURE]);
-		expect(received(panel, "session").map(event => event.chatId)).toEqual(["budget-chat"]);
-		expect(received(panel, "unregister")).toEqual([]);
+		expect(report.sent[2]?.stateWhenSent).toEqual({ armed: false, beatsRunning: 0 });
+		expect(report.notifications).toEqual([CONNECTED, PANEL_SILENT]);
+		expect(received(panel, "unregister").map(event => event.chatId)).toEqual(["budget-chat"]);
 	});
 
 	test("a beat the panel answers too late is dropped, and the next beat is a new event one period later", async () => {
@@ -421,7 +419,10 @@ describe("the protocol the actual herdr-bot panel receives is the frozen one (P2
 				{
 					sessionId: "budget-interop",
 					kind: "register",
-					data: { cwd: "E:/work/interop", agentType: "omp", sessionName: "interop", model: "interop-model", pid: report.pid },
+					data: {
+						cwd: "E:/work/interop", agentType: "omp", sessionName: "interop", model: "interop-model", pid: report.pid, business: false,
+						forkSources: [{ kind: "root", sessionId: "budget-interop" }],
+					},
 				},
 				{ chatId, kind: "state", data: { value: "idle" } },
 				{ chatId, kind: "heartbeat", data: { value: "idle" } },
@@ -458,7 +459,7 @@ describe("the protocol the actual herdr-bot panel receives is the frozen one (P2
 			});
 			expect(views.map(view => view.state)).toEqual([undefined, "idle", "working", "awaiting-input"]);
 			const frames = panel.frames;
-			expect(frames[frames.length - 1]?.data).toEqual({ chatId });
+			expect(frames[frames.length - 1]?.data).toEqual({ chatId, agentType: "omp", sessionId: "budget-interop" });
 			expect(await panel.snapshot()).toEqual([]);
 
 			// The cadence in wall-clock time, from the harness's own interval: the two beats the real

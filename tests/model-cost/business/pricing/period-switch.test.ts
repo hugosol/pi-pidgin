@@ -1072,7 +1072,7 @@ describe("a switch clears the period's own time with the consumption it closes (
 		// The next input is what the new period's span starts at: 11:00, not the closed period's 10:00 and
 		// not the instant the switch itself happened.
 		clock = NEW_INPUT;
-		bound.double.deliverUserInput(OWNER, { session: MAIN });
+		await bound.double.deliverUserInput(OWNER, { session: MAIN });
 		bound.double.deliverRound(OWNER, { event: { kind: "round_start" }, session: MAIN });
 		// An input with no settled Turn after it is still nothing to read: both facts are needed.
 		expect(bound.runtime.view.sessionSpan(MAIN.sessionId)).toBeUndefined();
@@ -1115,7 +1115,7 @@ describe("a switch clears the period's own time with the consumption it closes (
 
 		// This instance observed a submission of its own in the period the other process later closes: the
 		// document's committed start still answers over that observation while that period is the active one.
-		bound.double.deliverUserInput(OWNER, { session: MAIN });
+		await bound.double.deliverUserInput(OWNER, { session: MAIN });
 		expect(bound.runtime.view.sessionSpan(MAIN.sessionId)).toEqual({
 			startAt: OLD_INPUT,
 			endAt: OLD_TURN_END,
@@ -1166,7 +1166,7 @@ describe("a switch clears the period's own time with the consumption it closes (
 		// first Turn end it observes in it, and the existing commit path carries that pair and nothing of
 		// the closed period's.
 		clock = NEW_INPUT;
-		bound.double.deliverUserInput(OWNER, { session: MAIN });
+		await bound.double.deliverUserInput(OWNER, { session: MAIN });
 		bound.double.deliverRound(OWNER, { event: { kind: "round_start" }, session: MAIN });
 		bound.double.deliverTurn(
 			{ kind: "request_started", session: MAIN, at: NEW_INPUT, provider: "deepseek", model: "deepseek-chat" },

@@ -253,7 +253,7 @@ interface PiSurface {
 	/** A session starting, with the reason pi states. */
 	sessionStarts(session: PiSession, reason: "startup" | "reload" | "new" | "resume" | "fork"): void;
 	/** One submission pi admitted, as the user's own. */
-	submits(session: PiSession): void;
+	submits(session: PiSession): Promise<void>;
 	/** pi's agent loop beginning. */
 	runStarts(session: PiSession): void;
 	/** pi's low-level run end, one level below settlement. */
@@ -367,7 +367,7 @@ function controlledSurface(): PiSurface {
 		widgets,
 		notices,
 		sessionStarts: (session, reason) => void deliver("session_start", { type: "session_start", reason }, session),
-		submits: session => void deliver("input", { type: "input", source: "rpc" }, session),
+		submits: async session => { await Promise.all(deliver("input", { type: "input", source: "rpc" }, session)); },
 		runStarts: session => void deliver("agent_start", { type: "agent_start" }, session),
 		runEnds: session => void deliver("agent_end", { type: "agent_end", messages: [] }, session),
 		runSettles: session => void deliver("agent_settled", { type: "agent_settled", aborted: false }, session),
@@ -602,7 +602,7 @@ const MAIN_TARGET: DisplayTarget = { sessionId: "pi-main", provider: PROVIDER, m
  * and the Round's own end — confirmed on the harness's next task, the way the framework confirms it.
  */
 async function exchange(surface: PiSurface, session: PiSession, responseId: string): Promise<void> {
-	surface.submits(session);
+	await surface.submits(session);
 	surface.runStarts(session);
 	surface.requestStarts(session);
 	surface.messageEnds(session, assistantMessage({ responseId }));
@@ -866,7 +866,7 @@ describe("the file the two harnesses share is closed as a whole, and the period 
 		// One settled request of another session this instance is accumulating for: the child's own
 		// Turn, accounted here and not yet saved — its Round has not ended, so nothing has been written
 		// and no save is pending.
-		bound.surface.submits(CHILD);
+		await bound.surface.submits(CHILD);
 		bound.surface.runStarts(CHILD);
 		bound.surface.requestStarts(CHILD);
 		bound.surface.messageEnds(CHILD, assistantMessage({ responseId: "resp-pi-child" }));
@@ -1091,7 +1091,7 @@ describe("a period action is refused at once from the entry's own facts, and not
 		// The document is held, so the save the entry's own Round end starts is on its way and has not
 		// landed when the operator's command arrives.
 		const hold = holdDocument(bound.consumptionFile);
-		bound.surface.submits(MAIN);
+		await bound.surface.submits(MAIN);
 		bound.surface.runStarts(MAIN);
 		bound.surface.requestStarts(MAIN);
 		bound.surface.messageEnds(MAIN, assistantMessage({ responseId: "resp-pi-pending" }));
@@ -1124,7 +1124,7 @@ describe("a period action is refused at once from the entry's own facts, and not
 		// The operator has put input into this session, which is the host's own report of the session's
 		// identity: that identity is what the display resolves the session by, and the period's records
 		// are not the only place an identity can come from.
-		bound.surface.submits(MAIN);
+		await bound.surface.submits(MAIN);
 		await bound.surface.command("detail", MAIN);
 		expect(bound.runtime.presentation.of(MAIN_TARGET).form).toBe("detail");
 

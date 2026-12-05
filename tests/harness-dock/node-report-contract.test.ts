@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { launchMap } from "../workflow-chat/support/map-launch";
 import { workflowBackend } from "../workflow-chat/support/backend";
 import { roleContractDock, type RoleContractDock } from "../workflow-chat/support/role-contract-dock";
 
@@ -26,14 +27,14 @@ for (const host of ["omp", "pi"] as const) test(`${host}: P7/P8/P26 report rejec
 				agent: role === "manager" ? "omp" : host, chatName: "{chat.no}", model: "gpt-6.1-sol", thinking: "high", skill: "teach", prompt: "Contract dock" });
 			tasks[role] = created.tasks.find((task: { name: string }) => task.name === role).id;
 		}
-		writeFileSync(join(backend.root.path, "bots/worker.json"), JSON.stringify({ id: "worker", name: "worker", when: "", plan_guide: "", node_guide: "", task_id: tasks.node }));
+		writeFileSync(join(backend.root.path, "bots/worker.json"), JSON.stringify({ id: "worker", name: "worker", when: "", description: "", input_rule: "", output_rule: "", task_id: tasks.node }));
 		writeFileSync(join(backend.root.path, "maps/contract.json"), JSON.stringify({ title: "Report contract", description: "", nodes: {
 			A: { title: "A", bot_id: "worker", input: "Contract", zone: "test/node", blocked_by: [], output_rule: [{ id: "handoff" }] },
 		} }));
 		// External Herdr is controlled in S1; only the node's Session comes from the real host.
 		const manager = "contract-dock-manager";
 		backend.behavior(manager, backend.root.path);
-		const started = await backend.post("/api/scheduler/maps/contract.json/runs", { managerTaskId: tasks.manager, zone: "test/manager", userInput: "Contract dock" });
+		const started = await launchMap(backend.endpoint, "contract.json", { managerTaskId: tasks.manager, zone: "test/manager", userInput: "Contract dock" });
 		await backend.agentPost("/api/workflow/manager/prepare_inputs", manager, { fileInputs: [], confirmed: true, reason: "已审阅本场景文本输入，无文件要求" });
 		writeFileSync(join(backend.root.path, "behavior.json"), JSON.stringify({ native_session: { source: `herdr:${host}`, agent: host, kind: "id", value: nativeId }, native_cwd: dock.root.workDir }));
 		const dispatched = await backend.agentPost("/api/workflow/manager/dispatch", manager, { nodes: ["A"] });

@@ -305,7 +305,7 @@ describe("the start is the session's own first user input (P1, P2)", () => {
 		// request it leads to at 10:00:05, which is not it either. That request's own settle at 10:00:10
 		// is the first end there is, so the reading is ten seconds, counted from the input.
 		clock = atBeijing(10, 0, 0);
-		double.deliverUserInput(OWNER, { session: MAIN });
+		await double.deliverUserInput(OWNER, { session: MAIN });
 		clock = atBeijing(10, 0, 5);
 		deliverRequest(double, MAIN, atBeijing(10, 0, 5), atBeijing(10, 0, 10));
 		expect(runtime.view.sessionSpan(MAIN.sessionId)).toEqual({
@@ -338,7 +338,7 @@ describe("the start is the session's own first user input (P1, P2)", () => {
 		// submission is — so a user-invoked skill is this same fact, and the start it establishes is the
 		// instant the submission arrived.
 		clock = atBeijing(10, 0, 0);
-		double.deliverUserInput(OWNER, { session: MAIN });
+		await double.deliverUserInput(OWNER, { session: MAIN });
 		deliverEdge(double, MAIN, "round_start");
 		double.deliverTurn(startedAt(MAIN, atBeijing(10, 0, 10)), { owner: OWNER });
 
@@ -363,9 +363,9 @@ describe("the start is the session's own first user input (P1, P2)", () => {
 		const { runtime, double } = await bindAccounting(freshRoot());
 
 		clock = atBeijing(10, 0, 0);
-		double.deliverUserInput(OWNER, { session: MAIN });
+		await double.deliverUserInput(OWNER, { session: MAIN });
 		clock = atBeijing(10, 20, 0);
-		double.deliverUserInput(OWNER, { session: MAIN });
+		await double.deliverUserInput(OWNER, { session: MAIN });
 		deliverEdge(double, MAIN, "round_start");
 		deliverTurnEndingAt(double, MAIN, atBeijing(10, 35, 0));
 
@@ -384,7 +384,7 @@ describe("a fork starts from its own first new input (P3)", () => {
 
 		// The source session holds a span of its own: input at 10:00, its Turn settled at 10:05.
 		clock = atBeijing(10, 0, 0);
-		double.deliverUserInput(OWNER, { session: MAIN });
+		await double.deliverUserInput(OWNER, { session: MAIN });
 		deliverEdge(double, MAIN, "round_start");
 		deliverTurnEndingAt(double, MAIN, atBeijing(10, 5, 0));
 		const sourceSpan = { startAt: atBeijing(10, 0, 0), endAt: atBeijing(10, 5, 0), elapsedMs: 300_000 };
@@ -403,7 +403,7 @@ describe("a fork starts from its own first new input (P3)", () => {
 		// Its own first submission at 11:10 is its start, and its own first Turn settles at 11:13: three
 		// minutes, counted from 11:10 and not from the copied 10:00.
 		clock = atBeijing(11, 10, 0);
-		double.deliverUserInput(OWNER, { session: FORK });
+		await double.deliverUserInput(OWNER, { session: FORK });
 		deliverEdge(double, FORK, "round_start");
 		deliverTurnEndingAt(double, FORK, atBeijing(11, 13, 0));
 
@@ -425,7 +425,7 @@ describe("native terminal notifications advance only their receiving main sessio
 			session.sawSession(MAIN, OWNER);
 			session.sawSession(child, OWNER);
 			clock = atBeijing(10);
-			double.deliverUserInput(OWNER, { session: MAIN });
+			await double.deliverUserInput(OWNER, { session: MAIN });
 			deliverTurnEndingAt(double, MAIN, atBeijing(10, 1));
 			const handlers = new Set<(event: unknown, ctx: unknown) => void | Promise<void>>();
 			const api = { on: (_event: string, handler: (event: unknown, ctx: unknown) => void | Promise<void>) => {
@@ -492,7 +492,7 @@ describe("terminal subagent results advance the main span without another main T
 	test("each receipt advances an open or idle main session, without consumption, writes or backwards ends", async () => {
 		const { runtime, double, file } = await bindAccounting(freshRoot());
 		clock = atBeijing(10);
-		double.deliverUserInput(OWNER, { session: MAIN });
+		await double.deliverUserInput(OWNER, { session: MAIN });
 		deliverEdge(double, MAIN, "round_start");
 		deliverTurnEndingAt(double, MAIN, atBeijing(10, 1));
 		const own = runtime.view.own(MAIN.sessionId);
@@ -553,7 +553,7 @@ describe("terminal subagent results advance the main span without another main T
 		await runtime.subagentResultReceived(MAIN.sessionId);
 		expect(runtime.view.sessionSpan(MAIN.sessionId)).toBeUndefined();
 		clock = atBeijing(10, 3);
-		double.deliverUserInput(OWNER, { session: MAIN });
+		await double.deliverUserInput(OWNER, { session: MAIN });
 		clock = atBeijing(10, 5);
 		await runtime.subagentResultReceived(MAIN.sessionId);
 		expect(runtime.view.sessionSpan(MAIN.sessionId)?.elapsedMs).toBe(120_000);
@@ -570,7 +570,7 @@ describe("the span is the first input up to the latest observed Turn end (P4, P6
 		const mainLine = () => totalText(runtime.presentation.of({ sessionId: MAIN.sessionId, provider: PROVIDER, model: MODEL }));
 
 		clock = atBeijing(10, 0, 0);
-		double.deliverUserInput(OWNER, { session: MAIN });
+		await double.deliverUserInput(OWNER, { session: MAIN });
 		deliverEdge(double, MAIN, "round_start");
 		deliverTurnEndingAt(double, MAIN, atBeijing(10, 5, 0));
 
@@ -609,7 +609,7 @@ describe("a span that is not known is unavailable rather than zero (P5, P16)", (
 		const { runtime, double, file } = await bindAccounting(freshRoot());
 
 		clock = atBeijing(10, 0, 0);
-		double.deliverUserInput(OWNER, { session: MAIN });
+		await double.deliverUserInput(OWNER, { session: MAIN });
 		deliverEdge(double, MAIN, "round_start");
 		double.deliverTurn(startedAt(MAIN, atBeijing(10, 0, 5)), { owner: OWNER });
 
@@ -648,7 +648,7 @@ describe("a span that is not known is unavailable rather than zero (P5, P16)", (
 		// the history held, while no Turn settles at all. Neither an end observed for the Round nor the
 		// clock is an end for the span, so nothing is fabricated for the missing one.
 		clock = atBeijing(10, 0, 0);
-		double.deliverUserInput(OWNER, { session: MAIN });
+		await double.deliverUserInput(OWNER, { session: MAIN });
 		deliverEdge(double, MAIN, "round_start");
 		double.deliverTurn(startedAt(MAIN, atBeijing(10, 0, 5)), { owner: OWNER });
 		clock = atBeijing(12, 0, 0);
@@ -666,7 +666,7 @@ describe("a span that is not known is unavailable rather than zero (P5, P16)", (
 		// The input and the Turn's own end are the same instant: the pair is present and its difference
 		// is exactly zero. The consumption the same save carries is what makes this an ordinary commit.
 		clock = atBeijing(13, 0, 0);
-		double.deliverUserInput(OWNER, { session: MAIN });
+		await double.deliverUserInput(OWNER, { session: MAIN });
 		deliverEdge(double, MAIN, "round_start");
 		deliverRequest(double, MAIN, atBeijing(13, 0, 0), atBeijing(13, 0, 0));
 		deliverEdge(double, MAIN, "round_end");
@@ -707,7 +707,7 @@ describe("the saved pair is restored and continued rather than restarted (P7, P1
 		// The first process: input at 10:00, a Turn settling at 10:05, the Round ended after it — the pair
 		// the ordinary commit carries.
 		clock = atBeijing(10, 0, 0);
-		first.double.deliverUserInput(OWNER, { session: MAIN });
+		await first.double.deliverUserInput(OWNER, { session: MAIN });
 		deliverEdge(first.double, MAIN, "round_start");
 		deliverTurnEndingAt(first.double, MAIN, atBeijing(10, 5, 0));
 		clock = atBeijing(10, 6, 0);
@@ -731,7 +731,7 @@ describe("the saved pair is restored and continued rather than restarted (P7, P1
 		// has a start and a later input never moves it: the reading is still the pair the document holds,
 		// and nothing was re-taken from this process's own first observation.
 		clock = atBeijing(12, 10, 0);
-		second.double.deliverUserInput(OWNER, { session: MAIN });
+		await second.double.deliverUserInput(OWNER, { session: MAIN });
 		expect(second.runtime.view.sessionSpan(MAIN.sessionId)).toEqual({
 			startAt: atBeijing(10, 0, 0),
 			endAt: atBeijing(10, 5, 0),
@@ -775,7 +775,7 @@ describe("the time is carried by existing commits and by nothing else (P8, P14)"
 		// go out inside the data's off-peak afternoon window, so the amounts this case reads are the
 		// tier's own off-peak price.
 		clock = atBeijing(13, 0, 0);
-		double.deliverUserInput(OWNER, { session: MAIN });
+		await double.deliverUserInput(OWNER, { session: MAIN });
 		deliverEdge(double, MAIN, "round_start");
 		deliverTurnEndingAt(double, MAIN, atBeijing(13, 5, 0));
 		clock = atBeijing(13, 6, 0);
@@ -795,7 +795,7 @@ describe("the time is carried by existing commits and by nothing else (P8, P14)"
 		deliverEdge(double, MAIN, "round_start");
 		double.deliverTurn(startedAt(MAIN, atBeijing(13, 7, 0)), { owner: OWNER });
 		clock = atBeijing(13, 30, 0);
-		double.deliverUserInput(OWNER, { session: MAIN });
+		await double.deliverUserInput(OWNER, { session: MAIN });
 		clock = atBeijing(13, 59, 0);
 		await queuedWorkSettled();
 		expect(readFileSync(file, "utf8")).toBe(saved);
@@ -830,7 +830,7 @@ describe("the time is carried by existing commits and by nothing else (P8, P14)"
 		const refreshedText = readFileSync(file, "utf8");
 		clock = atBeijing(14, 30, 0);
 		double.deliverSession(OWNER, { event: { kind: "session_end", reason: "disposed" } });
-		double.deliverUserInput(OWNER, { session: MAIN });
+		await double.deliverUserInput(OWNER, { session: MAIN });
 		deliverEdge(double, MAIN, "round_start");
 		deliverEdge(double, MAIN, "round_end");
 		await queuedWorkSettled();
@@ -843,7 +843,7 @@ describe("the time is carried by existing commits and by nothing else (P8, P14)"
 
 		// One ordinary Round first: input 10:00, a Turn settling at 10:05, the Round's end saving the pair.
 		clock = atBeijing(10, 0, 0);
-		double.deliverUserInput(OWNER, { session: MAIN });
+		await double.deliverUserInput(OWNER, { session: MAIN });
 		deliverEdge(double, MAIN, "round_start");
 		deliverTurnEndingAt(double, MAIN, atBeijing(10, 5, 0));
 		clock = atBeijing(10, 6, 0);
@@ -881,7 +881,7 @@ describe("an invalid time reading is reported without stopping anything (P15)", 
 		// there is a reading to keep. The afternoon hour is the data's own off-peak window, so the amounts
 		// below are the tier's own off-peak price rather than its peak multiple.
 		clock = atBeijing(13, 0, 0);
-		double.deliverUserInput(OWNER, { session: MAIN });
+		await double.deliverUserInput(OWNER, { session: MAIN });
 		deliverEdge(double, MAIN, "round_start");
 		deliverTurnEndingAt(double, MAIN, atBeijing(13, 5, 0));
 		clock = atBeijing(13, 6, 0);
@@ -890,7 +890,7 @@ describe("an invalid time reading is reported without stopping anything (P15)", 
 		// The clock answers something that is not an instant at all when the submission it timestamps
 		// arrives.
 		clock = Number.NaN;
-		const inputFeedback = double.deliverUserInput(OWNER, { session: MAIN }).feedback;
+		const inputFeedback = (await double.deliverUserInput(OWNER, { session: MAIN })).feedback;
 		expect(inputFeedback).toHaveLength(1);
 		expect(inputFeedback[0]?.level).toBe("error");
 		expect(inputFeedback[0]?.message).toContain("主会话时间采集失败");
@@ -929,7 +929,7 @@ describe("an invalid time reading is reported without stopping anything (P15)", 
 		const { runtime, double } = await bindAccounting(freshRoot());
 
 		clock = atBeijing(10, 0, 0);
-		const inputFeedback = double.deliverUserInput(OWNER, { session: MAIN }).feedback;
+		const inputFeedback = (await double.deliverUserInput(OWNER, { session: MAIN })).feedback;
 		deliverEdge(double, MAIN, "round_start");
 		double.deliverTurn(startedAt(MAIN, atBeijing(10, 0, 5)), { owner: OWNER });
 		clock = atBeijing(10, 30, 0);
@@ -977,7 +977,7 @@ describe("an older document keeps its data and gains the time beside it (P22, P2
 		// off-peak price.
 		double.deliverSession(OWNER, { session: FORK });
 		clock = atBeijing(13, 0, 0);
-		double.deliverUserInput(OWNER, { session: FORK });
+		await double.deliverUserInput(OWNER, { session: FORK });
 		deliverEdge(double, FORK, "round_start");
 		deliverTurnEndingAt(double, FORK, atBeijing(13, 5, 0));
 		clock = atBeijing(13, 6, 0);
@@ -1128,7 +1128,7 @@ describe("the whole-document rules are unchanged by an optional time fact (P36)"
 		// A submission and a whole Turn in the data's off-peak afternoon window: input 13:00, a Turn
 		// settling at 13:05, the Round ending after it.
 		clock = atBeijing(13, 0, 0);
-		double.deliverUserInput(OWNER, { session: MAIN });
+		await double.deliverUserInput(OWNER, { session: MAIN });
 		deliverEdge(double, MAIN, "round_start");
 		deliverTurnEndingAt(double, MAIN, atBeijing(13, 5, 0));
 		clock = atBeijing(13, 6, 0);
@@ -1186,7 +1186,7 @@ describe("the whole-document rules are unchanged by an optional time fact (P36)"
 		// A submission and a whole Round with real consumption follow. The time is not a reason to write
 		// anything: the file is byte for byte what it was, and no record was created beside it.
 		clock = atBeijing(10, 0, 0);
-		double.deliverUserInput(OWNER, { session: MAIN });
+		await double.deliverUserInput(OWNER, { session: MAIN });
 		deliverEdge(double, MAIN, "round_start");
 		deliverTurnEndingAt(double, MAIN, atBeijing(10, 5, 0));
 		clock = atBeijing(10, 6, 0);
@@ -1258,7 +1258,7 @@ describe("the whole-document rules are unchanged by an optional time fact (P36)"
 		// Turn goes out inside the data's off-peak afternoon window.
 		double.deliverSession(OWNER, { session: FORK });
 		clock = atBeijing(13, 0, 0);
-		double.deliverUserInput(OWNER, { session: FORK });
+		await double.deliverUserInput(OWNER, { session: FORK });
 		deliverEdge(double, FORK, "round_start");
 		deliverTurnEndingAt(double, FORK, atBeijing(13, 5, 0));
 		clock = atBeijing(13, 6, 0);
@@ -1280,7 +1280,7 @@ describe("every outcome of a Turn ends the session's span (P8, P14)", () => {
 		const { runtime, double } = await bindAccounting(freshRoot());
 
 		clock = atBeijing(13, 0, 0);
-		double.deliverUserInput(OWNER, { session: MAIN });
+		await double.deliverUserInput(OWNER, { session: MAIN });
 		deliverEdge(double, MAIN, "round_start");
 
 		// A request that failed: the harness settled its response at 13:05 with the reading it could still
@@ -1320,7 +1320,7 @@ describe("every outcome of a Turn ends the session's span (P8, P14)", () => {
 		const { runtime, double, file } = await bindAccounting(freshRoot(), broken);
 
 		clock = atBeijing(13, 0, 0);
-		double.deliverUserInput(OWNER, { session: MAIN });
+		await double.deliverUserInput(OWNER, { session: MAIN });
 		deliverEdge(double, MAIN, "round_start");
 		double.deliverTurn(startedAt(MAIN, atBeijing(13, 4, 0)), { owner: OWNER });
 		double.deliverTurn(settled(MAIN, atBeijing(13, 5, 0), [USAGE]), { owner: OWNER });

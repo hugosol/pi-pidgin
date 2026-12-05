@@ -60,6 +60,7 @@ const FRAMEWORK_SEMANTICS = {
 	sessionObservationRead: "session-observation-read",
 	sessionObservationSnapshot: "session-observation-snapshot",
 	sessionRecordCommit: "session-record-commit",
+	sessionForkSource: "session-fork-source",
 } as const;
 
 type DeliveryKind =
@@ -151,6 +152,7 @@ interface ImplementationScan {
 	readonly events: SubscriptionEventScan[];
 	readonly unknownEvents: readonly { readonly kind: string; readonly origin: SourceLocation }[];
 	initialize: boolean;
+	inputReadiness: boolean;
 	cleanup: boolean;
 	tools: boolean;
 }
@@ -375,6 +377,7 @@ function analyzeSelectedDemand(
 		prompts: definition?.prompts === true,
 		marker: definition?.marker === true,
 		initialize: implementation.initialize,
+		inputReadiness: implementation.inputReadiness,
 		cleanup: implementation.cleanup,
 		tools: implementation.tools,
 		commands: planCommands,
@@ -394,7 +397,8 @@ function analyzeSelectedDemand(
 		switch (declaration) {
 			case "prompts": return definitionPromptOrigin === undefined ? baselineOrigin : [definitionPromptOrigin];
 			case "marker": return definitionMarkerOrigin === undefined ? baselineOrigin : [definitionMarkerOrigin];
-			case "initialize": return implementationSlotOrigins(collector.analysis, implementation, "initialize", baselineOrigin);
+			case "initialize":
+			case "inputReadiness": return implementationSlotOrigins(collector.analysis, implementation, declaration, baselineOrigin);
 			case "cleanup": return implementationSlotOrigins(collector.analysis, implementation, "cleanup", baselineOrigin);
 			case "commands": return planCommands.length > 0 ? planCommands.map(command => command.origin) : baselineOrigin;
 			case "tools": return implementation.views.flatMap(view => view.tools.map(tool => tool.origin));
@@ -796,6 +800,7 @@ function collectImplementations(analysis: AuthoringSourceAnalysis): Implementati
 		events,
 		unknownEvents,
 		initialize: views.some(view => view.initialize !== undefined),
+		inputReadiness: views.some(view => view.inputReadiness !== undefined),
 		cleanup: views.some(view => view.cleanup !== undefined),
 		tools: views.some(view => view.tools.length > 0),
 	};
@@ -1392,7 +1397,7 @@ function unsupportedContextMember(value: string): string | undefined {
 	const base = value.slice(0, separator);
 	const member = value.slice(separator + 1);
 	const allowed = base === "context" ? ["config", "session", "modelPrices", "providerAccess"]
-		: base === "context.session" || base === "session" ? ["observations", "recordCommit"]
+		: base === "context.session" || base === "session" ? ["observations", "recordCommit", "forkSource"]
 		: base === "context.session.observations" || base === "session.observations" ? ["read", "snapshot"]
 		: undefined;
 	return allowed !== undefined && !allowed.includes(member) ? value : undefined;
@@ -1452,6 +1457,11 @@ function recordTrackedPath(
 	}
 	if (path.startsWith("context.session.observations.snapshot")) {
 		recordObservationRead(collector, FRAMEWORK_SEMANTICS.sessionObservationSnapshot, origin, role, "context.session.observations.snapshot");
+		return;
+	}
+	if (path.startsWith("context.session.forkSource")) {
+		addFrameworkUse(collector, FRAMEWORK_SEMANTICS.sessionForkSource, "optional", origin, role, path);
+		addContract(collector, { id: "port:forkSource", requirement: "optional", origins: [origin], paths: [[...role.chain, path]] });
 		return;
 	}
 	if (path.startsWith("context.session.recordCommit")) {
@@ -1648,7 +1658,6 @@ function frameworkTypeRoot(collector: DemandCollector, type: ts.Type): string | 
 		case "CloseOutWait": return "closeOut";
 		case "CatalogPriceSource": return "modelPrices";
 		case "ProviderAccess": return "providerAccess";
-		case "CanAcceptInput": return "canAcceptInput";
 		case "SubagentIntegration": return "subagents";
 		default:
 			return name.endsWith("Delivery") ? "deliveryBody" : undefined;
@@ -1685,6 +1694,11 @@ function recordCanonicalPath(
 	}
 	if (path.startsWith("context.session.observations.snapshot")) {
 		recordObservationRead(collector, FRAMEWORK_SEMANTICS.sessionObservationSnapshot, origin, role, path);
+		return;
+	}
+	if (path === "context.session.forkSource" || path === "session.forkSource") {
+		addFrameworkUse(collector, FRAMEWORK_SEMANTICS.sessionForkSource, "optional", origin, role, path);
+		addContract(collector, { id: "port:forkSource", requirement: "optional", origins: [origin], paths: [[...role.chain, path]] });
 		return;
 	}
 	if (path === "context.session.recordCommit" || path === "session.recordCommit") {
@@ -1821,12 +1835,12 @@ function implementationOrigin(implementation: ImplementationScan): SourceLocatio
 function implementationSlotOrigins(
 	analysis: AuthoringSourceAnalysis,
 	implementation: ImplementationScan,
-	slot: "initialize" | "cleanup",
+	slot: "initialize" | "inputReadiness" | "cleanup",
 	fallback: readonly SourceLocation[],
 ): SourceLocation[] {
 	const originList: SourceLocation[] = [];
 	for (const view of implementation.views) {
-		const handler = slot === "initialize" ? view.initialize : view.cleanup;
+		const handler = view[slot];
 		if (handler !== undefined) originList.push(toLocation(analysis.location(handler)));
 	}
 	return originList.length === 0 ? [...fallback] : originList;
