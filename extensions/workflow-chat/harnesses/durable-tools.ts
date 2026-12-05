@@ -1,30 +1,15 @@
 import type { Context } from "@earendil-works/chord/context";
-import type { JsonValue } from "@earendil-works/chord/json";
-import type * as PiDurable from "@earendil-works/pi-durable";
-import type { JsonObject, ToolExecutionApi, ToolRegistration } from "@earendil-works/pi-durable";
-import type { ToolDeclaration, ToolParameterSchema } from "../../../framework/interface/tool";
-import { CHIEF_TOOLS } from "../chief-chat/shared-logic/tools";
+import type { ToolExecutionApi } from "@earendil-works/pi-durable";
+import type { DurableToolBridge } from "../../../adapters/pi-durable";
+import { defineImplementation } from "../../../framework/interface";
+import type { ToolExecutionDelivery, ToolExecutionResult, ToolParameterSchema } from "../../../framework/interface/tool";
+import { CHIEF_DEFINITIONS_TOOL as definition, CHIEF_READ_REPORT_TOOL as readReport, CHIEF_DELEGATE_TOOL as delegation } from "../chief-chat/shared-logic/tools";
 import { CHIEF_REPORT_TOOL, CHIEF_RESEND_REPORT_TOOL, isReportBody } from "../common/chief-report";
-import { MANAGER_TOOLS } from "../manager-chat/shared-logic/tools";
-import { fault, invalid, only, record, text } from "./state";
-import type { FileBinding, FileOutput, HostOperation } from "./wire";
+import { RUN_TOOL as run, RUN_ACTIONS } from "../manager-chat/shared-logic/tools";
+import { fault, invalid, only, record, text } from "../durable/state";
+import type { FileBinding, FileOutput, HostOperation, JsonObject, JsonValue } from "../durable/wire";
 
-export type DurableSDK = typeof PiDurable;
 export type ToolCall = { api: ToolExecutionApi; context: Context };
-type Declaration = Pick<ToolDeclaration<never>, "name" | "description" | "parameters">;
-
-const sourceTools = [...CHIEF_TOOLS, ...MANAGER_TOOLS, CHIEF_REPORT_TOOL, CHIEF_RESEND_REPORT_TOOL];
-
-function source(name: string): Declaration {
-	const item = sourceTools.find(tool => tool.name === name);
-	if (!item) throw new Error(`Missing workflow declaration: ${name}`);
-	return { name: item.name, description: item.description, parameters: structuredClone(item.parameters) };
-}
-
-const definition = source("chief_definitions");
-const readReport = source("chief_read_report");
-const delegation = source("chief_delegate");
-const run = source("run");
 export type RunAction = { action: "status" }
 	| { action: "dispatch"; nodes: string[]; zoneIds: Record<string, string> }
 	| { action: "complete" | "fail"; nodeId: string; reason: string }
@@ -119,55 +104,71 @@ function parseBody(input: unknown): HostOperation<"reportChief">["body"] {
 	return input.body;
 }
 
-function asObject(schema: ToolParameterSchema): Extract<ToolParameterSchema, { type: "object" }> {
-	if (!("type" in schema) || schema.type !== "object") throw new Error("Expected an object schema.");
-	return schema;
-}
+type ObjectSchema = Extract<ToolParameterSchema, { type: "object" }>;
+const delegateParameters = delegation.parameters as ObjectSchema;
+const runParameters: ToolParameterSchema = { anyOf: [
+	RUN_ACTIONS.dispatch, RUN_ACTIONS.status,
+	{ ...RUN_ACTIONS.finish, properties: { ...RUN_ACTIONS.finish.properties, summary: { type: "string" } } },
+	RUN_ACTIONS.complete, RUN_ACTIONS.fail,
+] };
 
-const delegateParameters = asObject(delegation.parameters);
-const runVariants = "anyOf" in run.parameters ? run.parameters.anyOf : [];
-const runParameters = { anyOf: runVariants.flatMap(schema => {
-	const variant = asObject(schema);
-	const action = variant.properties.action;
-	if (!("type" in action) || action.type !== "string") return [];
-	const name = action.enum?.[0];
-	if (name === "finish") return [{ ...variant, properties: { ...variant.properties, summary: { type: "string" as const } } }];
-	return name === "status" || name === "dispatch" || name === "complete" || name === "fail" ? [variant] : [];
-}) };
-
-export function roleTools(sdk: DurableSDK, control: {
+type Control = {
 	definitions: (value: HostOperation<"chiefDefinitions">, call: ToolCall) => Promise<JsonValue>;
 	readReport: (id: string, call: ToolCall) => Promise<JsonValue>;
 	delegate: (value: HostOperation<"planBot">, call: ToolCall) => Promise<JsonValue>;
 	run: (value: RunAction, call: ToolCall) => Promise<JsonValue>;
 	report: (value: HostOperation<"reportChief">["body"], call: ToolCall) => Promise<JsonValue>;
 	resend: (id: string, call: ToolCall) => Promise<JsonValue>;
-}) {
-	function bind<I>(declaration: Declaration, parse: (value: unknown) => I, invoke: (value: I, call: ToolCall) => Promise<JsonValue>): ToolRegistration {
-		return sdk.defineTool({
-			name: declaration.name,
-			description: declaration.description,
-			parameters: declaration.parameters,
-			executionMode: "sequential",
-			callers: ["model"],
-			async execute(args, api, context) {
-				try {
-					return { output: [{ type: "text", text: JSON.stringify(await invoke(parse(args), { api, context })) }] };
-				} catch (error) {
-					return { isError: true, output: [{ type: "text", text: JSON.stringify(fault(error, "The workflow action could not be verified. Do not retry an uncertain external effect.")) }] };
-				}
-			},
-		});
+};
+
+export function roleTools(control: Control) {
+	const calls = new WeakMap<ToolExecutionDelivery, ToolCall>();
+	const executeTool: DurableToolBridge = async (execute, params, delivery, api, context) => {
+		calls.set(delivery, { api, context });
+		try {
+			return await execute(params, delivery);
+		} finally {
+			calls.delete(delivery);
+		}
+	};
+
+	async function invoke<I>(args: unknown, delivery: ToolExecutionDelivery, parse: (value: unknown) => I,
+		operation: (value: I, call: ToolCall) => Promise<JsonValue>): Promise<ToolExecutionResult> {
+		const call = calls.get(delivery);
+		if (call === undefined) throw new Error("Missing native workflow tool call");
+		try {
+			return { content: [{ type: "text", text: JSON.stringify(await operation(parse(args), call)) }] };
+		} catch (error) {
+			return { isError: true, content: [{ type: "text", text: JSON.stringify(fault(error, "The workflow action could not be verified. Do not retry an uncertain external effect.")) }] };
+		}
 	}
 	return {
-		chief: [
-			bind(definition, parseDefinitions, control.definitions),
-			bind(readReport, parseId, control.readReport),
-			bind({ ...delegation, parameters: { ...delegateParameters, properties: { ...delegateParameters.properties,
+		executeTool,
+		chief: defineImplementation({ create: () => control, tools: [{
+			...definition,
+			execute: (state, args, delivery) => invoke(args, delivery, parseDefinitions, state.definitions),
+		}, {
+			...readReport,
+			execute: (state, args, delivery) => invoke(args, delivery, parseId, state.readReport),
+		}, {
+			...delegation,
+			parameters: { ...delegateParameters, properties: { ...delegateParameters.properties,
 				parameters: { type: "object", properties: {}, additionalProperties: true, description: "本次具名 JSON 参数，与 materials 文件绑定分开。" },
-			} } }, parseDelegation, control.delegate),
-		],
-		manager: [bind({ ...run, description: "查询或显式推进本次 Map。派发只接受请求；结果会主动发送到当前对话。", parameters: runParameters }, parseRun, control.run)],
-		reporter: [bind(source("chief_report"), parseBody, control.report), bind(source("chief_resend_report"), parseId, control.resend)],
+			} },
+			execute: (state, args, delivery) => invoke(args, delivery, parseDelegation, state.delegate),
+		}] }),
+		manager: defineImplementation({ create: () => control, tools: [{
+			...run,
+			description: "查询或显式推进本次 Map。派发只接受请求；结果会主动发送到当前对话。",
+			parameters: runParameters,
+			execute: (state, args, delivery) => invoke(args, delivery, parseRun, state.run),
+		}] }),
+		reporter: defineImplementation({ create: () => control, tools: [{
+			...CHIEF_REPORT_TOOL,
+			execute: (state, args, delivery) => invoke(args, delivery, parseBody, state.report),
+		}, {
+			...CHIEF_RESEND_REPORT_TOOL,
+			execute: (state, args, delivery) => invoke(args, delivery, parseId, state.resend),
+		}] }),
 	};
 }

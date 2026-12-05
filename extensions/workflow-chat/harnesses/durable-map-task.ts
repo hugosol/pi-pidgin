@@ -1,9 +1,9 @@
 import type { Context } from "@earendil-works/chord/context";
-import type { ConversationId, NextTaskState, SessionDocFamilyToken, SessionDocToken, Task, TaskRuntime, Tx } from "@earendil-works/pi-durable";
+import type { ConversationId, NextTaskState, SessionDocFamilyToken, SessionDocToken, Task, TaskId, TaskRuntime, Tx } from "@earendil-works/pi-durable";
 import { isDeepStrictEqual } from "node:util";
-import { assertInputs, fault, mergeExecution, refusal, type Directory, type IncomingReceipt, type Invocation, type InvocationOrigin, type Notice, type Parent } from "./state";
-import type { DurableSDK } from "./tools";
-import type { AgentConfig, Host, MapOrigin, MapPlan, MapResult } from "./wire";
+import type { DurableSDK } from "../../../adapters/pi-durable";
+import { assertInputs, fault, mergeExecution, refusal, type Directory, type IncomingReceipt, type Invocation, type InvocationOrigin, type Notice, type Parent } from "../durable/state";
+import type { AgentConfig, Host, MapOrigin, MapPlan, MapResult, WorkflowConversationId } from "../durable/wire";
 
 type WorkflowDocuments = {
 	directory: SessionDocToken<Directory>;
@@ -35,9 +35,9 @@ type Admission = { plan: MapPlan } & (
 export function mapEngine(sdk: DurableSDK, docs: WorkflowDocuments, host: Host, adapter: {
 	configureManager: (tx: Tx, conversationId: ConversationId, config: AgentConfig, origin: MapOrigin) => Promise<void>;
 	read: (callId: string, context: Context) => Promise<Invocation>;
-	publish: (conversationId: ConversationId, notice: Notice, context: Context) => Promise<void>;
-	reconcile: (conversationId: ConversationId, callId: string, signal?: AbortSignal) => Promise<void>;
-	recordFinish: (conversationId: ConversationId, callId: string, result: MapResult) => Promise<void>;
+	publish: (conversationId: WorkflowConversationId, notice: Notice, context: Context) => Promise<void>;
+	reconcile: (conversationId: WorkflowConversationId, callId: string, signal?: AbortSignal) => Promise<void>;
+	recordFinish: (conversationId: WorkflowConversationId, callId: string, result: MapResult) => Promise<void>;
 }) {
 	const signal = sdk.defineSignal({ name: "workflow.map.change", version: 1, schema: { type: "boolean" } as const });
 	const next = (turn: number): Next => ({ status: "running", checkpoint: { phase: "drive", turn: turn + 1 } });
@@ -47,7 +47,7 @@ export function mapEngine(sdk: DurableSDK, docs: WorkflowDocuments, host: Host, 
 	}
 
 	async function wake(tx: Tx, state: Pick<Invocation, "taskId" | "version">) {
-		const result = await tx.signal(state.taskId, signal, String(++state.version), true);
+		const result = await tx.signal(state.taskId as TaskId, signal, String(++state.version), true);
 		return result === "delivered" || result === "duplicate";
 	}
 
@@ -58,13 +58,13 @@ export function mapEngine(sdk: DurableSDK, docs: WorkflowDocuments, host: Host, 
 		const existing = document.value;
 		if (existing) {
 			if (existing.plan.planId !== plan.planId || !isDeepStrictEqual(existing.origin, origin)) return refusal("This Map identity is already in use.");
-			return { callId, conversationId: existing.conversationId };
+			return { callId, conversationId: existing.conversationId as ConversationId };
 		}
 		assertInputs(plan);
 		const directory = await tx.doc(docs.directory);
 		const taskId = await tx.createTask(task, { callId }, typeof owner === "number"
 			? { ownership: { kind: "conversation" }, conversationId: owner }
-			: { ownership: { kind: "task", taskId: owner.taskId } });
+			: { ownership: { kind: "task", taskId: owner.taskId as TaskId<MapResult> } });
 		const { id: conversationId } = await tx.createConversation({ ownership: { kind: "task", taskId } });
 		await adapter.configureManager(tx, conversationId, plan.manager, origin.kind);
 		document.value = {

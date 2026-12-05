@@ -9,7 +9,7 @@
     "test:dock": "bun scripts/omp-dock-tests.ts --parallel=4",
     "test:dock:serial": "bun scripts/omp-dock-tests.ts",
     "test:framework": "bun test tests/framework",
-    "build:durable-workflow": "bun build ./extensions/workflow-chat/durable/index.ts --target=node --format=esm",
+    "build:durable-workflow": "bun build ./entrypoints/pi-durable/workflow-chat.ts --target=node --format=esm",
     "test:codebase-tools": "bun test tests/codebase-tools",
     "test:pstack": "bun test tests/pstack",
     "pstack:setup": "bun pstack-suite/maintenance/cli.ts setup",

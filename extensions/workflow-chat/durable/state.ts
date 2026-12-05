@@ -1,5 +1,4 @@
-import type { ConversationId, JsonObject, TaskId } from "@earendil-works/pi-durable";
-import type { FileBinding, FileOutput, HostEvent, LaunchReceipt, MapLaunchReceipt, MapNode, MapOrigin, MapPlan, MapResult, NodeReportEvent, WorkflowInput } from "./wire";
+import type { FileBinding, FileOutput, HostEvent, JsonObject, LaunchReceipt, MapLaunchReceipt, MapNode, MapOrigin, MapPlan, MapResult, NodeReportEvent, WorkflowConversationId, WorkflowInput } from "./wire";
 
 export type Role = { kind: "chief" } | { kind: "manager"; callId: string; origin: MapOrigin };
 export type Parent = { callId: string; nodeId: string; attemptId: string };
@@ -17,10 +16,10 @@ export type NodeState = {
 export type Notice = { requestId: string } & ({ text: string } | { receipt: true });
 export type Invocation = {
 	callId: string;
-	taskId: TaskId<MapResult>;
+	taskId: number;
 	origin: InvocationOrigin;
 	plan: MapPlan;
-	conversationId: ConversationId;
+	conversationId: WorkflowConversationId;
 	registered: boolean;
 	version: number;
 	lifecycle: { status: "active" } | { status: "finished"; result: MapResult; recorded?: true } | { status: "cancelled"; reason: string };
@@ -33,7 +32,7 @@ export type Directory = {
 	launches: Record<string, MapLaunchReceipt>;
 	standaloneLaunchId?: string;
 };
-export type IncomingReceipt = { conversationId: ConversationId; event: HostEvent; disposition: "queued" | "retained" };
+export type IncomingReceipt = { conversationId: WorkflowConversationId; event: HostEvent; disposition: "queued" | "retained" };
 export type DirectAttempts = { attempts: Record<string, { planId: string; receipt?: LaunchReceipt }> };
 
 export class WorkflowFault extends Error {
@@ -146,7 +145,7 @@ export function completion(node: MapNode, state: NodeState): FileOutput[] {
 
 type NodeStatus = "pending" | "planning" | "accepted" | "launched" | "succeeded" | "failed" | "unknown" | "waiting-child" | "completed";
 export type InvocationView = {
-	callId: string; parentCallId?: string; mapTitle: string; conversationId: ConversationId; origin: MapOrigin;
+	callId: string; parentCallId?: string; mapTitle: string; conversationId: WorkflowConversationId; origin: MapOrigin;
 	status: Invocation["lifecycle"]["status"];
 	nodes: { nodeId: string; status: NodeStatus; attemptId?: string }[];
 };

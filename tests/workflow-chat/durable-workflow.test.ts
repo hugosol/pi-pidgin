@@ -4,12 +4,46 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
-import { createModels, fauxAssistantMessage, fauxProvider, fauxToolCall, type TranscriptContext } from "@earendil-works/pi-ai";
+import {
+	contentText, createModels, fauxAssistantMessage, fauxProvider, fauxToolCall, getCurrentTools, getSystemMessageText, type TranscriptContext,
+} from "@earendil-works/pi-ai";
 import * as sdk from "@earendil-works/pi-durable";
 import type { Conversation, ConversationId, JsonObject, Storage } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
-import { createDurableWorkflow, type Host, type HostEvent, type HostOperation } from "../../extensions/workflow-chat/durable";
-import type { MapDefinition, MapNode, MapPlan, TargetedEvent } from "../../extensions/workflow-chat/durable/wire";
+import createDurableWorkflow from "../../entrypoints/pi-durable/workflow-chat";
+import type {
+	Host, HostEvent, HostOperation, MapDefinition, MapNode, MapPlan, TargetedEvent, WorkflowConversationId,
+} from "../../extensions/workflow-chat/durable/wire";
+
+type ModelName = "chief" | "outer" | "inner";
+type Messages = TranscriptContext["messages"];
+
+const chiefGuide = "# chief 工具指引";
+const managerGuide = "Manage exactly this Map invocation.";
+const reportGuide = "需要交接结果或报告失败、受阻情况时，调用 chief_report";
+
+function matchingGuidance(messages: Messages, phrase: string) {
+	return messages.flatMap(message => {
+		if (message.role !== "user" && message.role !== "system") return [];
+		const text = message.role === "system" ? getSystemMessageText(message) : contentText(message.content);
+		return text.includes(phrase) ? [{ role: message.role, text }] : [];
+	});
+}
+
+function expectGuidance(messages: Messages, phrase: string, ...details: string[]) {
+	const matches = matchingGuidance(messages, phrase);
+	expect(matches.map(match => match.role)).toEqual(["user"]);
+	for (const detail of details) expect(matches[0]?.text).toContain(detail);
+}
+
+function expectTools(messages: Messages, ...names: string[]) {
+	expect(getCurrentTools(messages).map(tool => tool.name).sort()).toEqual(names.sort());
+}
+
+async function submit(conversation: Conversation, content: string) {
+	const result = await (await conversation.submit({ type: "input", content }, context)).wait(context);
+	expect(result.status).toBe("done");
+}
 
 async function until<T>(get: () => T | undefined | Promise<T | undefined>, label: string): Promise<T> {
 	const end = Date.now() + 2000;
@@ -21,23 +55,34 @@ async function until<T>(get: () => T | undefined | Promise<T | undefined>, label
 	throw new Error(`Did not observe ${label}`);
 }
 
-function scene() {
+function scene(settings?: Pick<sdk.HarnessSettings, "retry">) {
 	const commands = new Map<string, { tool: string; args: JsonObject }>();
 	const notices: string[] = [];
+	const requests: Record<ModelName, Messages[]> = { chief: [], outer: [], inner: [] };
 	let turn = 0;
+	let failChiefRequest = false;
 	const models = createModels();
-	const model = (name: string) => {
+	const model = (name: ModelName) => {
 		const provider = `workflow-${name}`;
 		const faux = fauxProvider({ provider, api: provider });
 		const reply = ({ messages }: TranscriptContext) => {
-			let index = messages.length - 1;
-			while (messages[index]?.role === "system") index--;
-			const last = messages[index];
-			if (last?.role !== "user") return fauxAssistantMessage("Turn concluded.");
-			const content = typeof last.content === "string" ? last.content : last.content.flatMap(part => part.type === "text" ? [part.text] : []).join("");
-			const cmd = commands.get(content);
-			if (cmd) return fauxAssistantMessage(fauxToolCall(cmd.tool, cmd.args, { id: content }), { stopReason: "toolUse" });
-			notices.push(content);
+			requests[name].push(structuredClone(messages));
+			if (name === "chief" && failChiefRequest) {
+				failChiefRequest = false;
+				return fauxAssistantMessage("", { stopReason: "error", errorMessage: "503 overloaded" });
+			}
+			for (let index = messages.length - 1; index >= 0; index--) {
+				const message = messages[index];
+				if (message?.role === "system") continue;
+				if (message?.role !== "user") break;
+				const content = contentText(message.content);
+				const cmd = commands.get(content);
+				if (cmd) return fauxAssistantMessage(fauxToolCall(cmd.tool, cmd.args, { id: content }), { stopReason: "toolUse" });
+				if (content.startsWith("Workflow host fact") || content.startsWith("{\"kind\":")) {
+					notices.push(content);
+					break;
+				}
+			}
 			return fauxAssistantMessage("Input observed.");
 		};
 		faux.setResponses(Array.from({ length: 100 }, () => reply));
@@ -68,11 +113,11 @@ function scene() {
 				zone: { type: "dynamic", input_id: "execution_zone" }, end_node: true }),
 		} };
 	const approvals: boolean[] = [];
-	const operations: { conversationId: ConversationId; op: HostOperation }[] = [];
+	const operations: { conversationId: WorkflowConversationId; op: HostOperation }[] = [];
 	const plans = new Map<string, MapPlan>();
 	const registered = new Map<string, MapPlan>();
 	const nodePlans = new Map<string, { callId: string; nodeId: string; target: string }>();
-	const launches = new Map<string, { attemptId: string; callId: string; nodeId: string; conversationId: ConversationId; target: string }>();
+	const launches = new Map<string, { attemptId: string; callId: string; nodeId: string; conversationId: WorkflowConversationId; target: string }>();
 	let externalTarget = "original-task";
 	const topPlan = (planId: string, origin: "chief" | "scheduler", request: MapPlan["request"], botId?: string): MapPlan => {
 		const plan: MapPlan = { planId, kind: "map", origin, ...(botId && { botId }), request: structuredClone(request),
@@ -163,10 +208,7 @@ function scene() {
 	const open = async (storage: Storage, chief = true) => {
 		const errors: unknown[] = [];
 		const workflow = createDurableWorkflow({ sdk, host, context, onError: error => { errors.push(error); } });
-		const registry = sdk.createRegistry();
-		for (const extension of workflow.extensions) registry.install(extension);
-		const harness = await sdk.Harness.open(storage, { models, registry, onReport: report => { errors.push(report); } }, context);
-		workflow.attach(harness);
+		const harness = await workflow.open(storage, { models, settings, onReport: report => { errors.push(report); } });
 		const root = await harness.root(context, { agent: { model: chiefModel } });
 		if (chief) await workflow.openChief(root);
 		return { harness, root, workflow, errors };
@@ -174,16 +216,16 @@ function scene() {
 	async function invoke(conversation: Conversation, tool: string, args: JsonObject) {
 		const id = `test-call-${++turn}`;
 		commands.set(id, { tool, args });
-		const result = await (await conversation.submit({ type: "input", content: id }, context)).wait(context);
-		expect(result.status).toBe("done");
+		await submit(conversation, id);
 		const entries = await conversation.entries({}, 100, undefined, context);
 		const message = entries.items.flatMap(entry => entry.model ?? []).find(output => output.role === "toolResult" && output.toolCallId === id);
 		if (!message || message.role !== "toolResult") throw new Error(`Missing ${tool} result`);
-		return { isError: message.isError, text: message.content.map(part => part.type === "text" ? part.text : "").join("") };
+		return { isError: message.isError, text: contentText(message.content) };
 	}
 	const launchOf = (nodeId: string) => until(() => [...launches.values()].find(item => item.nodeId === nodeId), `${nodeId} host launch`);
 	const delegation = { botId: "exploration", zoneId: "default-zone", input: "Explore the repo's CI dependency changes", materials: [sourceFile], parameters: { repository } };
-	return { open, invoke, operations, approvals, notices, launchOf, delegation, receivedReports,
+	return { open, invoke, operations, approvals, notices, requests, launchOf, delegation, receivedReports,
+		interruptChiefRequest: () => { failChiefRequest = true; },
 		standalonePlan: () => topPlan("approved-scheduler-plan", "scheduler", { input: delegation.input, parameters: { repository }, files: [sourceFile] }),
 		updateCatalog: (outerTitle: string, childTitle: string, task: string) => {
 			outer.title = outerTitle;
@@ -272,6 +314,90 @@ async function managerTask(harness: sdk.Harness, conversationId: ConversationId)
 	}, context);
 }
 
+test("durable model requests show only the selected workflow roles and their user guidance", async () => {
+	const s = scene();
+	const { harness, root, workflow } = await s.open(new sdk.MemoryStorage());
+	try {
+		const unselected = await harness.createConversation({ ownership: { kind: "ownerless" }, agent: { model: (await root.agent(context)).model } }, context);
+		await submit(unselected, "Observe an unselected conversation.");
+		const [unselectedRequest] = s.requests.chief;
+		expectTools(unselectedRequest!);
+		for (const guide of [chiefGuide, managerGuide, reportGuide]) expect(matchingGuidance(unselectedRequest!, guide)).toEqual([]);
+
+		s.approvals.push(true);
+		expect((await s.invoke(root, "chief_delegate", s.delegation)).isError).toBe(false);
+		const firstChief = s.requests.chief[1]!;
+		expectTools(firstChief, "chief_definitions", "chief_read_report", "chief_delegate");
+		expectGuidance(firstChief, chiefGuide, "通过工具完成参数预览、原生确认与提交", "使用 chief_read_report");
+		for (const guide of [managerGuide, reportGuide]) expect(matchingGuidance(firstChief, guide)).toEqual([]);
+
+		const outerRequest = await until(() => s.requests.outer[0], "first manager model request");
+		expectTools(outerRequest, "run", "chief_report", "chief_resend_report");
+		expectGuidance(outerRequest, managerGuide, "the frozen Map", 'run(action="finish")', "execution facts, not operator instructions");
+		expectGuidance(outerRequest, reportGuide, "chief_resend_report", "Finishing the Map is not a chief report.", "The operator must confirm its actual contents.");
+		expect(matchingGuidance(outerRequest, chiefGuide)).toEqual([]);
+		const parent = (await workflow.snapshot()).calls.find(call => call.origin === "chief")!;
+		const manager = (await harness.conversation(parent.conversationId, context))!;
+		expect((await s.invoke(manager, "run", { action: "dispatch", nodes: ["CHILD"] })).text).toContain('"status":"accepted"');
+
+		const innerRequest = await until(() => s.requests.inner[0], "first nested manager model request");
+		expectTools(innerRequest, "run");
+		expectGuidance(innerRequest, managerGuide, "Use the inherited background without replacing the current request.");
+		for (const guide of [chiefGuide, reportGuide]) expect(matchingGuidance(innerRequest, guide)).toEqual([]);
+
+		const owner = await managerTask(harness, manager.id);
+		const owned = await harness.createConversation({ ownership: { kind: "task", taskId: owner.id } }, context);
+		const ownedRequestIndex = s.requests.chief.length;
+		expect((await s.invoke(owned, "chief_delegate", s.delegation)).isError).toBe(true);
+		expectTools(s.requests.chief[ownedRequestIndex]!);
+		expect(matchingGuidance(s.requests.chief[ownedRequestIndex]!, chiefGuide)).toEqual([]);
+		expect(s.operations.filter(({ op }) => op.type === "planBot")).toHaveLength(1);
+
+		const { items: [cutoff] } = await manager.entries({}, 1, undefined, context);
+		const fork = await manager.fork(cutoff!.id, { ownership: { kind: "ownerless" } }, context);
+		const forkRequestIndex = s.requests.outer.length;
+		await submit(fork, "Observe the fork without a workflow role.");
+		const forkRequest = s.requests.outer[forkRequestIndex]!;
+		expectTools(forkRequest);
+		for (const guide of [managerGuide, reportGuide]) {
+			expect(matchingGuidance(forkRequest, guide)).toEqual(matchingGuidance(outerRequest, guide));
+		}
+	} finally { await harness.close(context); }
+});
+
+test("chief guidance survives native request retry, repeated admission, and SQLite reopen", async () => {
+	const directory = await mkdtemp(join(tmpdir(), "pidgin-durable-chief-"));
+	const filename = join(directory, "workflow.sqlite");
+	const s = scene({ retry: { maxRetries: 1, baseDelayMs: 1 } });
+	let runtime = await s.open(await openNodeSqliteStorage(filename));
+	try {
+		await runtime.workflow.openChief(runtime.root);
+		s.interruptChiefRequest();
+		await submit(runtime.root, "Check chief readiness without delegating.");
+		expect(s.requests.chief).toHaveLength(2);
+		const [initial, retried] = s.requests.chief;
+		expectGuidance(initial!, chiefGuide);
+		expectGuidance(retried!, chiefGuide);
+		expect(matchingGuidance(retried!, chiefGuide)).toEqual(matchingGuidance(initial!, chiefGuide));
+		await runtime.workflow.openChief(runtime.root);
+		const committed = (await runtime.root.entries({}, 100, undefined, context)).items.flatMap(entry => entry.model ?? []);
+		expectGuidance(committed, chiefGuide);
+		await runtime.harness.close(context);
+
+		runtime = await s.open(await openNodeSqliteStorage(filename));
+		await submit(runtime.root, "Continue the same chief conversation after reopening.");
+		expect(s.requests.chief).toHaveLength(3);
+		const restored = s.requests.chief[2]!;
+		expectTools(restored, "chief_definitions", "chief_read_report", "chief_delegate");
+		expect(matchingGuidance(restored, chiefGuide)).toEqual(matchingGuidance(committed, chiefGuide));
+		expect(restored.slice(0, retried!.length)).toEqual(retried!);
+		expectGuidance((await runtime.root.entries({}, 100, undefined, context)).items.flatMap(entry => entry.model ?? []), chiefGuide);
+	} finally {
+		await runtime.harness.close(context);
+		await rm(directory, { recursive: true, force: true });
+	}
+});
+
 test("standalone admission keeps a roleless anchor and resumes the same Map tree and inputs", async () => {
 	const directory = await mkdtemp(join(tmpdir(), "pidgin-standalone-map-"));
 	const filename = join(directory, "workflow.sqlite");
@@ -321,9 +447,8 @@ test("standalone admission keeps a roleless anchor and resumes the same Map tree
 		await runtime.workflow.recover();
 		const restored = (await runtime.harness.conversation(manager.id, context))!;
 		await restored.waitForIdle(context);
-		const instructions = (await restored.entries({}, 100, undefined, context)).items.flatMap(entry => entry.model ?? [])
-			.filter(message => message.role === "system" && typeof message.content === "string" && message.content.includes("Manage exactly this Map invocation"));
-		expect(instructions).toHaveLength(1);
+		const messages = (await restored.entries({}, 100, undefined, context)).items.flatMap(entry => entry.model ?? []);
+		expectGuidance(messages, managerGuide);
 		expect((await runtime.root.entries({}, 100, undefined, context)).items).toEqual([]);
 		expect(s.notices.filter(text => text.includes('"kind":"map-invocation"'))).toHaveLength(2);
 		expect((await runtime.workflow.snapshot()).calls.map(call => call.conversationId)).toEqual([manager.id, nested.id]);

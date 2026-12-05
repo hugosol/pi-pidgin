@@ -28,6 +28,14 @@ _Avoid_: installed-package flag, connection-in-progress state, agent activity st
 The configuration and optional shared TypeScript logic describing an extension independently of a particular harness.
 _Avoid_: harness-specific entrypoint, generated extension
 
+**Extension installation（扩展安装）**:
+Making an extension implementation available to a harness for selection. Installation alone establishes neither its selection for a particular session nor that session's role authority or framework activation State.
+_Avoid_: extension activation, session selection, role authorization
+
+**Session extension selection（会话扩展选择）**:
+The set of installed extensions selected to participate in one actual session. Selection is distinct from framework activation State; an ownership relationship or an inherited selection alone does not establish the session's business role authority.
+_Avoid_: extension installation, extension activation State, inherited role authority
+
 **Generated extension（生成扩展）**:
 A harness-targeted standalone extension produced from an extension definition by a potential future distribution tool, not an extension using the initial shared-source framework. A manually customized copy would be maintained independently of that definition.
 _Avoid_: shared-source framework consumer, synchronized source

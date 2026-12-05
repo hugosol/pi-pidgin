@@ -5,7 +5,7 @@ import { delegate } from "../delegation";
 
 type ChiefToolState = { readonly requests: WorkflowRequests };
 
-export const CHIEF_TOOLS: readonly ToolDeclaration<ChiefToolState>[] = [{
+export const CHIEF_DEFINITIONS_TOOL: ToolDeclaration<ChiefToolState> = {
 	name: "chief_definitions", label: "Chief definitions",
 	description: "只读查询 Bot 能力目录、Task/Map 定义及已登记 zone。",
 	parameters: { type: "object", properties: {
@@ -32,7 +32,9 @@ export const CHIEF_TOOLS: readonly ToolDeclaration<ChiefToolState>[] = [{
 		}
 		return workflowToolResult(await state.requests.get(delivery.sessionId, route, delivery.signal));
 	},
-}, {
+};
+
+export const CHIEF_READ_REPORT_TOOL: ToolDeclaration<ChiefToolState> = {
 	name: "chief_read_report", label: "Read chief report",
 	description: "按报告 ID 读取完整已保存结果和结构化成果地址；读取不代表用户验收。",
 	parameters: { type: "object", properties: {
@@ -46,7 +48,9 @@ export const CHIEF_TOOLS: readonly ToolDeclaration<ChiefToolState>[] = [{
 		}
 		return workflowToolResult(await state.requests.post(delivery.sessionId, `/api/chief/reports/${encodeURIComponent(params.id)}/view`, {}, delivery.signal));
 	},
-}, {
+};
+
+export const CHIEF_DELEGATE_TOOL: ToolDeclaration<ChiefToolState> = {
 	name: "chief_delegate", label: "Chief delegate",
 	description: "按 Bot 委派 Task 或 Map，经原生预览与确认后启动；返回启动结果，不等待业务完成。",
 	parameters: { type: "object", properties: {
@@ -62,4 +66,6 @@ export const CHIEF_TOOLS: readonly ToolDeclaration<ChiefToolState>[] = [{
 		}, required: ["id"], additionalProperties: false } },
 	}, required: ["botId", "zoneId", "input", "materials"], additionalProperties: false },
 	execute: (state, params, delivery) => delegate(state.requests, params, delivery),
-}];
+};
+
+export const CHIEF_TOOLS: readonly ToolDeclaration<ChiefToolState>[] = [CHIEF_DEFINITIONS_TOOL, CHIEF_READ_REPORT_TOOL, CHIEF_DELEGATE_TOOL];

@@ -1,6 +1,8 @@
-import type { JsonValue } from "@earendil-works/chord/json";
-import type { ConversationId, JsonObject } from "@earendil-works/pi-durable";
 import type { ChiefReport } from "../common/chief-report";
+
+export type WorkflowConversationId = number;
+export type JsonValue = null | boolean | number | string | JsonValue[] | JsonObject;
+export type JsonObject = { [key: string]: JsonValue };
 
 export type FileOutput = { id: string; path: string };
 export type FileBinding = FileOutput & { zoneId?: string };
@@ -36,7 +38,7 @@ type PlanBase = { planId: string; request: WorkflowInput; outputRule: OutputRule
 export type MapOrigin = "chief" | "scheduler" | "parent";
 export type MapPlan = PlanBase & { kind: "map"; origin: MapOrigin; botId?: string; map: MapDefinition; manager: AgentConfig; background?: string };
 export type BotPlan = MapPlan | (PlanBase & { kind: "task" | "script"; botId: string });
-export type MapLaunchReceipt = { launchId: string; callId: string; conversationId: ConversationId; anchorConversationId: ConversationId };
+export type MapLaunchReceipt = { launchId: string; callId: string; conversationId: WorkflowConversationId; anchorConversationId: WorkflowConversationId };
 type DelegationDecision = { confirmationId: string } & ({ approved: false } | { approved: true; plan: BotPlan });
 export type NodePlan = (MapPlan | (PlanBase & { kind: "chat" | "script" })) & { autoApproved: boolean; endNode: boolean };
 export type MapResult = { summary: string; outputs: FileOutput[] };
@@ -49,7 +51,7 @@ export type NodeReportEvent = ReportHeader & { attemptId: string; source: "node"
 type ChiefReportDocument = Omit<ChiefReport, "body"> & { body: Omit<ChiefReport["body"], "outputs"> & { outputs?: FileOutput[] } };
 export type ReportEvent = NodeReportEvent | (ReportHeader & { attemptId?: string; source: "chief"; report: ChiefReportDocument });
 export type HostEvent = ExecutionEvent | ReportEvent;
-export type TargetedEvent = { conversationId: ConversationId; event: HostEvent };
+export type TargetedEvent = { conversationId: WorkflowConversationId; event: HostEvent };
 
 type Operations = {
 	chiefDefinitions: [{ kind: "bots" | "tasks" | "maps" | "zones"; id?: string }, JsonValue];
@@ -71,4 +73,4 @@ type Operations = {
 export type HostOperation<K extends keyof Operations = keyof Operations> = {
 	[P in K]: { type: P } & Operations[P][0]
 }[K];
-export type Host = <K extends keyof Operations>(conversationId: ConversationId, operation: HostOperation<K>, signal?: AbortSignal) => Promise<Operations[K][1]>;
+export type Host = <K extends keyof Operations>(conversationId: WorkflowConversationId, operation: HostOperation<K>, signal?: AbortSignal) => Promise<Operations[K][1]>;

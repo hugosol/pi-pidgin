@@ -1,0 +1,180 @@
+import type { Context } from "@earendil-works/chord/context";
+import { copyJson } from "@earendil-works/chord/json";
+import type * as PiDurable from "@earendil-works/pi-durable";
+import type { AgentChange, AnyTask, ConversationId, Cursor, Extension, Harness, HarnessOptions, HookApi, Storage, ToolExecutionApi, ToolRegistration, Tx } from "@earendil-works/pi-durable";
+import { createContributionBinding } from "../../framework/behaviors/contributions";
+import { cleanupImplementation } from "../../framework/behaviors/lifecycle";
+import { findConfigFailure, getConfig } from "../../framework/core/config";
+import { findConfigurationViolations } from "../../framework/core/violations";
+import type { ExtensionAssembly, ExtensionDefinition } from "../../framework/interface";
+import type { ExtensionImplementation } from "../../framework/interface/details/implementation";
+import type { SessionCapability } from "../../framework/interface/session";
+import type { ToolExecutionDelivery, ToolExecutionResult } from "../../framework/interface/tool";
+import type { BoundTool } from "../../framework/runtime/port";
+
+export type DurableSDK = typeof PiDurable;
+export type DurableOpenOptions = Omit<HarnessOptions, "registry" | "conversationCreated">;
+export type DurableToolBridge = (
+	execute: (params: unknown, delivery: ToolExecutionDelivery) => ToolExecutionResult | Promise<ToolExecutionResult>,
+	params: unknown,
+	delivery: ToolExecutionDelivery,
+	api: ToolExecutionApi,
+	context: Context,
+) => ToolExecutionResult | Promise<ToolExecutionResult>;
+
+type BindingOptions = {
+	implementation?: ExtensionAssembly["implementation"];
+	tasks?: readonly AnyTask[];
+	executeTool?: DurableToolBridge;
+};
+
+function nativeTool(sdk: DurableSDK, tool: BoundTool, bridge?: DurableToolBridge): ToolRegistration {
+	return sdk.defineTool({
+		name: tool.name,
+		description: tool.description,
+		parameters: tool.parameters,
+		executionMode: "sequential",
+		callers: ["model"],
+		async execute(params, api, context) {
+			const delivery: ToolExecutionDelivery = {
+				sessionId: String(api.conversationId), callId: api.callId, signal: context.abortSignal,
+			};
+			const result = await (bridge === undefined ? tool.execute(params, delivery) : bridge(tool.execute, params, delivery, api, context));
+			return {
+				output: [...result.content],
+				...(result.isError === undefined ? {} : { isError: result.isError }),
+				...(result.details === undefined ? {} : { details: copyJson(result.details) }),
+			};
+		},
+	});
+}
+
+export function createPiDurableDeployment(sdk: DurableSDK, context: Context, {
+	baseExtensions = [], promptEntryKind = "framework.prompt", configBaseDir,
+}: { baseExtensions?: readonly Extension[]; promptEntryKind?: string; configBaseDir?: string } = {}) {
+	const extensions = new Map<string, Extension>();
+	const implementations = new Map<string, ExtensionImplementation>();
+	let harness: Harness;
+	let opening = false;
+	let delivering = false;
+
+
+	function bind(definition: ExtensionDefinition, { implementation, tasks, executeTool }: BindingOptions = {}): Extension {
+		if (opening) throw new Error("Install extensions before opening the Durable Harness");
+		if (findConfigurationViolations(definition).length > 0) throw new Error("Invalid durable extension definition");
+		if (definition.commands?.length || definition.marker || (definition.state !== undefined &&
+			(Object.keys(definition.state).some(key => key !== "inheritance") || definition.state.inheritance !== "none"))) {
+			throw new Error("The durable contribution adapter supports Tool/Prompt selection, not State, Command or Marker capabilities");
+		}
+		for (const field of ["commands", "subscriptions", "catalog", "initialize", "inputReadiness", "startup"]) {
+			if (implementation !== undefined && field in implementation.declaration) {
+				throw new Error(`The durable contribution adapter does not support ${field}`);
+			}
+		}
+		const configFailure = findConfigFailure(definition, { baseDir: configBaseDir });
+		if (configFailure !== undefined) throw new Error(configFailure);
+		const resolved = implementation?.({
+			config: definition.config === undefined ? {} : getConfig(definition),
+			get session(): SessionCapability {
+				throw new Error("The durable contribution adapter does not provide Session capability");
+			},
+		});
+		if (resolved !== undefined) implementations.set(definition.id, resolved);
+		const contributions = createContributionBinding(definition, resolved?.tools ?? [], () => delivering);
+		const tools: ToolRegistration[] = [];
+		contributions.registerTools({ registerTool: tool => { tools.push(nativeTool(sdk, tool, executeTool)); } });
+
+		function preparePrompt(api: HookApi, callContext: Context) {
+			return harness.commit(async tx => {
+				// A request belongs to an actual run, not to a Generation task lifetime. The first
+				// placed submission survives generation handovers, steering, and provider retries.
+				const { run } = await tx.doc(sdk.LiveDoc, api.conversationId);
+				if (run?.taskId !== api.taskId || run.inputs.length === 0) return undefined;
+				const runId = run.inputs[0];
+				const checkpoint = (await tx.task(api.taskId))?.state.checkpoint;
+				if (checkpoint === null || typeof checkpoint !== "object" || Array.isArray(checkpoint)
+					|| checkpoint.phase !== "request" || typeof checkpoint.cutoff !== "number") {
+					throw new Error("Durable generation cannot supply its request cutoff");
+				}
+				const contributed = new Set<string>();
+				let cursor: Cursor | undefined;
+				do {
+					const page = await tx.scanEntries({ conversationId: api.conversationId }, 100, cursor);
+					for (const entry of page.items) {
+						const data = entry.data;
+						if (entry.kind !== promptEntryKind || data === null || typeof data !== "object"
+							|| Array.isArray(data) || typeof data.identity !== "string") continue;
+						if (data.runId === runId && data.extensionId === definition.id) {
+							return entry.id > checkpoint.cutoff ? entry.model?.[0] : undefined;
+						}
+						contributed.add(data.identity);
+					}
+					cursor = page.next;
+				} while (cursor !== undefined);
+				// The native hook runs only for this request's selected extensions.
+				const contribution = contributions.planPrompt(contributed);
+				if (contribution === undefined) return undefined;
+				const message = { role: "user" as const, content: contribution.content, timestamp: api.now() };
+				await tx.appendEntry(api.conversationId, { kind: promptEntryKind,
+					data: { identity: contribution.identity, extensionId: definition.id, runId }, model: [message] });
+				return message;
+			}, callContext);
+		}
+
+		const extension = sdk.defineExtension({
+			name: definition.id,
+			tools,
+			tasks,
+			hooks: definition.prompts?.length ? [sdk.hook(sdk.GenerationTask, {
+				async beforeRequest(request, api, callContext) {
+					const message = await preparePrompt(api, callContext);
+					// This request was read at its cutoff. Add only our contribution; a fresh
+					// transcript read could pull queued work or another writer's entries forward.
+					return message === undefined ? undefined : { messages: [...request.messages, message] };
+				},
+			})] : [],
+		});
+		extensions.set(extension.name, extension);
+		return extension;
+	}
+
+	return {
+		bind,
+		select(tx: Tx, conversationId: ConversationId, selected: readonly Extension[], change: Omit<AgentChange, "extensions"> = {}) {
+			return sdk.configure(tx, conversationId, { ...change, extensions: [...baseExtensions, ...selected] });
+		},
+		async open(storage: Storage, options: DurableOpenOptions): Promise<Harness> {
+			if (opening) throw new Error("This Durable deployment already owns a Harness");
+			opening = true;
+			try {
+				const registry = sdk.createRegistry();
+				for (const extension of baseExtensions) registry.install(extension);
+				for (const extension of extensions.values()) registry.install(extension);
+				const { settings } = options;
+				harness = await sdk.Harness.open(storage, {
+					...options,
+					registry,
+					settings: typeof settings === "function" ? () => ({ ...settings(), extensions: [] }) : { ...settings, extensions: [] },
+					async conversationCreated(tx, record) {
+						if (record.parent === undefined && record.owner === undefined) return;
+						// AgentDoc has already copied the parent's selection. Preserve unrelated
+						// extensions but never inherit a selection owned by this deployment.
+						const agent = await tx.doc(sdk.AgentDoc, record.id);
+						const selection = agent.extensions;
+						if (Array.isArray(selection)) agent.extensions = selection.filter(name => !extensions.has(name));
+						else if (selection?.add !== undefined) selection.add = selection.add.filter(name => !extensions.has(name));
+					},
+				}, context);
+			} catch (error) {
+				opening = false;
+				throw error;
+			}
+			delivering = true;
+			harness.subscribeClose(() => {
+				delivering = false;
+				for (const [id, implementation] of implementations) cleanupImplementation(id, implementation, message => console.error(message));
+			});
+			return harness;
+		},
+	};
+}
