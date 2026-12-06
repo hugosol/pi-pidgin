@@ -16,6 +16,14 @@ _Avoid_: Map definition, node dispatch
 The execution definition selected for one Map invocation. Each nested invocation selects its own definition when it begins; later definition changes do not alter an invocation already created.
 _Avoid_: Entire-run configuration snapshot, runtime state
 
+**Named parameter**:
+A structured or text input value identified by name within one Map invocation. The value admitted with the invocation is fixed, regardless of where it came from.
+_Avoid_: Named file input, free-form request
+
+**Parameter mapping**:
+An explicit assignment of one whole named parameter to one input name on a node. Multiple mappings can assign the same source value to different nodes.
+_Avoid_: Implicit inheritance, field extraction
+
 **Node dispatch**:
 One assignment of a node's work within a Map invocation. A node dispatch may execute leaf work or manage a child Map invocation.
 _Avoid_: Map invocation, node definition

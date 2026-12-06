@@ -195,6 +195,42 @@ test("scheduler admission freezes its approved Map and preserves its identity ac
 	} finally { await s.close(); }
 });
 
+test("scheduler resolves only each node's mapped parameter values after reopening", async () => {
+	const resolved = new Map<string, unknown>();
+	const s = await scene({}, Date.now, {
+		async resolveNode(input) {
+			resolved.set(input.parent.nodeId, input.parameters);
+			throw new Error("Stop at node input resolution");
+		},
+	}, false);
+	try {
+		const mapped = { approval: "auto" as const, target: { botId: "worker" }, outputs: [] };
+		const input = {
+			launchId: "named-parameters", map: "parameter-sources.json", request: "Unchanged request",
+			parameters: { source: { owner: "original", depth: 1 }, unrelated: "not mapped" },
+			definition: { limit: 1, outputs: [], nodes: {
+				first: { ...mapped, parameterBindings: { request: "source" } },
+				second: { ...mapped, parameterBindings: { seed: "source" } },
+				unmapped: mapped,
+				missing: { ...mapped, parameterBindings: { required: "optional" } },
+			} },
+		};
+		const receipt = await s.runtime.openMap(input);
+		expect(await s.runtime.openMap(structuredClone(input))).toEqual(receipt);
+		input.parameters.source.owner = "edited";
+		await s.reopen();
+		await expect(s.runtime.openMap(input)).rejects.toThrow("different input");
+		for (const nodeId of ["first", "second", "unmapped", "missing"]) {
+			await s.invoke(receipt.conversationId as sdk.ConversationId, "run", { action: "dispatch", nodeId }, true);
+		}
+		expect([...resolved]).toEqual([
+			["first", { request: { owner: "original", depth: 1 } }],
+			["second", { seed: { owner: "original", depth: 1 } }],
+			["unmapped", undefined],
+		]);
+	} finally { await s.close(); }
+});
+
 test("scheduler root receives nested external-node results without a chief or delegated approval", async () => {
 	const definitions: Record<string, MapDefinition> = { "child.json": { limit: 1, outputs: ["result"], nodes: {
 		worker: { approval: "manual", target: { task: "original-task", suite: "original-suite" }, outputs: ["result"] },

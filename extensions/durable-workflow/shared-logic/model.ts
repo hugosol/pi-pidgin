@@ -7,6 +7,7 @@ type NodeFields = {
 	readonly request?: string;
 	readonly map?: string;
 	readonly target?: JsonObject;
+	readonly parameterBindings?: Readonly<Record<string, string>>;
 };
 
 export type NodeDefinition = NodeFields & { readonly outputs: readonly string[]; readonly dependsOn?: readonly string[] };
@@ -84,6 +85,7 @@ export type MapInvocation = {
 	taskId: number;
 	conversationId: number;
 	request: string;
+	parameters?: JsonObject;
 	nodes: Record<string, NodeDispatch>;
 	reports: WorkflowReport[];
 	checked: number;
@@ -162,10 +164,12 @@ export function validateDefinition(map: string, definition: unknown): asserts de
 	const availableOutputs = new Set<string>();
 	const dependencies = new Map<string, string[]>();
 	for (const [nodeId, node] of Object.entries(nodes)) {
-		if (!name(nodeId) || !record(node) || !only(node, ["map", "target", "approval", "outputs", "request", "dependsOn"])
+		if (!name(nodeId) || !record(node) || !only(node, ["map", "target", "approval", "outputs", "request", "dependsOn", "parameterBindings"])
 			|| (node.approval !== "auto" && node.approval !== "manual") || (node.request !== undefined && !text(node.request))
 			|| (node.map !== undefined && (!name(node.map) || node.target !== undefined))
-			|| (node.target !== undefined && !record(node.target))) throw new Error(`Invalid node definition: ${map}/${nodeId}`);
+			|| (node.target !== undefined && !record(node.target))
+			|| (node.parameterBindings !== undefined && (node.target === undefined || !record(node.parameterBindings)
+				|| !Object.entries(node.parameterBindings).every(([id, source]) => text(id) && text(source))))) throw new Error(`Invalid node definition: ${map}/${nodeId}`);
 		const { outputs, dependsOn } = node;
 		checkNames(outputs, `${map}/${nodeId} outputs`);
 		for (const id of outputs) availableOutputs.add(id);

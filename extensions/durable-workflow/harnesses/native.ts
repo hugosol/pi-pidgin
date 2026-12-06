@@ -20,6 +20,7 @@ export type ResolveNodeInput = {
 	target: JsonObject;
 	request: string;
 	dependencies: { nodeId: string; outputs: OutputBinding[] }[];
+	parameters?: JsonObject;
 	zoneId?: string;
 };
 export type ResolvedNode = { kind: "map"; map: string; zoneId?: string; cwd?: string } | { kind: "external"; input: JsonObject };
@@ -56,6 +57,7 @@ export type OpenMapInput = {
 	map: string;
 	definition: MapDefinition;
 	request: string;
+	parameters?: JsonObject;
 	instructions?: string;
 	thinkingLevel?: Extract<MapInvocation["origin"], { kind: "scheduler" }>["thinkingLevel"];
 };
@@ -87,7 +89,7 @@ type WorkflowData = WorkflowSnapshot & {
 	chiefReports: Record<string, true>;
 };
 type NodeOwner = { ref: ParentNode; parent: MapInvocation; node: NodeDispatch; definition: NodeDefinition };
-type Invocation = Pick<MapInvocation, "map" | "definition" | "request" | "origin">;
+type Invocation = Pick<MapInvocation, "map" | "definition" | "request" | "origin" | "parameters">;
 
 function errorMessage(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
@@ -179,6 +181,20 @@ function requireGrant(state: Readonly<WorkflowData>, tool: ApprovalOperation["to
 
 function dependenciesOf(parent: MapInvocation, node: NodeDefinition) {
 	return (node.dependsOn ?? []).map(nodeId => ({ nodeId, outputs: parent.nodes[nodeId].outputs }));
+}
+
+function parametersForNode(call: MapInvocation, node: NodeDefinition): JsonObject | undefined {
+	if (node.parameterBindings === undefined) return undefined;
+	const ids = Object.keys(node.parameterBindings);
+	if (ids.length === 0) return undefined;
+	const parameters: JsonObject = Object.create(null);
+	for (const id of ids) {
+		const source = node.parameterBindings[id];
+		const value = call.parameters === undefined ? undefined : own(call.parameters, source);
+		if (value === undefined) return refuse(`Missing Map parameter ${source} for input ${id}`);
+		parameters[id] = value;
+	}
+	return parameters;
 }
 
 function nodeRequest(parent: MapInvocation, nodeId: string, node: NodeDefinition) {
@@ -449,8 +465,9 @@ export function createNativeWorkflow(sdk: DurableSDK, context: Context, options:
 			else if (definition.target !== undefined) {
 				if (!resolveNode) return refuse("No original node resolver configured");
 				try {
+					const parameters = parametersForNode(call, definition);
 					target = await resolveNode({ parent, map: call.map, target: definition.target, request, dependencies: dependenciesOf(call, definition),
-						...(zoneId === undefined ? {} : { zoneId }) });
+						...(zoneId === undefined ? {} : { zoneId }), ...(parameters === undefined ? {} : { parameters }) });
 					if (!record(target) || (target.kind === "map"
 						? !text(target.map) || (target.zoneId !== undefined && !text(target.zoneId)) || (target.cwd !== undefined && !text(target.cwd))
 						: target.kind !== "external" || !record(target.input))) {
@@ -771,9 +788,12 @@ export function createNativeWorkflow(sdk: DurableSDK, context: Context, options:
 			}
 			const definition = copyJson(input.definition, { omitUndefinedProperties: true });
 			validateDefinition(map, definition);
+			const parameters = input.parameters === undefined ? undefined : copyJson(input.parameters);
+			if (parameters !== undefined && !record(parameters)) throw new TypeError("Expected a Map parameter object");
 			const origin: MapInvocation["origin"] = { kind: "scheduler", launchId,
 				...(instructions === undefined ? {} : { instructions }), ...(thinkingLevel === undefined ? {} : { thinkingLevel }) };
-			const invocation: Invocation = { map, definition, request, origin };
+			const invocation: Invocation = { map, definition, request, origin,
+				...(parameters === undefined || Object.keys(parameters).length === 0 ? {} : { parameters }) };
 			const runtime = activeHarness();
 			const anchor = await runtime.root(context, { agent: { model: fixed.model, extensions: [] } });
 			return runtime.commit(async tx => {
@@ -782,7 +802,8 @@ export function createNativeWorkflow(sdk: DurableSDK, context: Context, options:
 				const existing = own(state.launches, launchId);
 				if (existing) {
 					const call = state.calls[existing.callId];
-					if (!sameConfig(invocation, { map: call.map, definition: call.definition, request: call.request, origin: call.origin })) {
+					if (!sameConfig(invocation, { map: call.map, definition: call.definition, request: call.request, origin: call.origin,
+						...(call.parameters === undefined ? {} : { parameters: call.parameters }) })) {
 						return refuse("Scheduler launch identity already has different input");
 					}
 					return copyJson(existing) as MapLaunchReceipt;
