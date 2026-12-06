@@ -14,32 +14,51 @@ import type { BoundTool } from "../../framework/runtime/port";
 
 export type DurableSDK = typeof PiDurable;
 export type DurableOpenOptions = Omit<HarnessOptions, "registry" | "conversationCreated">;
+type DurableToolResult = (ToolExecutionResult & { readonly kind?: never }) | (PiDurable.ToolPark & { readonly content?: never });
+
 export type DurableToolBridge = (
 	execute: (params: unknown, delivery: ToolExecutionDelivery) => ToolExecutionResult | Promise<ToolExecutionResult>,
 	params: unknown,
 	delivery: ToolExecutionDelivery,
 	api: ToolExecutionApi,
 	context: Context,
-) => ToolExecutionResult | Promise<ToolExecutionResult>;
+) => DurableToolResult | Promise<DurableToolResult>;
 
 type BindingOptions = {
 	implementation?: ExtensionAssembly["implementation"];
 	tasks?: readonly AnyTask[];
 	executeTool?: DurableToolBridge;
+	hooks?: Extension["hooks"];
+	replay?: ToolRegistration["replay"];
+	prepareTool?: (name: string, params: unknown) => void;
+	cancelTool?: (name: string, params: unknown, api: ToolExecutionApi, context: Context) => Promise<void>;
 };
 
-function nativeTool(sdk: DurableSDK, tool: BoundTool, bridge?: DurableToolBridge): ToolRegistration {
+function nativeTool(sdk: DurableSDK, tool: BoundTool, { executeTool, replay, prepareTool, cancelTool }: BindingOptions): ToolRegistration {
 	return sdk.defineTool({
 		name: tool.name,
 		description: tool.description,
 		parameters: tool.parameters,
 		executionMode: "sequential",
 		callers: ["model"],
+		...(replay === undefined ? {} : { replay }),
+		...(prepareTool === undefined ? {} : {
+			prepareArguments(args: unknown) {
+				prepareTool(tool.name, args);
+				return args;
+			},
+		}),
+		...(cancelTool === undefined ? {} : {
+			cancel(params: unknown, api: ToolExecutionApi, context: Context) {
+				return cancelTool(tool.name, params, api, context);
+			},
+		}),
 		async execute(params, api, context) {
 			const delivery: ToolExecutionDelivery = {
 				sessionId: String(api.conversationId), callId: api.callId, signal: context.abortSignal,
 			};
-			const result = await (bridge === undefined ? tool.execute(params, delivery) : bridge(tool.execute, params, delivery, api, context));
+			const result: DurableToolResult = await (executeTool === undefined ? tool.execute(params, delivery) : executeTool(tool.execute, params, delivery, api, context));
+			if (result.kind !== undefined) return result;
 			return {
 				output: [...result.content],
 				...(result.isError === undefined ? {} : { isError: result.isError }),
@@ -59,7 +78,8 @@ export function createPiDurableDeployment(sdk: DurableSDK, context: Context, {
 	let delivering = false;
 
 
-	function bind(definition: ExtensionDefinition, { implementation, tasks, executeTool }: BindingOptions = {}): Extension {
+	function bind(definition: ExtensionDefinition, options: BindingOptions = {}): Extension {
+		const { implementation, tasks, hooks = [] } = options;
 		if (opening) throw new Error("Install extensions before opening the Durable Harness");
 		if (findConfigurationViolations(definition).length > 0) throw new Error("Invalid durable extension definition");
 		if (definition.commands?.length || definition.marker || (definition.state !== undefined &&
@@ -82,7 +102,7 @@ export function createPiDurableDeployment(sdk: DurableSDK, context: Context, {
 		if (resolved !== undefined) implementations.set(definition.id, resolved);
 		const contributions = createContributionBinding(definition, resolved?.tools ?? [], () => delivering);
 		const tools: ToolRegistration[] = [];
-		contributions.registerTools({ registerTool: tool => { tools.push(nativeTool(sdk, tool, executeTool)); } });
+		contributions.registerTools({ registerTool: tool => { tools.push(nativeTool(sdk, tool, options)); } });
 
 		function preparePrompt(api: HookApi, callContext: Context) {
 			return harness.commit(async tx => {
@@ -132,7 +152,7 @@ export function createPiDurableDeployment(sdk: DurableSDK, context: Context, {
 					// transcript read could pull queued work or another writer's entries forward.
 					return message === undefined ? undefined : { messages: [...request.messages, message] };
 				},
-			})] : [],
+			}), ...hooks] : hooks,
 		});
 		extensions.set(extension.name, extension);
 		return extension;

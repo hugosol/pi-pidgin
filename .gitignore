@@ -4,16 +4,7 @@ node_modules/
 .cache/
 framework/.runtime/
 # Disposable workflow acceptance evidence is retained locally, not shipped.
-/.scratch/workflow-file-handoff/evidence/
-/.scratch/workflow-nesting/evidence/
-/.scratch/chief-bot/evidence/
-/.scratch/rust-script-bots/evidence/
-/.scratch/pi-version-acceptance/
-/.scratch/omp-version-acceptance/evidence/
-/.scratch/node-result-approval/evidence/
-/.scratch/pi-suite/evidence/
-/.scratch/pstack-omp-suite/evidence/
-/.scratch/rust-script-bots/evidence/
+/.scratch
 /pstack-suite/mapping.html
 /.scratch/pstack-maintenance/evidence/
 /pstack-suite/models.local.json

@@ -1,0 +1,85 @@
+import type { ToolDeclaration } from "../../../framework/interface/tool";
+
+export type ChiefDefinitionsArguments = { kind: "bots" | "tasks" | "maps" | "zones"; id?: string };
+export type ChiefDelegateArguments = {
+	botId: string;
+	zoneId: string;
+	input: string;
+	materials: { id: string; zoneId: string; path: string }[];
+	managerTaskId?: string;
+	output_rule?: { id: string }[];
+};
+
+type ChiefToolContract = Pick<ToolDeclaration<never>, "name" | "label" | "description" | "parameters">;
+
+export const chiefToolContracts = {
+	definitions: {
+		name: "chief_definitions", label: "Chief definitions",
+		description: "只读查询 Bot 能力目录、Task/Map 定义及已登记 zone。",
+		parameters: { type: "object", properties: {
+			kind: { type: "string", enum: ["bots", "tasks", "maps", "zones"], description: "bots 查询能力；tasks/maps 核对实际目标；zones 查询执行位置。" },
+			id: { type: "string", description: "Task ID 或包含 .json 的完整 Map 文件名；省略时列目录。" },
+		}, required: ["kind"], additionalProperties: false },
+	},
+	readReport: {
+		name: "chief_read_report", label: "Read chief report",
+		description: "按报告 ID 读取完整已保存结果和结构化成果地址；读取不代表用户验收。",
+		parameters: { type: "object", properties: {
+			id: { type: "string", description: "已保存报告的身份。" },
+		}, required: ["id"], additionalProperties: false },
+	},
+	delegate: {
+		name: "chief_delegate", label: "Chief delegate",
+		description: "按 Bot 委派 Task 或 Map，经原生预览与确认后启动；返回启动结果，不等待业务完成。",
+		parameters: { type: "object", properties: {
+			botId: { type: "string", description: "实际 Bot ID，不是 Task ID 或 Map 文件名。" },
+			zoneId: { type: "string", description: "Task 或 Map 管理者的执行位置，不覆盖子图内部节点。" },
+			input: { type: "string", description: "本次完整业务要求，吸收用户最新修正，不是固定 Task 职能。" },
+			materials: { type: "array", description: "本次材料；无材料时传空数组。Map 输入 ID 对应 map_input_rule.files；路径相对于显式材料 zone。", items: { type: "object", properties: {
+				id: { type: "string", description: "唯一材料 ID。" }, zoneId: { type: "string", description: "材料所属登记 zone ID。" }, path: { type: "string", description: "该 zone 中的文件路径。" },
+			}, required: ["id", "zoneId", "path"], additionalProperties: false } },
+			managerTaskId: { type: "string", description: "Map 型调用的管理者 Task；Task 型调用不使用。" },
+			output_rule: { type: "array", description: "本次委派要求的文件 ID，不是 Bot 的文字输出摘要。Map 只能选取公开输出 ID；省略表示不要求文件。", items: { type: "object", properties: {
+				id: { type: "string", description: "本次要求的输出 ID。" },
+			}, required: ["id"], additionalProperties: false } },
+		}, required: ["botId", "zoneId", "input", "materials"], additionalProperties: false },
+	},
+} as const satisfies Record<string, ChiefToolContract>;
+
+export const chiefArgumentErrors = {
+	definitions: "需要 kind=bots/tasks/maps/zones；仅 tasks/maps 可提供非空字符串 id，不接受额外字段。",
+	readReport: "只接受非空字符串 id。",
+	delegate: "需要非空 botId、zoneId、input 与 materials:[{id,zoneId,path}]；可选 output_rule:[{id}]，Map 还须 managerTaskId。不得提供身份、预览 ID、批准字段或额外参数。",
+};
+
+function record(value: unknown): value is Record<string, unknown> {
+	return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function text(value: unknown): value is string {
+	return typeof value === "string" && value.trim().length > 0;
+}
+
+export function isChiefDefinitionsArguments(params: unknown): params is ChiefDefinitionsArguments {
+	if (!record(params) || Object.keys(params).some(key => key !== "kind" && key !== "id")) return false;
+	const { kind } = params;
+	return (kind === "bots" || kind === "tasks" || kind === "maps" || kind === "zones")
+		&& (!("id" in params) || ((kind === "tasks" || kind === "maps") && text(params.id)));
+}
+
+export function isChiefReadReportArguments(params: unknown): params is { id: string } {
+	return record(params) && Object.keys(params).every(key => key === "id") && text(params.id);
+}
+
+const delegateKeys = ["botId", "zoneId", "input", "materials", "managerTaskId", "output_rule"];
+const materialKeys = ["id", "zoneId", "path"];
+
+export function isChiefDelegateArguments(params: unknown): params is ChiefDelegateArguments {
+	return record(params) && Object.keys(params).every(key => delegateKeys.includes(key))
+		&& text(params.botId) && text(params.zoneId) && text(params.input) && Array.isArray(params.materials)
+		&& params.materials.every(material => record(material) && Object.keys(material).every(key => materialKeys.includes(key))
+			&& text(material.id) && text(material.zoneId) && text(material.path))
+		&& (!("managerTaskId" in params) || text(params.managerTaskId))
+		&& (!("output_rule" in params) || (Array.isArray(params.output_rule)
+			&& params.output_rule.every(rule => record(rule) && Object.keys(rule).length === 1 && text(rule.id))));
+}

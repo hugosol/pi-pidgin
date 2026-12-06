@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { ToolExecutionDelivery } from "../../../../framework/interface/tool";
 import type { WorkflowRequests, WorkflowResponse } from "../../common/requests";
 import { workflowToolResult } from "../../common/tool-result";
+import { chiefArgumentErrors, isChiefDelegateArguments } from "../../common/chief-tool-contract";
 
 function record(value: unknown): value is Record<string, unknown> {
 	return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -44,13 +45,9 @@ function formatBusinessInputs(input: Record<string, unknown>): string {
 
 /** The backend owns target resolution, one-use preview identity and commit-time revalidation. */
 export async function delegate(requests: WorkflowRequests, params: unknown, delivery: ToolExecutionDelivery) {
-	const invalid = () => workflowToolResult({ isError: true, body: { code: "invalid-parameters", message: "需要非空 botId、zoneId、input 与 materials:[{id,zoneId,path}]；可选 output_rule:[{id}]，Map 还须 managerTaskId。不得提供身份、预览 ID、批准字段或额外参数。" } });
-	if (!record(params) || Object.keys(params).some(key => !["botId", "zoneId", "input", "materials", "managerTaskId", "output_rule"].includes(key))
-		|| !text(params.botId) || !text(params.zoneId) || !text(params.input) || !Array.isArray(params.materials)
-		|| params.materials.some(material => !record(material) || Object.keys(material).some(key => !["id", "zoneId", "path"].includes(key)) || !text(material.id) || !text(material.zoneId) || !text(material.path))
-		|| ("managerTaskId" in params && !text(params.managerTaskId))
-		|| ("output_rule" in params && (!Array.isArray(params.output_rule)
-			|| params.output_rule.some(rule => !record(rule) || Object.keys(rule).length !== 1 || !text(rule.id))))) return invalid();
+	if (!isChiefDelegateArguments(params)) {
+		return workflowToolResult({ isError: true, body: { code: "invalid-parameters", message: chiefArgumentErrors.delegate } });
+	}
 	// Snapshot before the first await: neither caller mutation nor a second call can
 	// substitute this operation's inputs while its resolved preview awaits approval.
 	const { output_rule: outputRule, ...input }: Record<string, unknown> = JSON.parse(JSON.stringify(params));
