@@ -1,4 +1,4 @@
-import type { Context } from "@earendil-works/chord/context";
+import { awaitWithContext, type Context } from "@earendil-works/chord/context";
 import { copyJson } from "@earendil-works/chord/json";
 import type { Conversation, ConversationId, Extension, Harness, HookApi, Storage, TaskId, TaskOptions, ToolExecutionApi, ToolHooks, ToolPark, Tx } from "@earendil-works/pi-durable";
 import { createPiDurableDeployment } from "../../../adapters/pi-durable";
@@ -23,8 +23,11 @@ export type ResolveNodeInput = {
 	parameters?: JsonObject;
 	zoneId?: string;
 };
-export type ResolvedNode = { kind: "map"; map: string; zoneId?: string; cwd?: string } | { kind: "external"; input: JsonObject };
+export type ResolvedNode = { kind: "map"; map: string; zoneId?: string; cwd?: string }
+	| { kind: "external"; input: JsonObject } | { kind: "script"; input: JsonObject };
 export type LaunchNodeInput = { parent: ParentNode; input: JsonObject; request: string; expectedOutputs: readonly string[] };
+export type ScriptLaunchReceipt = { pid: number };
+export type ScriptResult = ReportArguments;
 export type ExternalNodeReport = ReportArguments & { reportId: string };
 type ApprovalSource = NodeDefinition["approval"];
 type LaunchReceipt = { chatId: string };
@@ -43,6 +46,8 @@ export type NativeWorkflowOptions = {
 	readonly loadMap: (name: string) => Promise<MapDefinition>;
 	readonly resolveNode?: (input: ResolveNodeInput) => Promise<ResolvedNode>;
 	readonly launchNode?: (input: LaunchNodeInput) => Promise<LaunchReceipt>;
+	readonly launchScript?: (input: LaunchNodeInput) => Promise<ScriptLaunchReceipt>;
+	readonly awaitScript?: (input: { parent: ParentNode }) => Promise<ScriptResult>;
 	readonly chiefDefinitions?: (args: ChiefDefinitionsArguments) => Promise<unknown>;
 	readonly prepareDelegation?: (args: ChiefDelegateArguments) => Promise<ChiefDelegationPlan>;
 	readonly authorizeChief?: () => Promise<void>;
@@ -237,7 +242,7 @@ export function createNativeWorkflow(sdk: DurableSDK, context: Context, options:
 	}
 	if (!record(options.model) || !text(options.model.provider) || !text(options.model.modelId)) throw new Error("Expected a workflow model provider and model ID");
 	const fixed = { version: 3 as const, model: { provider: options.model.provider, modelId: options.model.modelId }, baseExtensions: base.map(extension => extension.name) };
-	const { loadMap, resolveNode, launchNode, chiefDefinitions, prepareDelegation, authorizeChief, launchTask, readChiefReport } = options;
+	const { loadMap, resolveNode, launchNode, launchScript, awaitScript, chiefDefinitions, prepareDelegation, authorizeChief, launchTask, readChiefReport } = options;
 	const changed = sdk.defineSignal({ name: "durable-workflow.reports", version: 1, schema: { type: "boolean" } });
 	const answer = sdk.defineSignal({ name: "durable-workflow.approval", version: 1, schema: { type: "boolean" } });
 	const ended = sdk.defineSignal({ name: "durable-workflow.ended", version: 1, schema: { type: "boolean" } });
@@ -264,6 +269,59 @@ export function createNativeWorkflow(sdk: DurableSDK, context: Context, options:
 					if (externalOwner(state, chatId)) return { status: "terminal", outcome: { status: "failed", error: { message: "Chat already owns an external dispatch" } } };
 					state.calls[parent.callId].nodes[parent.nodeId].execution = { kind: "external", chatId };
 					return { status: "terminal", outcome: { status: "completed", result: { chatId } } };
+				}, callContext);
+			},
+		},
+		abort: (_task, runtime, callContext) => runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), callContext),
+	});
+	const scriptDelivery = sdk.defineTask<ParentNode, { phase: "deliver" }, null>({
+		name: "durable-workflow.script-delivery", version: 1, initial: () => ({ phase: "deliver" }),
+		phases: {
+			async deliver({ input: parent }, runtime, callContext) {
+				const reportId = `script-result:${parent.attemptId}`;
+				let args: ExternalNodeReport;
+				try {
+					if (!awaitScript) return refuse("No Script Bot result adapter configured");
+					const receipt = await awaitWithContext(awaitScript({ parent }), callContext);
+					if (!record(receipt)) return refuse("Invalid Script Bot result");
+					args = parseExternalReport({ ...receipt, reportId });
+				} catch (error) {
+					if (runtime.signal.aborted) throw error;
+					args = { reportId, body: `Script result was not confirmed: ${errorMessage(error)}`, canComplete: false, outputs: [] };
+				}
+				await runtime.commit(async tx => {
+					const state = await tx.doc(document);
+					const call = state.calls[parent.callId];
+					await report(tx, state, { ref: parent, parent: call, node: call.nodes[parent.nodeId], definition: call.definition.nodes[parent.nodeId] }, args);
+					return { status: "terminal", outcome: { status: "completed", result: null } };
+				}, callContext);
+			},
+		},
+		abort: (_task, runtime, callContext) => runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), callContext),
+	});
+	const scriptLaunch = sdk.defineTask<LaunchNodeInput, { phase: "start" }, ScriptLaunchReceipt>({
+		name: "durable-workflow.script-launch", version: 1, initial: () => ({ phase: "start" }),
+		phases: {
+			async start(task, runtime, callContext) {
+				const { parent } = task.input;
+				let pid: number;
+				try {
+					if (!launchScript) return refuse("No Script Bot launcher configured");
+					// On replay the host must return the receipt for this attempt without starting another process.
+					const receipt = await awaitWithContext(launchScript(task.input), callContext);
+					if (!record(receipt) || !Number.isSafeInteger(receipt.pid) || receipt.pid <= 0) return refuse("Expected a positive Script Bot PID");
+					pid = receipt.pid;
+				} catch (error) {
+					if (runtime.signal.aborted) throw error;
+					await runtime.commit(() => ({ status: "terminal", outcome: { status: "failed", error: { message: `Script startup was not confirmed: ${errorMessage(error)}` } } }), callContext);
+					return;
+				}
+				await runtime.commit(async tx => {
+					const call = (await tx.doc(document)).calls[parent.callId];
+					call.nodes[parent.nodeId].execution = { kind: "script", pid };
+					// Delivery starts only after the PID and the task that awaits it are committed together.
+					await tx.createTask(scriptDelivery, parent, { ownership: { kind: "task", taskId: call.taskId as TaskId } });
+					return { status: "terminal", outcome: { status: "completed", result: { pid } } };
 				}, callContext);
 			},
 		},
@@ -470,7 +528,7 @@ export function createNativeWorkflow(sdk: DurableSDK, context: Context, options:
 						...(zoneId === undefined ? {} : { zoneId }), ...(parameters === undefined ? {} : { parameters }) });
 					if (!record(target) || (target.kind === "map"
 						? !text(target.map) || (target.zoneId !== undefined && !text(target.zoneId)) || (target.cwd !== undefined && !text(target.cwd))
-						: target.kind !== "external" || !record(target.input))) {
+						: (target.kind !== "external" && target.kind !== "script") || !record(target.input))) {
 						return refuse("Original node resolver returned an invalid target");
 					}
 				} catch (error) {
@@ -478,16 +536,16 @@ export function createNativeWorkflow(sdk: DurableSDK, context: Context, options:
 				}
 			}
 			let invocation: Invocation | undefined;
-			let launch: LaunchNodeInput | undefined;
 			if (target?.kind === "map") {
 				const child = await loadDefinition(target.map);
 				if (definition.outputs.some(output => !child.outputs.includes(output))) return refuse(`Child Map does not declare the outputs of ${call.map}/${nodeId}`);
 				const childZone = target.zoneId ?? zoneId;
 				invocation = { map: target.map, definition: child, request: definition.request ?? child.request ?? nodeRequest(call, nodeId, definition),
 					origin: { kind: "parent", parent, ...(childZone === undefined ? {} : { zoneId: childZone }) } };
-			} else if (target?.kind === "external") {
-				if (!launchNode) return refuse("No external node launcher configured");
-				launch = { parent, input: target.input, request, expectedOutputs: definition.outputs };
+			} else if (target?.kind === "external" && !launchNode) return refuse("No external node launcher configured");
+			else if (target?.kind === "script") {
+				if (definition.approval !== "auto") return refuse("Script Bots require automatic approval");
+				if (!launchScript || !awaitScript) return refuse("No Script Bot launch and result adapter configured");
 			}
 			node = await api.commit(async tx => {
 				const state = await tx.doc(document);
@@ -497,9 +555,10 @@ export function createNativeWorkflow(sdk: DurableSDK, context: Context, options:
 				const owner: TaskOptions = { ownership: { kind: "task", taskId: current.taskId as TaskId } };
 				let taskId: TaskId;
 				let execution: NodeDispatch["execution"];
-				if (launch) {
-					taskId = await tx.createTask(externalLaunch, launch, owner);
-					execution = { kind: "external" };
+				if (target?.kind === "external" || target?.kind === "script") {
+					const launch = { parent, input: target.input, request, expectedOutputs: definition.outputs };
+					taskId = target.kind === "script" ? await tx.createTask(scriptLaunch, launch, owner) : await tx.createTask(externalLaunch, launch, owner);
+					execution = { kind: target.kind };
 				} else {
 					const child = await spawn(tx, state, attemptId, owner, { parent, ...(invocation === undefined ? {} : { invocation }) }, target?.kind === "map" ? target : undefined);
 					taskId = child.taskId;
@@ -511,6 +570,12 @@ export function createNativeWorkflow(sdk: DurableSDK, context: Context, options:
 			}, callContext);
 		}
 		if (node.execution.kind === "native") return { attemptId, conversationId: node.execution.conversationId };
+		if (node.execution.kind === "script") {
+			if (node.execution.pid !== undefined) return { attemptId, pid: node.execution.pid };
+			const { state: { outcome } } = await api.waitForTask(node.taskId as TaskId<ScriptLaunchReceipt>, callContext);
+			if (outcome.status !== "completed") return refuse(outcome.error?.message ?? `Script Bot launch ${outcome.status}`);
+			return { attemptId, pid: outcome.result.pid };
+		}
 		if (node.execution.chatId !== undefined) return { attemptId, chatId: node.execution.chatId };
 		const { state: { outcome } } = await api.waitForTask(node.taskId as TaskId<LaunchReceipt>, callContext);
 		if (outcome.status !== "completed") return refuse(outcome.error?.message ?? `External node launch ${outcome.status}`);
@@ -570,14 +635,14 @@ export function createNativeWorkflow(sdk: DurableSDK, context: Context, options:
 		const { reportId } = args;
 		const previous = parent.reports.find(report => report.id === reportId);
 		if (previous) {
-			if (previous.attemptId !== ref.attemptId || (node.execution.kind === "external"
+			if (previous.attemptId !== ref.attemptId || (node.execution.kind !== "native"
 				&& (previous.body !== args.body || previous.canComplete !== args.canComplete || !sameConfig(previous.outputs, args.outputs)))) {
 				return refuse("Report ID already belongs to a different submission");
 			}
 			return { saved: true, reportId };
 		}
 		if (parent.status !== "active" || node.decision === "completed") return refuse("Node execution is not active");
-		let files = args.outputs;
+		let { body, canComplete, outputs: files } = args;
 		const childCallId = node.execution.kind === "native" ? node.execution.childCallId : undefined;
 		if (childCallId !== undefined) {
 			if (files.length) return refuse("Child output override is forbidden");
@@ -590,12 +655,19 @@ export function createNativeWorkflow(sdk: DurableSDK, context: Context, options:
 				});
 			}
 		}
-		checkOutputs(files, definition.outputs, false);
+		if (node.execution.kind === "script") {
+			try { checkOutputs(files, definition.outputs, canComplete); }
+			catch (error) {
+				body = `Script result was not confirmed: ${errorMessage(error)}`;
+				canComplete = false;
+				files = [];
+			}
+			if (canComplete) node.approved = "auto";
+		} else checkOutputs(files, definition.outputs, false);
 		if (parent.waiter) await tx.signal(parent.waiter.taskId as TaskId, changed, parent.waiter.key, true);
 		if (files.length) node.outputs = mergeOutputs(node.outputs, files);
 		node.latestReportIndex = parent.reports.length;
-		parent.reports.push({ id: reportId, attemptId: node.attemptId, nodeId: ref.nodeId,
-			body: args.body, canComplete: args.canComplete, outputs: files });
+		parent.reports.push({ id: reportId, attemptId: node.attemptId, nodeId: ref.nodeId, body, canComplete, outputs: files });
 		return { saved: true, reportId };
 	}
 
@@ -751,7 +823,7 @@ export function createNativeWorkflow(sdk: DurableSDK, context: Context, options:
 	const hook = sdk.hook(sdk.ToolTask, { beforeTool, afterTool });
 	const binding = { executeTool: bridge, replay: "safe" as const,
 		prepareTool(name: string, args: unknown) { parseWorkflowCommand(name, args); } };
-	const chiefExtension = deployment.bind(tools.chief.definition, { ...binding, implementation: tools.chief.implementation, hooks: [hook], tasks: [lifetime, externalLaunch] });
+	const chiefExtension = deployment.bind(tools.chief.definition, { ...binding, implementation: tools.chief.implementation, hooks: [hook], tasks: [lifetime, externalLaunch, scriptLaunch, scriptDelivery] });
 	const managerExtension = deployment.bind(tools.manager.definition, { ...binding, implementation: tools.manager.implementation, cancelTool });
 	const nodeExtension = deployment.bind(tools.node.definition, { ...binding, implementation: tools.node.implementation, hooks: [hook] });
 

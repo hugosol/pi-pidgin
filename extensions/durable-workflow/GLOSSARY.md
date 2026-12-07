@@ -28,9 +28,25 @@ _Avoid_: Implicit inheritance, field extraction
 One assignment of a node's work within a Map invocation. A node dispatch may execute leaf work or manage a child Map invocation.
 _Avoid_: Map invocation, node definition
 
+**Dispatch hold**:
+A restriction on new node dispatches within one Map invocation after a failed or unconfirmed startup. It does not stop previously started work or prevent its reports from being submitted or consumed.
+_Avoid_: Map pause, cancellation
+
 **Dispatch slot**:
-One unit of a Map invocation's dispatch capacity. A slot is released once, when the manager consumes a new ready report for that dispatch.
+One unit of a Map invocation's dispatch capacity. A slot is released once, when the first valid ready report for that dispatch is recorded. Report consumption is separate.
 _Avoid_: Task, running model request
+
+**Dispatch limit**:
+An optional maximum on occupied dispatch slots, fixed by the frozen definition for one Map invocation. With no limit, capacity does not restrict which otherwise eligible nodes can be dispatched.
+_Avoid_: Model concurrency, host process limit
+
+**Report submission**:
+A node execution's report recorded against the dispatch that produced it. Its presence does not establish that the manager has consumed it.
+_Avoid_: Report consumption, result approval
+
+**Report notification**:
+An advisory notice to a Map manager that a submitted report is available. Receiving the notice does not consume the report or change the dispatch slot.
+_Avoid_: Report submission, report consumption
 
 **Report consumption**:
 The manager's receipt of a newly submitted report. It does not approve the work or complete the node.
@@ -39,6 +55,10 @@ _Avoid_: Report submission, completion
 **Approval request**:
 A request for the operator’s decision on one specific chief delegation or node dispatch approval. Reopening the request does not create a new decision; an existing decision applies only to that operation.
 _Avoid_: Report consumption, node completion
+
+**End node handoff**:
+The transfer to the operator of an independent Chat started by a Map's end node. The Map can finish without waiting for that Chat's work to complete.
+_Avoid_: Report submission, node completion, Chat exit
 
 **Public output**:
 A named file binding a finished Map makes available to its parent. A nested node reports these bindings without replacing them.

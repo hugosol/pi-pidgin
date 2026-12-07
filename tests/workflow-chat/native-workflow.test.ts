@@ -7,7 +7,7 @@ import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
 import { contentText, createModels, fauxAssistantMessage, fauxProvider, fauxToolCall, getCurrentTools, type TranscriptContext } from "@earendil-works/pi-ai";
 import * as sdk from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
-import { createNativeWorkflow, type ChiefDelegateArguments, type MapDefinition, type NativeWorkflow, type NativeWorkflowOptions } from "../../entrypoints/pi-durable/durable-workflow";
+import { createNativeWorkflow, type ChiefDelegateArguments, type MapDefinition, type NativeWorkflow, type NativeWorkflowOptions, type ResolvedNode, type ScriptResult } from "../../entrypoints/pi-durable/durable-workflow";
 
 type Maps = Readonly<Record<string, MapDefinition>>;
 type Reply = { callId: string; conversationId: sdk.ConversationId; attemptId: string; chatId?: string; reportId: string; approved: boolean; approvalSource: string; occupied: number; reason: string; outputs: { id: string; path: string }[]; reports: { id: string; body: string; canComplete: boolean }[] };
@@ -39,7 +39,7 @@ async function until<T>(get: () => T | undefined | Promise<T | undefined>, label
 	throw new Error(`Did not observe ${label}`);
 }
 
-type SceneAdapter = Pick<NativeWorkflowOptions, "resolveNode" | "launchNode" | "prepareDelegation" | "launchTask" | "chiefDefinitions" | "authorizeChief" | "readChiefReport">;
+type SceneAdapter = Pick<NativeWorkflowOptions, "resolveNode" | "launchNode" | "launchScript" | "awaitScript" | "prepareDelegation" | "launchTask" | "chiefDefinitions" | "authorizeChief" | "readChiefReport">;
 
 async function scene(definitions: Maps = maps, now = Date.now, adapter: SceneAdapter = {}, startChief = true) {
 	const directory = await mkdtemp(join(tmpdir(), "native-workflow-"));
@@ -228,6 +228,189 @@ test("scheduler resolves only each node's mapped parameter values after reopenin
 			["second", { seed: { owner: "original", depth: 1 } }],
 			["unmapped", undefined],
 		]);
+	} finally { await s.close(); }
+});
+
+const scriptMap: MapDefinition = { limit: 1, outputs: ["registered_zone"], nodes: {
+	W1: { approval: "auto", target: { bot: "github-clone" }, parameterBindings: { clone_request: "clone_request" }, outputs: ["cloned_repository"] },
+	W2: { approval: "auto", target: { bot: "register-zone" }, dependsOn: ["W1"], outputs: ["registered_zone"] },
+} };
+
+test("native Script Bots return their PID before delivery and hand readable W1 outputs to W2 after explicit completion", async () => {
+	const clone = Promise.withResolvers<void>();
+	const cloneWait = Promise.withResolvers<void>();
+	const launches: string[] = [];
+	const waits: string[] = [];
+	const results = new Map<string, Promise<ScriptResult>>();
+	const cloneRequest = { github_url: "https://github.com/example/project", parent_directory: "fixture-workspace" };
+	const s = await scene({}, Date.now, {
+		async resolveNode({ parent, parameters, dependencies }): Promise<ResolvedNode> {
+			if (parent.nodeId === "W1") return { kind: "script", input: { clone_request: parameters?.clone_request ?? null } };
+			return { kind: "script", input: { repository: dependencies[0]?.outputs[0]?.path ?? null } };
+		},
+		async launchScript({ parent, input, expectedOutputs }) {
+			launches.push(parent.attemptId);
+			if (parent.nodeId === "W1") {
+				expect(expectedOutputs).toEqual(["cloned_repository"]);
+				await writeFile(`${s.artifact}.clone-request.json`, JSON.stringify(input.clone_request));
+				results.set(parent.attemptId, clone.promise.then(async () => {
+					const request = JSON.parse(await readFile(`${s.artifact}.clone-request.json`, "utf8"));
+					const path = `${s.artifact}.cloned-repository.json`;
+					await writeFile(path, JSON.stringify({ path: `${request.parent_directory}/project`, url: request.github_url }));
+					return { body: "Repository cloned.", canComplete: true, outputs: [{ id: "cloned_repository", path }] };
+				}));
+				return { pid: 311 };
+			}
+			expect(expectedOutputs).toEqual(["registered_zone"]);
+			if (typeof input.repository !== "string") throw new Error("Missing repository material");
+			const repository = JSON.parse(await readFile(input.repository, "utf8"));
+			const path = `${s.artifact}.registered-zone.json`;
+			await writeFile(path, JSON.stringify({ id: "fixture-zone", cwd: repository.path }));
+			// The host can already have the result by the time it acknowledges launch.
+			results.set(parent.attemptId, Promise.resolve({ body: "Zone registered.", canComplete: true, outputs: [{ id: "registered_zone", path }] }));
+			return { pid: 322 };
+		},
+		async awaitScript({ parent }) {
+			waits.push(parent.attemptId);
+			const execution = (await s.runtime.snapshot()).calls[parent.callId]?.nodes[parent.nodeId]?.execution;
+			expect(execution).toEqual({ kind: "script", pid: parent.nodeId === "W1" ? 311 : 322 });
+			const result = results.get(parent.attemptId);
+			if (!result) throw new Error("Result requested before launch acknowledgement");
+			if (parent.nodeId === "W1") cloneWait.resolve();
+			return result;
+		},
+	}, false);
+	try {
+		const root = await s.runtime.openMap({ launchId: "github-scripts", map: "github-repository-exploration.json", definition: scriptMap,
+			request: "Explore the repository.", parameters: { clone_request: cloneRequest } });
+		const manager = root.conversationId as sdk.ConversationId;
+		const dispatch = (nodeId: string) => s.invoke<{ attemptId: string; pid: number }>(manager, "run", { action: "dispatch", nodeId });
+		const w1 = await dispatch("W1");
+		expect(w1).toEqual({ attemptId: expect.any(String), pid: 311 });
+		await cloneWait.promise;
+		expect(JSON.parse(await readFile(`${s.artifact}.clone-request.json`, "utf8"))).toEqual(cloneRequest);
+		const state = (await s.runtime.snapshot()).calls[root.callId]!;
+		expect(state.reports).toEqual([]);
+		expect(state.nodes.W1!.approved).toBeNull();
+		expect(await s.runtime.pendingApprovals()).toEqual([]);
+		expect(await s.runtime.nodeContext(String(w1.pid))).toBeNull();
+		await expect(s.runtime.approveNode(String(w1.pid), w1.attemptId, "auto")).rejects.toThrow("Not an active external node execution");
+		await expect(s.runtime.reportNode(String(w1.pid), { reportId: "forged", body: "Forged result", canComplete: true, outputs: [] }))
+			.rejects.toThrow("No matching external node execution");
+		await s.invoke(manager, "run", { action: "dispatch", nodeId: "W1" }, true);
+		await s.invoke(manager, "report", { body: "Forged result", can_complete: true }, true);
+		await s.invoke(manager, "run", { action: "complete", nodeId: "W1", reason: "No result yet." }, true);
+		await s.invoke(manager, "run", { action: "dispatch", nodeId: "W2" }, true);
+		const collecting = await s.send(manager, "collect");
+		const waiter = await until(async () => (await s.runtime.snapshot()).calls[root.callId]?.waiter ?? undefined, "script collect waiter");
+		await s.parked(waiter.taskId);
+		await s.reopen();
+		await s.parked(waiter.taskId);
+		await until(() => waits.length === 2 ? true : undefined, "script result observation after reopen");
+		clone.resolve();
+		const cloned = { id: "cloned_repository", path: `${s.artifact}.cloned-repository.json` };
+		expect(await s.settle(collecting)).toMatchObject({ occupied: 0, reports: [
+			{ nodeId: "W1", attemptId: w1.attemptId, body: "Repository cloned.", canComplete: true, outputs: [cloned] },
+		] });
+		expect(JSON.parse(await readFile(cloned.path, "utf8"))).toEqual({ path: "fixture-workspace/project", url: cloneRequest.github_url });
+		const delivered = (await s.runtime.snapshot()).calls[root.callId]!;
+		expect(delivered.nodes.W1).toMatchObject({ approved: "auto", decision: "pending", outputs: [cloned] });
+		await s.invoke(manager, "run", { action: "dispatch", nodeId: "W2" }, true);
+		await s.invoke(manager, "run", { action: "complete", nodeId: "W1", reason: "Accepted the cloned repository." });
+		const w2 = await dispatch("W2");
+		expect(w2).toEqual({ attemptId: expect.any(String), pid: 322 });
+		const registered = { id: "registered_zone", path: `${s.artifact}.registered-zone.json` };
+		expect(await s.invoke(manager, "collect")).toMatchObject({ occupied: 0, reports: [
+			{ nodeId: "W2", attemptId: w2.attemptId, body: "Zone registered.", canComplete: true, outputs: [registered] },
+		] });
+		expect(JSON.parse(await readFile(registered.path, "utf8"))).toEqual({ id: "fixture-zone", cwd: "fixture-workspace/project" });
+		await s.invoke(manager, "run", { action: "finish", outputs: [registered] }, true);
+		await s.invoke(manager, "run", { action: "complete", nodeId: "W2", reason: "Accepted the registered zone." });
+		expect(await s.invoke<{ status: string; outputs: Reply["outputs"] }>(manager, "run", { action: "finish", outputs: [registered] }))
+			.toEqual({ status: "finished", outputs: [registered] });
+		await s.reopen();
+		expect((await s.invoke(manager, "collect")).reports).toEqual([]);
+		expect((await s.runtime.snapshot()).calls[root.callId]!.reports.map(report => report.nodeId)).toEqual(["W1", "W2"]);
+		expect(launches).toEqual([w1.attemptId, w2.attemptId]);
+		expect(waits).toEqual([w1.attemptId, w1.attemptId, w2.attemptId]);
+		expect(s.errors).toEqual([]);
+	} finally {
+		clone.resolve();
+		await Promise.allSettled(results.values());
+		await s.close();
+	}
+});
+
+test.each(["failure", "missing output", "duplicate output", "result wait error"] as const)("native Script Bot %s is reported without releasing dependents", async outcome => {
+	let launches = 0;
+	const s = await scene({}, Date.now, {
+		async resolveNode() { return { kind: "script", input: {} }; },
+		async launchScript() { launches++; return { pid: 411 }; },
+		async awaitScript() {
+			if (outcome === "result wait error") throw new Error("Result connection closed");
+			if (outcome === "failure") return { body: "Script exited with an error.", canComplete: false, outputs: [] };
+			const output = { id: "cloned_repository", path: s.artifact };
+			return { body: "Claimed success.", canComplete: true, outputs: outcome === "missing output" ? [] : [output, output] };
+		},
+	}, false);
+	try {
+		const root = await s.runtime.openMap({ launchId: "failed-script", map: "github-repository-exploration.json", definition: scriptMap,
+			request: "Explore the repository.", parameters: { clone_request: {} } });
+		const manager = root.conversationId as sdk.ConversationId;
+		const w1 = await s.invoke<{ attemptId: string; pid: number }>(manager, "run", { action: "dispatch", nodeId: "W1" });
+		expect(w1.pid).toBe(411);
+		const delivery = await s.invoke(manager, "collect");
+		expect(delivery).toMatchObject({ occupied: 1, reports: [
+			{ nodeId: "W1", attemptId: w1.attemptId, canComplete: false, outputs: [], body: outcome === "failure"
+				? "Script exited with an error." : expect.stringContaining("Script result was not confirmed") },
+		] });
+		await s.invoke(manager, "run", { action: "complete", nodeId: "W1", reason: "The work is not deliverable." }, true);
+		await s.invoke(manager, "run", { action: "dispatch", nodeId: "W2" }, true);
+		await s.reopen();
+		await s.invoke(manager, "run", { action: "dispatch", nodeId: "W1" }, true);
+		const call = (await s.runtime.snapshot()).calls[root.callId]!;
+		expect(call.nodes.W1).toMatchObject({ approved: null, decision: "pending", outputs: [] });
+		expect(call.nodes.W2).toBeUndefined();
+		expect(call.reports).toHaveLength(1);
+		expect(launches).toBe(1);
+		expect(s.errors).toEqual([]);
+	} finally { await s.close(); }
+});
+
+test.each(["manual approval", "invalid PID", "uncertain startup"] as const)("native Script Bot %s cannot deliver or start a dependent", async outcome => {
+	let launches = 0;
+	let deliveries = 0;
+	const s = await scene({}, Date.now, {
+		async resolveNode() { return { kind: "script", input: {} }; },
+		async launchScript() {
+			launches++;
+			if (outcome === "uncertain startup") throw new Error("Launch connection closed before acknowledgement");
+			return { pid: 0 };
+		},
+		async awaitScript() {
+			deliveries++;
+			throw new Error("No start receipt");
+		},
+	}, false);
+	try {
+		const definition: MapDefinition = outcome !== "manual approval" ? scriptMap : {
+			...scriptMap, nodes: { ...scriptMap.nodes, W1: { ...scriptMap.nodes.W1, approval: "manual" } },
+		};
+		const root = await s.runtime.openMap({ launchId: "nonstarted-script", map: "github-repository-exploration.json", definition,
+			request: "Explore the repository.", parameters: { clone_request: {} } });
+		const manager = root.conversationId as sdk.ConversationId;
+		await s.invoke(manager, "run", { action: "dispatch", nodeId: "W1" }, true);
+		await s.reopen();
+		await s.invoke(manager, "run", { action: "dispatch", nodeId: "W1" }, true);
+		await s.invoke(manager, "run", { action: "dispatch", nodeId: "W2" }, true);
+		const call = (await s.runtime.snapshot()).calls[root.callId]!;
+		if (outcome === "manual approval") expect(call.nodes.W1).toBeUndefined();
+		else expect(call.nodes.W1).toMatchObject({ approved: null, decision: "pending", execution: { kind: "script" } });
+		expect(call.nodes.W2).toBeUndefined();
+		expect(call.reports).toEqual([]);
+		expect(launches).toBe(outcome === "manual approval" ? 0 : 1);
+		expect(deliveries).toBe(0);
+		expect(s.errors).toEqual([]);
 	} finally { await s.close(); }
 });
 

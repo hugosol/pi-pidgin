@@ -49,7 +49,9 @@ export type WorkflowRole = { origin: "root" }
 export type NodeDispatch = {
 	attemptId: string;
 	taskId: number;
-	execution: { kind: "native"; conversationId: number; childCallId?: string } | { kind: "external"; chatId?: string };
+	execution: { kind: "native"; conversationId: number; childCallId?: string }
+		| { kind: "external"; chatId?: string }
+		| { kind: "script"; pid?: number };
 	approved: null | "auto" | "manual";
 	collected: boolean;
 	latestReportIndex?: number;
