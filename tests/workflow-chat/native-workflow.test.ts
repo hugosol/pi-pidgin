@@ -39,7 +39,7 @@ async function until<T>(get: () => T | undefined | Promise<T | undefined>, label
 	throw new Error(`Did not observe ${label}`);
 }
 
-type SceneAdapter = Pick<NativeWorkflowOptions, "resolveNode" | "launchNode" | "closeNode" | "launchScript" | "awaitScript" | "prepareDelegation" | "launchTask" | "chiefDefinitions" | "authorizeChief" | "readChiefReport">;
+type SceneAdapter = Pick<NativeWorkflowOptions, "resolveNode" | "startNode" | "submitNode" | "closeNode" | "launchScript" | "awaitScript" | "prepareDelegation" | "launchTask" | "chiefDefinitions" | "authorizeChief" | "readChiefReport">;
 
 async function scene(definitions: Maps = maps, now = Date.now, adapter: SceneAdapter = {}, startChief = true) {
 	const directory = await mkdtemp(join(tmpdir(), "native-workflow-"));
@@ -546,7 +546,8 @@ test("scheduler root receives nested external-node results without a chief or de
 	} } };
 	const s = await scene(definitions, Date.now, {
 		async resolveNode(input) { return { kind: "external", input: input.target }; },
-		async launchNode() { return { chatId: "scheduler-external-chat" }; },
+		async startNode() { return { chatId: "scheduler-external-chat" }; },
+		async submitNode() {},
 	}, false);
 	try {
 		const definition: MapDefinition = { limit: 1, outputs: ["result"], nodes: {
@@ -962,7 +963,8 @@ test("chief Map starts only with current authority and preserves manager setting
 				model: childManager, instructions: "Child manager Task instructions", thinkingLevel: "low" }
 				: { kind: "external", input: input.target };
 		},
-		async launchNode() { return { chatId: "external-result" }; },
+		async startNode() { return { chatId: "external-result" }; },
+		async submitNode() {},
 	});
 	try {
 		const chief = s.chief.id;
@@ -1065,17 +1067,23 @@ test("trusted external Chat approval and reports drive the same native Map hando
 		worker: { approval: "manual", target: { bot: "source-worker", task: "original-task" }, outputs: ["result"], dependsOn: ["prepare"], request: "Use the seed." },
 	} } };
 	const resolved: Parameters<NonNullable<NativeWorkflowOptions["resolveNode"]>>[0][] = [];
-	const launched: Parameters<NonNullable<NativeWorkflowOptions["launchNode"]>>[0][] = [];
+	const launched: Parameters<NonNullable<NativeWorkflowOptions["startNode"]>>[0][] = [];
+	const submitted: Parameters<NonNullable<NativeWorkflowOptions["submitNode"]>>[0][] = [];
 	const s = await scene(definitions, Date.now, {
 		async resolveNode(input) {
 			resolved.push(input);
 			return { kind: "external", input: { suite: "original-suite", task: input.target.task } };
 		},
-		async launchNode(input) {
+		async startNode(input) {
 			launched.push(input);
 			const { calls } = await s.runtime.snapshot();
 			expect(calls[input.parent.callId]?.nodes[input.parent.nodeId]?.attemptId).toBe(input.parent.attemptId);
 			return { chatId: "original-chat" };
+		},
+		async submitNode(input) {
+			submitted.push(input);
+			const { calls } = await s.runtime.snapshot();
+			expect(calls[input.parent.callId]?.nodes[input.parent.nodeId]?.execution).toEqual({ kind: "external", chatId: "original-chat" });
 		},
 	});
 	try {
@@ -1097,6 +1105,7 @@ test("trusted external Chat approval and reports drive the same native Map hando
 		const request = "Use the seed.\n\nParent Map request:\nShip the artifact requested by the operator.";
 		expect(resolved).toEqual([{ parent, map: "external.json", target: { bot: "source-worker", task: "original-task" }, request, dependencies: [{ nodeId: "prepare", outputs: [seed] }], zoneId: "operator-zone" }]);
 		expect(launched).toEqual([{ parent, input: { suite: "original-suite", task: "original-task" }, request, expectedOutputs: ["result"] }]);
+		expect(submitted).toEqual([{ parent, input: { suite: "original-suite", task: "original-task" }, request, expectedOutputs: ["result"], chatId: "original-chat" }]);
 		const waiting = await s.send(manager, "collect");
 		const waiter = await until(async () => (await s.runtime.snapshot()).calls[root.callId]?.waiter ?? undefined, "external collect waiter");
 		await s.parked(waiter.taskId);
@@ -1166,16 +1175,17 @@ test("end node dispatch completes on startup, produces no report, and does not o
 		finish: { approval: "auto", outputs: [], target: { bot: "end-bot" }, dependsOn: ["prepare"], end: true },
 	} } };
 	const resolved: Parameters<NonNullable<NativeWorkflowOptions["resolveNode"]>>[0][] = [];
-	const launched: Parameters<NonNullable<NativeWorkflowOptions["launchNode"]>>[0][] = [];
+	const launched: Parameters<NonNullable<NativeWorkflowOptions["startNode"]>>[0][] = [];
 	const s = await scene(definitions, Date.now, {
 		async resolveNode(input) {
 			resolved.push(input);
 			return { kind: "end", input: { bot: input.target.bot } };
 		},
-		async launchNode(input) {
+		async startNode(input) {
 			launched.push(input);
 			return { chatId: "end-chat" };
 		},
+		async submitNode() {},
 	});
 	try {
 		const root = await s.delegate("end.json", "Explore the repository.");
@@ -1215,7 +1225,8 @@ test("unconfirmed end node startup leaves a pending dispatch, blocks finish, and
 	let launches = 0;
 	const s = await scene(definitions, Date.now, {
 		async resolveNode() { return { kind: "end", input: { bot: "end-bot" } }; },
-		async launchNode() { launches++; throw new Error("startup lost"); },
+		async startNode() { launches++; throw new Error("startup lost"); },
+		async submitNode() {},
 	});
 	try {
 		const root = await s.delegate("end.json", "Explore the repository.");
@@ -1240,7 +1251,8 @@ test("auto_close closes the completed external dispatch once and leaves other no
 	const closes: { parent: { callId: string; nodeId: string; attemptId: string }; chatId: string }[] = [];
 	const s = await scene(definitions, Date.now, {
 		async resolveNode(input) { return { kind: "external", input: { bot: input.target!.bot } }; },
-		async launchNode(input) { return { chatId: `chat-${input.parent.nodeId}` }; },
+		async startNode(input) { return { chatId: `chat-${input.parent.nodeId}` }; },
+		async submitNode() {},
 		async closeNode(input) { closes.push(input); },
 	});
 	try {
@@ -1276,7 +1288,8 @@ test("a failed auto_close is recorded without blocking completion or finish", as
 	let attempts = 0;
 	const s = await scene(definitions, Date.now, {
 		async resolveNode(input) { return { kind: "external", input: { bot: input.target!.bot } }; },
-		async launchNode() { return { chatId: "fail-chat" }; },
+		async startNode() { return { chatId: "fail-chat" }; },
+		async submitNode() {},
 		async closeNode() { attempts++; throw Object.assign(new Error("Host refused the close"), { code: "tab-close-failed" }); },
 	});
 	try {

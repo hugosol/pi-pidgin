@@ -28,6 +28,7 @@ export type ResolvedNode = { kind: "map"; map: string; zoneId?: string; cwd?: st
 	model?: WorkflowModel; instructions?: string; thinkingLevel?: WorkflowThinking; files?: FileBinding[] }
 	| { kind: "external"; input: JsonObject } | { kind: "script"; input: JsonObject } | { kind: "end"; input: JsonObject };
 export type LaunchNodeInput = { parent: ParentNode; input: JsonObject; request: string; expectedOutputs: readonly string[]; end?: true };
+export type LaunchNodeSubmit = LaunchNodeInput & { chatId: string };
 export type ScriptLaunchReceipt = { pid: number };
 export type ScriptResult = ReportArguments;
 export type ExternalNodeReport = ReportArguments & { reportId: string };
@@ -47,7 +48,9 @@ export type NodeContext = {
 export type NativeWorkflowOptions = {
 	readonly loadMap: (name: string) => Promise<MapDefinition>;
 	readonly resolveNode?: (input: ResolveNodeInput) => Promise<ResolvedNode>;
-	readonly launchNode?: (input: LaunchNodeInput) => Promise<LaunchReceipt>;
+	/** Starts an external Chat and returns its identity; the initial work input is submitted only after that identity is durable. */
+	readonly startNode?: (input: LaunchNodeInput) => Promise<LaunchReceipt>;
+	readonly submitNode?: (input: LaunchNodeSubmit) => Promise<void>;
 	readonly closeNode?: (input: { parent: ParentNode; chatId: string }) => Promise<void>;
 	readonly launchScript?: (input: LaunchNodeInput) => Promise<ScriptLaunchReceipt>;
 	readonly awaitScript?: (input: { parent: ParentNode }) => Promise<ScriptResult>;
@@ -259,37 +262,56 @@ export function createNativeWorkflow(sdk: DurableSDK, context: Context, options:
 	}
 	if (!record(options.model) || !text(options.model.provider) || !text(options.model.modelId)) throw new Error("Expected a workflow model provider and model ID");
 	const fixed = { version: 3 as const, model: { provider: options.model.provider, modelId: options.model.modelId }, baseExtensions: base.map(extension => extension.name) };
-	const { loadMap, resolveNode, launchNode, closeNode, launchScript, awaitScript, chiefDefinitions, prepareDelegation, authorizeChief, launchTask, readChiefReport } = options;
+	const { loadMap, resolveNode, startNode, submitNode, closeNode, launchScript, awaitScript, chiefDefinitions, prepareDelegation, authorizeChief, launchTask, readChiefReport } = options;
 	const changed = sdk.defineSignal({ name: "durable-workflow.reports", version: 1, schema: { type: "boolean" } });
 	const answer = sdk.defineSignal({ name: "durable-workflow.approval", version: 1, schema: { type: "boolean" } });
 	const ended = sdk.defineSignal({ name: "durable-workflow.ended", version: 1, schema: { type: "boolean" } });
 	const document = sdk.defineDoc<WorkflowData>({ kind: "durable-workflow.state", version: 1, scope: "session",
 		initial: () => ({ deployment: null, calls: {}, roles: {}, approvals: {}, collections: {}, launches: {}, taskLaunches: {}, chiefReports: {} }),
 		checkpointWhen: (_value, _ops, info) => info.deltasSinceBase >= 64 });
-	const externalLaunch = sdk.defineTask<LaunchNodeInput, { phase: "start" }, LaunchReceipt>({
+	type ExternalLaunch = { phase: "start" } | { phase: "submit"; chatId: string };
+	const externalLaunch = sdk.defineTask<LaunchNodeInput, ExternalLaunch, LaunchReceipt>({
 		name: "durable-workflow.external-launch", version: 1, initial: () => ({ phase: "start" }),
 		phases: {
 			async start(task, runtime, callContext) {
 				const { parent } = task.input;
 				let chatId: string;
 				try {
-					if (!launchNode) return refuse("No external node launcher configured");
-					const receipt = await launchNode(task.input);
+					if (!startNode) return refuse("No external node launcher configured");
+					const receipt = await startNode(task.input);
 					if (!record(receipt) || !text(receipt.chatId)) return refuse("External node launcher did not return a Chat ID");
 					chatId = receipt.chatId;
 				} catch (error) {
 					await runtime.commit(() => ({ status: "terminal", outcome: { status: "failed", error: { message: errorMessage(error) } } }), callContext);
 					return;
 				}
+				// The Chat identity is durable before any work is submitted: the node's role
+				// readiness resolves its own dispatch from that identity.
 				await runtime.commit(async tx => {
 					const state = await tx.doc(document);
 					if (chatOwner(state, chatId)) return { status: "terminal", outcome: { status: "failed", error: { message: "Chat already owns a dispatch" } } };
 					const node = state.calls[parent.callId].nodes[parent.nodeId];
+					node.execution = task.input.end ? { kind: "end", chatId } : { kind: "external", chatId };
+					return { status: "running", checkpoint: { phase: "submit", chatId } };
+				}, callContext);
+			},
+			async submit(task, runtime, callContext) {
+				const { parent } = task.input;
+				const { chatId } = task.state.checkpoint;
+				try {
+					if (!submitNode) return refuse("No external node launcher configured");
+					await submitNode({ ...task.input, chatId });
+				} catch (error) {
+					await runtime.commit(() => ({ status: "terminal", outcome: { status: "failed", error: { message: errorMessage(error) } } }), callContext);
+					return;
+				}
+				await runtime.commit(async tx => {
+					const state = await tx.doc(document);
 					if (task.input.end) {
-						const completed: NodeDispatch = { ...node, execution: { kind: "end", chatId },
-							decision: "completed", reason: "End node Chat started" };
+						const node = state.calls[parent.callId].nodes[parent.nodeId];
+						const completed: NodeDispatch = { ...node, decision: "completed", reason: "End node Chat started" };
 						state.calls[parent.callId].nodes[parent.nodeId] = completed;
-					} else node.execution = { kind: "external", chatId };
+					}
 					return { status: "terminal", outcome: { status: "completed", result: { chatId } } };
 				}, callContext);
 			},
@@ -581,7 +603,7 @@ export function createNativeWorkflow(sdk: DurableSDK, context: Context, options:
 				invocation = { map: target.map, definition: child, request: definition.request ?? child.request ?? nodeRequest(call, nodeId, definition),
 					origin: { kind: "parent", parent, ...(childZone === undefined ? {} : { zoneId: childZone }) },
 					...(files === undefined || files.length === 0 ? {} : { files }) };
-			} else if ((target?.kind === "external" || target?.kind === "end") && !launchNode) return refuse("No external node launcher configured");
+			} else if ((target?.kind === "external" || target?.kind === "end") && (!startNode || !submitNode)) return refuse("No external node launcher configured");
 			else if (target?.kind === "script") {
 				if (definition.approval !== "auto") return refuse("Script Bots require automatic approval");
 				if (!launchScript || !awaitScript) return refuse("No Script Bot launch and result adapter configured");
