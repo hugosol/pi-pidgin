@@ -456,7 +456,8 @@ export function createNativeWorkflow(sdk: DurableSDK, context: Context, options:
 				...(instructions === undefined ? {} : { instructions }), ...(thinkingLevel === undefined ? {} : { thinkingLevel }),
 				...(cwd === undefined ? {} : { cwd }), ...(model === undefined ? {} : { model: { provider: model.provider, modelId: model.modelId } }) } };
 		} catch (error) {
-			return refuse(`Cannot prepare chief delegation: ${errorMessage(error)}`);
+			const code = error !== null && typeof error === "object" && "code" in error && typeof error.code === "string" ? error.code : undefined;
+			return refuse(`${code === "needs-input" ? "needs-input: " : ""}Cannot prepare chief delegation: ${errorMessage(error)}`);
 		}
 	}
 

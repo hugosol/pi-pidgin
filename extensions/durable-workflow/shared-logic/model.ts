@@ -2,6 +2,24 @@ import type { ChiefDelegateArguments } from "../../workflow-chat/common/chief-to
 
 type JsonValue = null | boolean | number | string | JsonValue[] | JsonObject;
 
+export type MapParameterPropertyType = "string" | "number" | "integer" | "boolean";
+export type MapParameterProperty = {
+	readonly type: MapParameterPropertyType;
+	readonly description?: string;
+	readonly minLength?: number;
+};
+export type MapParameterSchema = {
+	readonly type: "object";
+	readonly properties?: Record<string, MapParameterProperty>;
+	readonly required?: string[];
+	readonly additionalProperties?: boolean;
+};
+export type MapParameterInput = {
+	readonly id: string;
+	readonly required: boolean;
+	readonly schema?: MapParameterSchema;
+};
+
 type NodeFields = {
 	readonly approval: "auto" | "manual";
 	readonly request?: string;
@@ -18,11 +36,13 @@ export type MapDefinition = {
 	readonly outputs: readonly string[];
 	readonly nodes: Readonly<Record<string, NodeDefinition>>;
 	readonly request?: string;
+	readonly inputs?: readonly MapParameterInput[];
 };
 
-export type FrozenMapDefinition = Omit<MapDefinition, "outputs" | "nodes"> & {
+export type FrozenMapDefinition = Omit<MapDefinition, "outputs" | "nodes" | "inputs"> & {
 	outputs: string[];
 	nodes: Record<string, NodeFields & { outputs: string[]; dependsOn?: string[] }>;
+	inputs?: MapParameterInput[];
 };
 
 export type JsonObject = { [key: string]: JsonValue };
@@ -161,11 +181,31 @@ function rejectCycles(keys: readonly string[], next: (key: string) => readonly s
 	for (const key of keys) visit(key);
 }
 
+function mapParameterSchema(value: unknown): value is MapParameterSchema {
+	if (!record(value) || !only(value, ["type", "properties", "required", "additionalProperties"]) || value.type !== "object") return false;
+	if (value.properties !== undefined && (!record(value.properties) || !Object.entries(value.properties).every(([field, property]) =>
+		name(field) && record(property) && only(property, ["type", "description", "minLength"])
+		&& ["string", "number", "integer", "boolean"].includes(String(property.type))
+		&& (property.description === undefined || typeof property.description === "string")
+		&& (property.minLength === undefined || (property.type === "string" && typeof property.minLength === "number"
+			&& Number.isSafeInteger(property.minLength) && property.minLength >= 0))))) return false;
+	if (value.required !== undefined && (!Array.isArray(value.required) || !value.required.every(entry => name(entry)))) return false;
+	return value.additionalProperties === undefined || typeof value.additionalProperties === "boolean";
+}
+
+function mapInputs(value: unknown): value is readonly MapParameterInput[] {
+	return Array.isArray(value) && value.every(input => record(input) && only(input, ["id", "required", "schema"])
+		&& name(input.id) && typeof input.required === "boolean"
+		&& (input.schema === undefined || mapParameterSchema(input.schema)));
+}
+
 export function validateDefinition(map: string, definition: unknown): asserts definition is FrozenMapDefinition {
-	if (!name(map) || !record(definition) || !only(definition, ["limit", "outputs", "nodes", "request"])
+	if (!name(map) || !record(definition) || !only(definition, ["limit", "outputs", "nodes", "request", "inputs"])
 		|| typeof definition.limit !== "number" || !Number.isSafeInteger(definition.limit) || definition.limit <= 0
-		|| !record(definition.nodes) || (definition.request !== undefined && !text(definition.request))) throw new Error(`Invalid Map definition: ${map}`);
+		|| !record(definition.nodes) || (definition.request !== undefined && !text(definition.request))
+		|| (definition.inputs !== undefined && !mapInputs(definition.inputs))) throw new Error(`Invalid Map definition: ${map}`);
 	const { nodes, outputs } = definition;
+	if (definition.inputs !== undefined) checkNames(definition.inputs.map(input => input.id), `${map} inputs`);
 	const availableOutputs = new Set<string>();
 	const dependencies = new Map<string, string[]>();
 	for (const [nodeId, node] of Object.entries(nodes)) {

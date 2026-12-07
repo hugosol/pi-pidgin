@@ -416,7 +416,13 @@ test.each(["manual approval", "invalid PID", "uncertain startup"] as const)("nat
 });
 
 test("chief freezes named parameters for the root manager and node mapping", async () => {
-	const definitions: Record<string, MapDefinition> = { "chief-parameters.json": { limit: 1, outputs: [], nodes: {
+	const inputs = [{ id: "clone", required: true, schema: {
+		type: "object" as const,
+		properties: { github_url: { type: "string" as const }, parent_directory: { type: "string" as const } },
+		required: ["github_url", "parent_directory"],
+		additionalProperties: false,
+	} }];
+	const definitions: Record<string, MapDefinition> = { "chief-parameters.json": { limit: 1, outputs: [], inputs, nodes: {
 		first: { approval: "auto", target: { botId: "worker" }, outputs: [], parameterBindings: { request: "clone" } },
 	} } };
 	const resolved: unknown[] = [];
@@ -430,11 +436,12 @@ test("chief freezes named parameters for the root manager and node mapping", asy
 		const parameters = { clone: { github_url: "git@github.com:example/repo.git", parent_directory: "/work/repos" } };
 		const command = await s.send(s.chief.id, "chief_delegate", { ...s.mapArguments("chief-parameters.json"), parameters });
 		const approval = await s.pending(s.chief.id);
-		expect(approval.tool === "chief_delegate" ? approval.plan : undefined).toMatchObject({ kind: "map", parameters });
+		expect(approval.tool === "chief_delegate" ? approval.plan : undefined).toMatchObject({ kind: "map", parameters, definition: { inputs } });
 		expect(await s.runtime.answerApproval(approval.id, true)).toBe(true);
 		const launch = await s.settle(command);
 		const call = (await s.runtime.snapshot()).calls[launch.callId]!;
 		expect(call.parameters).toEqual(parameters);
+		expect(call.definition.inputs).toEqual(inputs);
 		const manager = (await s.harness.conversation(launch.conversationId, context))!;
 		await manager.waitForIdle(context);
 		const work = (await manager.entries({}, 50, undefined, context)).items.flatMap(entry => entry.model ?? [])
@@ -452,6 +459,26 @@ test("chief rejects array parameters before preparing a Map delegation", async (
 	try {
 		await s.invoke(s.chief.id, "chief_delegate", { ...s.mapArguments("inner"), parameters: [] }, true);
 		expect(await s.runtime.pendingApprovals()).toEqual([]);
+	} finally { await s.close(); }
+});
+
+test("chief receives needs-input when Map parameters are incomplete", async () => {
+	const s = await scene({}, Date.now, {
+		async prepareDelegation() {
+			throw Object.assign(new Error("缺少 Map 参数：clone。"), { code: "needs-input" });
+		},
+	});
+	try {
+		const command = await s.send(s.chief.id, "chief_delegate", s.mapArguments("inner"));
+		const submission = await s.harness.submission(command.submissionId, context);
+		expect((await submission!.wait(context)).status).toBe("done");
+		const conversation = await s.harness.conversation(command.conversationId, context);
+		const result = (await conversation!.entries({}, 50, undefined, context)).items.flatMap(entry => entry.model ?? [])
+			.find(message => message.role === "toolResult" && message.toolCallId === command.id);
+		expect(result?.role === "toolResult" && result.isError).toBe(true);
+		expect(result?.role === "toolResult" ? contentText(result.content) : "").toContain("needs-input:");
+		expect(await s.runtime.pendingApprovals()).toEqual([]);
+		expect(s.errors).toEqual([]);
 	} finally { await s.close(); }
 });
 

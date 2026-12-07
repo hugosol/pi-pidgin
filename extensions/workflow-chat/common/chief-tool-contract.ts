@@ -19,7 +19,7 @@ type ChiefToolContract = Pick<ToolDeclaration<never>, "name" | "label" | "descri
 export const chiefToolContracts = {
 	definitions: {
 		name: "chief_definitions", label: "Chief definitions",
-		description: "只读查询 Bot 能力目录、Task/Map 定义及已登记 zone。",
+		description: "只读查询 Bot 能力目录、Task/Map 定义及已登记 zone。Map 按文件 ID 读取时包含输入 schema。",
 		parameters: { type: "object", properties: {
 			kind: { type: "string", enum: ["bots", "tasks", "maps", "zones"], description: "bots 查询能力；tasks/maps 核对实际目标；zones 查询执行位置。" },
 			id: { type: "string", description: "Task ID 或包含 .json 的完整 Map 文件名；省略时列目录。" },
@@ -39,7 +39,7 @@ export const chiefToolContracts = {
 			botId: { type: "string", description: "实际 Bot ID，不是 Task ID 或 Map 文件名。" },
 			zoneId: { type: "string", description: "Task 或 Map 管理者的执行位置，不覆盖子图内部节点。" },
 			input: { type: "string", description: "本次完整业务要求，吸收用户最新修正，不是固定 Task 职能。" },
-			parameters: { type: "object", description: "Map 的具名参数；仅 native durable Map 接受，Task 型调用不得提供。Map 输入声明 parameters:\"json\" 时按输入 ID 放这里，不要放进 materials。", properties: {}, additionalProperties: true },
+			parameters: { type: "object", description: "Map 的具名参数；仅 native durable Map 接受，Task 型调用不得提供。Map 输入声明 parameters:\"json\" 时按输入 ID 放这里，不要放进 materials。按该输入的 schema 填必填字段；缺字段先向用户追问。", properties: {}, additionalProperties: true },
 			materials: { type: "array", description: "本次真实文件材料；无材料时传空数组。Map 中声明 parameters:\"json\" 的输入是具名参数，不是材料。路径相对于显式材料 zone。", items: { type: "object", properties: {
 				id: { type: "string", description: "唯一材料 ID。" }, zoneId: { type: "string", description: "材料所属登记 zone ID。" }, path: { type: "string", description: "该 zone 中的文件路径。" },
 			}, required: ["id", "zoneId", "path"], additionalProperties: false } },
