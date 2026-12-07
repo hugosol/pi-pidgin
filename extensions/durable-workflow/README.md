@@ -32,7 +32,9 @@ After checking current chief authority and report provenance, the trusted host c
 
 ## Scheduler entrypoint
 
-The scheduler keeps its existing preview and commit interaction. A trusted caller opens storage, then calls `openMap({ launchId, map, definition, request, parameters?, instructions?, thinkingLevel? })` with the approved frozen definition and named parameter values. This does not call `loadMap` for the root or request chief approval. The manager uses the deployment model and the supplied Task instructions and thinking level. Nested Maps still load their definitions when dispatched.
+The scheduler keeps its existing preview and commit interaction. A trusted caller opens storage, then calls `openMap({ launchId, map, definition, request, parameters?, files?, instructions?, thinkingLevel? })` with the approved frozen definition, named parameter values and file bindings. This does not call `loadMap` for the root or request chief approval. The manager uses the deployment model and the supplied Task instructions and thinking level. Nested Maps still load their definitions when dispatched.
+
+A file binding is `{ id, path, zoneId? }`. The invocation freezes the reference, not the file content. `path` is resolved when the binding is admitted; the file must still exist when a node consumes it. A node `run` rule selects a source binding by `run_file_ref` and names the delivered input by `id`. A nested Map receives the bindings of its node's input rules, and every required child root file must be bound explicitly. File bindings and named parameters are validated separately; a file binding is never converted into a parameter value.
 
 `openMap` returns `{ launchId, callId, conversationId, anchorConversationId }`. The anchor is an idle native ownership root, not a chief. The manager owns the workflow tools; Pi/OMP nodes use their original execution entrypoints. Repeating the same admitted launch returns its receipt. Reusing its ID with different inputs is rejected.
 

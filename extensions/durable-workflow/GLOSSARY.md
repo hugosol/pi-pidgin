@@ -28,6 +28,10 @@ _Avoid_: Input file format, material list
 An explicit assignment of one whole named parameter to one input name on a node. Multiple mappings can assign the same source value to different nodes.
 _Avoid_: Implicit inheritance, field extraction
 
+**File binding**:
+A named input that points to a file instead of carrying its value. The invocation fixes the reference, not the content; a node reads the file when it consumes the input, so the file must still be available then. A file binding is never converted into a named parameter.
+_Avoid_: Named parameter, file parameter
+
 **Node dispatch**:
 One assignment of a node's work within a Map invocation. A node dispatch may execute leaf work or manage a child Map invocation.
 _Avoid_: Map invocation, node definition

@@ -47,6 +47,7 @@ export type FrozenMapDefinition = Omit<MapDefinition, "outputs" | "nodes" | "inp
 
 export type JsonObject = { [key: string]: JsonValue };
 export type OutputBinding = { id: string; path: string };
+export type FileBinding = { id: string; path: string; zoneId?: string };
 export type WorkflowModel = { provider: string; modelId: string };
 type ChiefDelegationPreview = { title: string; message: string };
 export type ChiefDelegationPlan = ChiefDelegationPreview & ({ kind: "task" } | {
@@ -55,6 +56,7 @@ export type ChiefDelegationPlan = ChiefDelegationPreview & ({ kind: "task" } | {
 	definition: MapDefinition;
 	request: string;
 	parameters?: JsonObject;
+	files?: FileBinding[];
 	instructions?: string;
 	thinkingLevel?: WorkflowThinking;
 	cwd?: string;
@@ -111,6 +113,7 @@ export type MapInvocation = {
 	conversationId: number;
 	request: string;
 	parameters?: JsonObject;
+	files?: FileBinding[];
 	nodes: Record<string, NodeDispatch>;
 	reports: WorkflowReport[];
 	checked: number;

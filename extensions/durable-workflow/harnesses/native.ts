@@ -5,7 +5,7 @@ import { createPiDurableDeployment } from "../../../adapters/pi-durable";
 import type { DurableOpenOptions, DurableSDK, DurableToolBridge } from "../../../adapters/pi-durable";
 import type { ToolExecutionDelivery } from "../../../framework/interface/tool";
 import { checkOutputs, mergeOutputs, occupied, own, record, refuse, sameConfig, text, validateDefinition, WorkflowRefusal } from "../shared-logic/model";
-import type { ApprovalOperation, ChiefDelegationPlan, Collection, FrozenMapDefinition, JsonObject, MapDefinition, MapInvocation, NodeDefinition, NodeDispatch, OutputBinding, ParentNode, PendingApproval, WorkflowApproval, WorkflowModel, WorkflowSnapshot, WorkflowThinking } from "../shared-logic/model";
+import type { ApprovalOperation, ChiefDelegationPlan, Collection, FileBinding, FrozenMapDefinition, JsonObject, MapDefinition, MapInvocation, NodeDefinition, NodeDispatch, OutputBinding, ParentNode, PendingApproval, WorkflowApproval, WorkflowModel, WorkflowSnapshot, WorkflowThinking } from "../shared-logic/model";
 import { parseDelegate, parseEmpty, parseExternalReport, parseWorkflowCommand, result, workflowTools, WORKFLOW_EXTENSION_IDS, WORKFLOW_TOOL_NAMES } from "../shared-logic/tools";
 import type { ReportArguments, RunArguments, WorkflowCommand } from "../shared-logic/tools";
 import { isChiefReport } from "../../workflow-chat/common/chief-report";
@@ -21,10 +21,11 @@ export type ResolveNodeInput = {
 	request: string;
 	dependencies: { nodeId: string; outputs: OutputBinding[] }[];
 	parameters?: JsonObject;
+	files?: FileBinding[];
 	zoneId?: string;
 };
 export type ResolvedNode = { kind: "map"; map: string; zoneId?: string; cwd?: string;
-	model?: WorkflowModel; instructions?: string; thinkingLevel?: WorkflowThinking }
+	model?: WorkflowModel; instructions?: string; thinkingLevel?: WorkflowThinking; files?: FileBinding[] }
 	| { kind: "external"; input: JsonObject } | { kind: "script"; input: JsonObject } | { kind: "end"; input: JsonObject };
 export type LaunchNodeInput = { parent: ParentNode; input: JsonObject; request: string; expectedOutputs: readonly string[]; end?: true };
 export type ScriptLaunchReceipt = { pid: number };
@@ -64,6 +65,7 @@ export type OpenMapInput = {
 	definition: MapDefinition;
 	request: string;
 	parameters?: JsonObject;
+	files?: FileBinding[];
 	instructions?: string;
 	thinkingLevel?: Extract<MapInvocation["origin"], { kind: "scheduler" }>["thinkingLevel"];
 };
@@ -95,7 +97,13 @@ type WorkflowData = WorkflowSnapshot & {
 	chiefReports: Record<string, true>;
 };
 type NodeOwner = { ref: ParentNode; parent: MapInvocation; node: NodeDispatch; definition: NodeDefinition };
-type Invocation = Pick<MapInvocation, "map" | "definition" | "request" | "origin" | "parameters">;
+type Invocation = Pick<MapInvocation, "map" | "definition" | "request" | "origin" | "parameters" | "files">;
+
+function fileBindings(value: unknown): value is FileBinding[] {
+	return Array.isArray(value) && value.every(item => record(item)
+		&& Object.keys(item).every(key => key === "id" || key === "path" || key === "zoneId")
+		&& text(item.id) && text(item.path) && (item.zoneId === undefined || text(item.zoneId)));
+}
 
 function errorMessage(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
@@ -217,7 +225,8 @@ function workForNode(parent: MapInvocation, nodeId: string, child?: MapInvocatio
 	const node = parent.definition.nodes[nodeId];
 	return { role: child === undefined ? "node" : "manager and node", request: child?.request ?? nodeRequest(parent, nodeId, node), nodeId,
 		parentMap: parent.map, parentRequest: parent.request, approval: node.approval, expectedOutputs: node.outputs,
-		dependencies: dependenciesOf(parent, node), ...(child === undefined ? {} : { map: child.map, definition: child.definition }) };
+		dependencies: dependenciesOf(parent, node), ...(child === undefined ? {} : { map: child.map, definition: child.definition }),
+		...(child?.files === undefined ? {} : { files: child.files }) };
 }
 
 function managerStatus(call: MapInvocation) {
@@ -349,9 +358,10 @@ export function createNativeWorkflow(sdk: DurableSDK, context: Context, options:
 				let conversationId: number;
 				let work: unknown;
 				if (parent === undefined) {
-					const { map, request, definition, conversationId: manager, parameters } = state.calls[id];
+					const { map, request, definition, conversationId: manager, parameters, files } = state.calls[id];
 					conversationId = manager;
-					work = { role: "manager", map, request, definition, ...(parameters === undefined ? {} : { parameters }) };
+					work = { role: "manager", map, request, definition, ...(parameters === undefined ? {} : { parameters }),
+						...(files === undefined ? {} : { files }) };
 				} else {
 					const owner = state.calls[parent.callId];
 					const { execution } = owner.nodes[parent.nodeId];
@@ -443,6 +453,7 @@ export function createNativeWorkflow(sdk: DurableSDK, context: Context, options:
 			}
 			if (plan.kind !== "map" || !text(plan.map) || !text(plan.request)
 				|| (plan.parameters !== undefined && !record(plan.parameters))
+				|| (plan.files !== undefined && !fileBindings(plan.files))
 				|| (plan.instructions !== undefined && typeof plan.instructions !== "string")
 				|| (plan.cwd !== undefined && !text(plan.cwd))
 				|| (plan.model !== undefined && (!record(plan.model) || !text(plan.model.provider) || !text(plan.model.modelId)))
@@ -451,9 +462,10 @@ export function createNativeWorkflow(sdk: DurableSDK, context: Context, options:
 			}
 			const definition = copyJson(plan.definition, { omitUndefinedProperties: true });
 			validateDefinition(plan.map, definition);
-			const { map, request, parameters, instructions, thinkingLevel, cwd, model } = plan;
+			const { map, request, parameters, files, instructions, thinkingLevel, cwd, model } = plan;
 			return { ...operation, plan: { kind: "map", ...preview, map, request, definition,
 				...(parameters === undefined || Object.keys(parameters).length === 0 ? {} : { parameters: copyJson(parameters) as JsonObject }),
+				...(files === undefined || files.length === 0 ? {} : { files: copyJson(files) as FileBinding[] }),
 				...(instructions === undefined ? {} : { instructions }), ...(thinkingLevel === undefined ? {} : { thinkingLevel }),
 				...(cwd === undefined ? {} : { cwd }), ...(model === undefined ? {} : { model: { provider: model.provider, modelId: model.modelId } }) } };
 		} catch (error) {
@@ -478,11 +490,12 @@ export function createNativeWorkflow(sdk: DurableSDK, context: Context, options:
 				const state = await tx.doc(document);
 				const existing = own(state.calls, id);
 				if (existing) return { callId: id, conversationId: existing.conversationId };
-				const { map, definition, request, parameters } = plan;
+				const { map, definition, request, parameters, files } = plan;
 				const origin = { kind: "chief" as const, conversationId: api.conversationId, zoneId: args.zoneId,
 					outputIds: args.output_rule?.map(rule => rule.id) ?? [] };
 				const child = await spawn(tx, state, id, { ownership: { kind: "conversation" }, conversationId: api.conversationId, background: true },
-					{ invocation: { map, definition, request, origin, ...(parameters === undefined ? {} : { parameters }) } }, plan);
+					{ invocation: { map, definition, request, origin, ...(parameters === undefined ? {} : { parameters }),
+						...(files === undefined ? {} : { files }) } }, plan);
 				return { callId: id, conversationId: child.conversationId };
 			}, callContext);
 		}
@@ -541,9 +554,11 @@ export function createNativeWorkflow(sdk: DurableSDK, context: Context, options:
 				try {
 					const parameters = parametersForNode(call, definition);
 					target = await resolveNode({ parent, map: call.map, target: definition.target, request, dependencies: dependenciesOf(call, definition),
-						...(zoneId === undefined ? {} : { zoneId }), ...(parameters === undefined ? {} : { parameters }) });
+						...(zoneId === undefined ? {} : { zoneId }), ...(parameters === undefined ? {} : { parameters }),
+						...(call.files === undefined ? {} : { files: call.files }) });
 					if (!record(target) || (target.kind === "map"
 						? !text(target.map) || (target.zoneId !== undefined && !text(target.zoneId)) || (target.cwd !== undefined && !text(target.cwd))
+							|| (target.files !== undefined && !fileBindings(target.files))
 							|| (target.instructions !== undefined && typeof target.instructions !== "string")
 							|| (target.thinkingLevel !== undefined && !["off", "minimal", "low", "medium", "high", "xhigh"].includes(target.thinkingLevel))
 							|| (target.model !== undefined && (!record(target.model) || !text(target.model.provider) || !text(target.model.modelId)))
@@ -561,8 +576,10 @@ export function createNativeWorkflow(sdk: DurableSDK, context: Context, options:
 				const child = await loadDefinition(target.map);
 				if (definition.outputs.some(output => !child.outputs.includes(output))) return refuse(`Child Map does not declare the outputs of ${call.map}/${nodeId}`);
 				const childZone = target.zoneId ?? zoneId;
+				const files = target.files === undefined ? undefined : copyJson(target.files) as FileBinding[];
 				invocation = { map: target.map, definition: child, request: definition.request ?? child.request ?? nodeRequest(call, nodeId, definition),
-					origin: { kind: "parent", parent, ...(childZone === undefined ? {} : { zoneId: childZone }) } };
+					origin: { kind: "parent", parent, ...(childZone === undefined ? {} : { zoneId: childZone }) },
+					...(files === undefined || files.length === 0 ? {} : { files }) };
 			} else if ((target?.kind === "external" || target?.kind === "end") && !launchNode) return refuse("No external node launcher configured");
 			else if (target?.kind === "script") {
 				if (definition.approval !== "auto") return refuse("Script Bots require automatic approval");
@@ -887,10 +904,13 @@ export function createNativeWorkflow(sdk: DurableSDK, context: Context, options:
 			validateDefinition(map, definition);
 			const parameters = input.parameters === undefined ? undefined : copyJson(input.parameters);
 			if (parameters !== undefined && !record(parameters)) throw new TypeError("Expected a Map parameter object");
+			const files = input.files === undefined ? undefined : copyJson(input.files);
+			if (files !== undefined && !fileBindings(files)) throw new TypeError("Expected Map file bindings");
 			const origin: MapInvocation["origin"] = { kind: "scheduler", launchId,
 				...(instructions === undefined ? {} : { instructions }), ...(thinkingLevel === undefined ? {} : { thinkingLevel }) };
 			const invocation: Invocation = { map, definition, request, origin,
-				...(parameters === undefined || Object.keys(parameters).length === 0 ? {} : { parameters }) };
+				...(parameters === undefined || Object.keys(parameters).length === 0 ? {} : { parameters }),
+				...(files === undefined || files.length === 0 ? {} : { files }) };
 			const runtime = activeHarness();
 			const anchor = await runtime.root(context, { agent: { model: fixed.model, extensions: [] } });
 			return runtime.commit(async tx => {
@@ -900,7 +920,8 @@ export function createNativeWorkflow(sdk: DurableSDK, context: Context, options:
 				if (existing) {
 					const call = state.calls[existing.callId];
 					if (!sameConfig(invocation, { map: call.map, definition: call.definition, request: call.request, origin: call.origin,
-						...(call.parameters === undefined ? {} : { parameters: call.parameters }) })) {
+						...(call.parameters === undefined ? {} : { parameters: call.parameters }),
+						...(call.files === undefined ? {} : { files: call.files }) })) {
 						return refuse("Scheduler launch identity already has different input");
 					}
 					return copyJson(existing) as MapLaunchReceipt;

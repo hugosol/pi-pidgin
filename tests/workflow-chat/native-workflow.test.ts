@@ -153,6 +153,17 @@ async function scene(definitions: Maps = maps, now = Date.now, adapter: SceneAda
 	};
 }
 
+async function managerWorkInput(harness: sdk.Harness, conversationId: sdk.ConversationId) {
+	return until(async () => {
+		const conversation = (await harness.conversation(conversationId, context))!;
+		const message = (await conversation.entries({}, 50, undefined, context)).items.flatMap(entry => entry.model ?? [])
+			.find(message => message.role === "user" && contentText(message.content).startsWith("Workflow work input:"));
+		return message?.role === "user"
+			? JSON.parse(contentText(message.content).slice("Workflow work input:\n".length)) as { files?: unknown; parameters?: unknown }
+			: undefined;
+	}, "manager work input");
+}
+
 test("scheduler admission freezes its approved Map and preserves its identity across concurrent admission and reopen", async () => {
 	const s = await scene({}, Date.now, {}, false);
 	try {
@@ -451,6 +462,53 @@ test("chief freezes named parameters for the root manager and node mapping", asy
 		expect(input.parameters).toEqual(parameters);
 		await s.invoke(launch.conversationId, "run", { action: "dispatch", nodeId: "first" }, true);
 		expect(resolved).toEqual([{ request: structuredClone(parameters.clone) }]);
+	} finally { await s.close(); }
+});
+
+test("scheduler and child Map persist file bindings and expose them to managers", async () => {
+	const childDefinition: MapDefinition = { limit: 1, outputs: [], nodes: {} };
+	const files = [{ id: "brief", path: "/tmp/parent-brief.txt", zoneId: "operator-zone" }];
+	const childFiles = [{ id: "request", path: "/tmp/child-brief.txt", zoneId: "operator-zone" }];
+	const seen: unknown[] = [];
+	const s = await scene({ "child.json": childDefinition }, Date.now, {
+		async resolveNode(input) { seen.push(input.files); return { kind: "map", map: "child.json", files: childFiles }; },
+	}, false);
+	try {
+		const definition: MapDefinition = { limit: 1, outputs: [], nodes: {
+			nested: { target: { bot: "child" }, approval: "auto", outputs: [] },
+		} };
+		const input = { launchId: "file-launch", map: "root.json", definition, request: "Read the brief", files };
+		const root = await s.runtime.openMap(input);
+		expect(await s.runtime.openMap(structuredClone(input))).toEqual(root);
+		await expect(s.runtime.openMap({ ...input, files: [{ ...files[0]!, path: "/tmp/other.txt" }] })).rejects.toThrow("different input");
+		await expect(s.runtime.openMap({ ...input, launchId: "bad-files", files: [{ id: "brief" }] as unknown as typeof files }))
+			.rejects.toThrow("file bindings");
+		expect((await s.runtime.snapshot()).calls[root.callId]!.files).toEqual(files);
+		expect((await managerWorkInput(s.harness, root.conversationId as sdk.ConversationId)).files).toEqual(files);
+		const child = await s.invoke(root.conversationId as sdk.ConversationId, "run", { action: "dispatch", nodeId: "nested" });
+		expect(seen).toEqual([files]);
+		expect((await s.runtime.snapshot()).calls[child.attemptId]!.files).toEqual(childFiles);
+		expect((await managerWorkInput(s.harness, child.conversationId)).files).toEqual(childFiles);
+		expect(s.errors).toEqual([]);
+	} finally { await s.close(); }
+});
+
+test("chief delegation freezes prepared file bindings", async () => {
+	const files = [{ id: "brief", path: "/tmp/chief-brief.txt", zoneId: "operator-zone" }];
+	const s = await scene({}, Date.now, {
+		async prepareDelegation({ input }) {
+			return { kind: "map", title: "Confirm Bot delegation", message: input, map: "child.json",
+				definition: { limit: 1, outputs: [], nodes: {} }, request: input, files };
+		},
+	});
+	try {
+		const command = await s.send(s.chief.id, "chief_delegate", s.mapArguments("child.json"));
+		const approval = await s.pending(s.chief.id);
+		expect(await s.runtime.answerApproval(approval.id, true)).toBe(true);
+		const launch = await s.settle(command);
+		expect((await s.runtime.snapshot()).calls[launch.callId]!.files).toEqual(files);
+		expect((await managerWorkInput(s.harness, launch.conversationId)).files).toEqual(files);
+		expect(s.errors).toEqual([]);
 	} finally { await s.close(); }
 });
 
