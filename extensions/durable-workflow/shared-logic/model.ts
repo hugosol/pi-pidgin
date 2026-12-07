@@ -8,6 +8,7 @@ type NodeFields = {
 	readonly map?: string;
 	readonly target?: JsonObject;
 	readonly parameterBindings?: Readonly<Record<string, string>>;
+	readonly end?: boolean;
 };
 
 export type NodeDefinition = NodeFields & { readonly outputs: readonly string[]; readonly dependsOn?: readonly string[] };
@@ -51,7 +52,8 @@ export type NodeDispatch = {
 	taskId: number;
 	execution: { kind: "native"; conversationId: number; childCallId?: string }
 		| { kind: "external"; chatId?: string }
-		| { kind: "script"; pid?: number };
+		| { kind: "script"; pid?: number }
+		| { kind: "end"; chatId?: string };
 	approved: null | "auto" | "manual";
 	collected: boolean;
 	latestReportIndex?: number;
@@ -166,14 +168,18 @@ export function validateDefinition(map: string, definition: unknown): asserts de
 	const availableOutputs = new Set<string>();
 	const dependencies = new Map<string, string[]>();
 	for (const [nodeId, node] of Object.entries(nodes)) {
-		if (!name(nodeId) || !record(node) || !only(node, ["map", "target", "approval", "outputs", "request", "dependsOn", "parameterBindings"])
+		if (!name(nodeId) || !record(node) || !only(node, ["map", "target", "approval", "outputs", "request", "dependsOn", "parameterBindings", "end"])
 			|| (node.approval !== "auto" && node.approval !== "manual") || (node.request !== undefined && !text(node.request))
 			|| (node.map !== undefined && (!name(node.map) || node.target !== undefined))
 			|| (node.target !== undefined && !record(node.target))
+			|| (node.end !== undefined && typeof node.end !== "boolean")
 			|| (node.parameterBindings !== undefined && (node.target === undefined || !record(node.parameterBindings)
 				|| !Object.entries(node.parameterBindings).every(([id, source]) => text(id) && text(source))))) throw new Error(`Invalid node definition: ${map}/${nodeId}`);
 		const { outputs, dependsOn } = node;
 		checkNames(outputs, `${map}/${nodeId} outputs`);
+		if (node.end === true && (node.target === undefined || node.map !== undefined || outputs.length > 0)) {
+			throw new Error(`Invalid end node definition: ${map}/${nodeId}`);
+		}
 		for (const id of outputs) availableOutputs.add(id);
 		if (dependsOn === undefined) continue;
 		checkNames(dependsOn, `${map}/${nodeId} dependencies`);
@@ -198,7 +204,7 @@ export function sameConfig(left: unknown, right: unknown): boolean {
 
 export function occupied(call: MapInvocation): number {
 	let count = 0;
-	for (const node of Object.values(call.nodes)) if (!node.collected) count++;
+	for (const node of Object.values(call.nodes)) if (node.execution.kind !== "end" && !node.collected) count++;
 	return count;
 }
 

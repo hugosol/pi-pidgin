@@ -1030,3 +1030,75 @@ test("native workflow keeps role tools isolated and cancels only the current col
 		expect(s.errors).toEqual([]);
 	} finally { await s.close(); }
 });
+
+test("end node dispatch completes on startup, produces no report, and does not occupy a slot", async () => {
+	const definitions: Maps = { "end.json": { limit: 1, outputs: [], nodes: {
+		prepare: { approval: "auto", outputs: [] },
+		finish: { approval: "auto", outputs: [], target: { bot: "end-bot" }, dependsOn: ["prepare"], end: true },
+	} } };
+	const resolved: Parameters<NonNullable<NativeWorkflowOptions["resolveNode"]>>[0][] = [];
+	const launched: Parameters<NonNullable<NativeWorkflowOptions["launchNode"]>>[0][] = [];
+	const s = await scene(definitions, Date.now, {
+		async resolveNode(input) {
+			resolved.push(input);
+			return { kind: "end", input: { bot: input.target.bot } };
+		},
+		async launchNode(input) {
+			launched.push(input);
+			return { chatId: "end-chat" };
+		},
+	});
+	try {
+		const root = await s.delegate("end.json", "Explore the repository.");
+		const manager = root.conversationId;
+		await s.invoke(manager, "run", { action: "dispatch", nodeId: "finish" }, true);
+		const prepare = await s.invoke(manager, "run", { action: "dispatch", nodeId: "prepare" });
+		await s.invoke(prepare.conversationId, "approve");
+		await s.invoke(prepare.conversationId, "report", { body: "Prepared.", can_complete: true, outputs: [] });
+		await s.invoke(manager, "run", { action: "complete", nodeId: "prepare", reason: "Prepared." });
+		const before = (await s.invoke<{ occupied: number }>(manager, "run", { action: "status" })).occupied;
+		expect(before).toBe(1);
+		const dispatch = await s.invoke<{ attemptId: string; chatId?: string }>(manager, "run", { action: "dispatch", nodeId: "finish" });
+		expect(dispatch).toEqual(expect.objectContaining({ chatId: "end-chat" }));
+		expect(launched).toEqual([expect.objectContaining({ end: true, expectedOutputs: [] })]);
+		const call = (await s.runtime.snapshot()).calls[root.callId]!;
+		expect(call.nodes.finish).toEqual(expect.objectContaining({ decision: "completed",
+			execution: { kind: "end", chatId: "end-chat" } }));
+		expect(call.nodes.finish!.latestReportIndex).toBeUndefined();
+		expect(call.reports.filter(report => report.nodeId === "finish")).toEqual([]);
+		expect((await s.invoke<{ occupied: number }>(manager, "run", { action: "status" })).occupied).toBe(before);
+		expect(await s.runtime.nodeContext("end-chat")).toBeNull();
+		await expect(s.runtime.approveNode("end-chat", dispatch.attemptId, "auto")).rejects.toThrow();
+		await expect(s.runtime.reportNode("end-chat", { reportId: "end-report", body: "not a node", canComplete: true, outputs: [] })).rejects.toThrow();
+		await s.invoke(manager, "collect");
+		await s.send(manager, "run", { action: "finish", outputs: [] });
+		expect(await until(async () => (await s.runtime.snapshot()).calls[root.callId]?.status === "finished" ? true : undefined, "finished Map")).toBe(true);
+		expect(resolved[0]?.parent.nodeId).toBe("finish");
+		expect(launched).toHaveLength(1);
+		expect(s.errors).toEqual([]);
+	} finally { await s.close(); }
+}, 10000);
+
+test("unconfirmed end node startup leaves a pending dispatch, blocks finish, and is not retried", async () => {
+	const definitions: Maps = { "end.json": { limit: 1, outputs: [], nodes: {
+		finish: { approval: "auto", outputs: [], target: { bot: "end-bot" }, end: true },
+	} } };
+	let launches = 0;
+	const s = await scene(definitions, Date.now, {
+		async resolveNode() { return { kind: "end", input: { bot: "end-bot" } }; },
+		async launchNode() { launches++; throw new Error("startup lost"); },
+	});
+	try {
+		const root = await s.delegate("end.json", "Explore the repository.");
+		const manager = root.conversationId;
+		await s.invoke(manager, "run", { action: "dispatch", nodeId: "finish" }, true);
+		const call = (await s.runtime.snapshot()).calls[root.callId]!;
+		expect(call.nodes.finish).toEqual(expect.objectContaining({ decision: "pending", execution: { kind: "end" } }));
+		expect((await s.invoke<{ occupied: number }>(manager, "run", { action: "status" })).occupied).toBe(0);
+		expect((await s.invoke<{ reports: unknown[] }>(manager, "collect")).reports).toEqual([]);
+		await s.invoke(manager, "run", { action: "finish", outputs: [] }, true);
+		await s.invoke(manager, "run", { action: "dispatch", nodeId: "finish" }, true);
+		expect(launches).toBe(1);
+		expect(s.errors).toEqual([]);
+	} finally { await s.close(); }
+}, 10000);

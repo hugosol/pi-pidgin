@@ -28,12 +28,16 @@ _Avoid_: Implicit inheritance, field extraction
 One assignment of a node's work within a Map invocation. A node dispatch may execute leaf work or manage a child Map invocation.
 _Avoid_: Map invocation, node definition
 
+**End dispatch**:
+The node dispatch that starts an end node's Chat. It is completed when the Chat startup is confirmed, produces no report, is not consumed by `collect`, and occupies no dispatch slot.
+_Avoid_: Report submission, node completion
+
 **Dispatch hold**:
 A restriction on new node dispatches within one Map invocation after a failed or unconfirmed startup. It does not stop previously started work or prevent its reports from being submitted or consumed.
 _Avoid_: Map pause, cancellation
 
 **Dispatch slot**:
-One unit of a Map invocation's dispatch capacity. A slot is released once, when the first valid ready report for that dispatch is recorded. Report consumption is separate.
+One unit of a Map invocation's dispatch capacity. A dispatch that can produce a report occupies one slot; an end dispatch does not. A slot is released once, when the first valid ready report for that dispatch is recorded. Report consumption is separate.
 _Avoid_: Task, running model request
 
 **Dispatch limit**:
