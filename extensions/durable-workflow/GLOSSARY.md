@@ -40,6 +40,10 @@ _Avoid_: Map invocation, node definition
 The node dispatch that starts an end node's Chat. It is completed when the Chat startup is confirmed, produces no report, is not consumed by `collect`, and occupies no dispatch slot.
 _Avoid_: Report submission, node completion
 
+**Auto close**:
+A node setting that closes the Chat started for that node's dispatch after the manager completes the node. A dispatch that started no execution Chat records the outcome instead of closing a Chat.
+_Avoid_: Chat exit, process shutdown
+
 **Dispatch hold**:
 A restriction on new node dispatches within one Map invocation after a failed or unconfirmed startup. It does not stop previously started work or prevent its reports from being submitted or consumed.
 _Avoid_: Map pause, cancellation

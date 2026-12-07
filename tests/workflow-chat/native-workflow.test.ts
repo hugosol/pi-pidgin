@@ -39,7 +39,7 @@ async function until<T>(get: () => T | undefined | Promise<T | undefined>, label
 	throw new Error(`Did not observe ${label}`);
 }
 
-type SceneAdapter = Pick<NativeWorkflowOptions, "resolveNode" | "launchNode" | "launchScript" | "awaitScript" | "prepareDelegation" | "launchTask" | "chiefDefinitions" | "authorizeChief" | "readChiefReport">;
+type SceneAdapter = Pick<NativeWorkflowOptions, "resolveNode" | "launchNode" | "closeNode" | "launchScript" | "awaitScript" | "prepareDelegation" | "launchTask" | "chiefDefinitions" | "authorizeChief" | "readChiefReport">;
 
 async function scene(definitions: Maps = maps, now = Date.now, adapter: SceneAdapter = {}, startChief = true) {
 	const directory = await mkdtemp(join(tmpdir(), "native-workflow-"));
@@ -1228,6 +1228,96 @@ test("unconfirmed end node startup leaves a pending dispatch, blocks finish, and
 		await s.invoke(manager, "run", { action: "finish", outputs: [] }, true);
 		await s.invoke(manager, "run", { action: "dispatch", nodeId: "finish" }, true);
 		expect(launches).toBe(1);
+		expect(s.errors).toEqual([]);
+	} finally { await s.close(); }
+}, 10000);
+
+test("auto_close closes the completed external dispatch once and leaves other nodes alone", async () => {
+	const definitions: Maps = { "close.json": { limit: 1, outputs: [], nodes: {
+		worker: { target: { bot: "worker-bot" }, approval: "auto", outputs: [], autoClose: true, request: "Do the work." },
+		kept: { target: { bot: "kept-bot" }, approval: "auto", outputs: [], request: "Stay open." },
+	} } };
+	const closes: { parent: { callId: string; nodeId: string; attemptId: string }; chatId: string }[] = [];
+	const s = await scene(definitions, Date.now, {
+		async resolveNode(input) { return { kind: "external", input: { bot: input.target!.bot } }; },
+		async launchNode(input) { return { chatId: `chat-${input.parent.nodeId}` }; },
+		async closeNode(input) { closes.push(input); },
+	});
+	try {
+		const root = await s.delegate("close.json");
+		const manager = root.conversationId;
+		const worker = await s.invoke<{ attemptId: string; chatId?: string }>(manager, "run", { action: "dispatch", nodeId: "worker" });
+		await s.runtime.approveNode(worker.chatId!, worker.attemptId, "auto");
+		await s.runtime.reportNode(worker.chatId!, { reportId: "close-report", body: "Ready.", canComplete: true, outputs: [] });
+		const completed = await s.invoke<{ completed: boolean; autoClose?: { status: string } }>(manager, "run",
+			{ action: "complete", nodeId: "worker", reason: "Accepted." });
+		expect(completed).toMatchObject({ completed: true, autoClose: { status: "closed" } });
+		expect(closes).toEqual([{ parent: { callId: root.callId, nodeId: "worker", attemptId: worker.attemptId }, chatId: "chat-worker" }]);
+		await s.reopen();
+		const replayed = await s.invoke<{ completed: boolean; autoClose?: { status: string } }>(manager, "run",
+			{ action: "complete", nodeId: "worker", reason: "Accepted." });
+		expect(replayed).toMatchObject({ completed: true, autoClose: { status: "closed" } });
+		expect(closes).toHaveLength(1);
+		await s.invoke(manager, "collect");
+		const kept = await s.invoke<{ attemptId: string; chatId?: string }>(manager, "run", { action: "dispatch", nodeId: "kept" });
+		await s.runtime.approveNode(kept.chatId!, kept.attemptId, "auto");
+		await s.runtime.reportNode(kept.chatId!, { reportId: "kept-report", body: "Ready.", canComplete: true, outputs: [] });
+		expect(await s.invoke<{ completed: boolean }>(manager, "run", { action: "complete", nodeId: "kept", reason: "Accepted." })).toEqual({ completed: true });
+		expect(closes).toHaveLength(1);
+		expect((await s.runtime.snapshot()).calls[root.callId]!.nodes.kept!.autoClose).toBeUndefined();
+		expect(s.errors).toEqual([]);
+	} finally { await s.close(); }
+}, 10000);
+
+test("a failed auto_close is recorded without blocking completion or finish", async () => {
+	const definitions: Maps = { "fail.json": { limit: 1, outputs: [], nodes: {
+		worker: { target: { bot: "worker-bot" }, approval: "auto", outputs: [], autoClose: true, request: "Do the work." },
+	} } };
+	let attempts = 0;
+	const s = await scene(definitions, Date.now, {
+		async resolveNode(input) { return { kind: "external", input: { bot: input.target!.bot } }; },
+		async launchNode() { return { chatId: "fail-chat" }; },
+		async closeNode() { attempts++; throw Object.assign(new Error("Host refused the close"), { code: "tab-close-failed" }); },
+	});
+	try {
+		const root = await s.delegate("fail.json");
+		const manager = root.conversationId;
+		const worker = await s.invoke<{ attemptId: string; chatId?: string }>(manager, "run", { action: "dispatch", nodeId: "worker" });
+		await s.runtime.approveNode(worker.chatId!, worker.attemptId, "auto");
+		await s.runtime.reportNode(worker.chatId!, { reportId: "fail-report", body: "Ready.", canComplete: true, outputs: [] });
+		const completed = await s.invoke<{ completed: boolean; autoClose?: { status: string; code?: string; message?: string } }>(manager, "run",
+			{ action: "complete", nodeId: "worker", reason: "Accepted." });
+		expect(completed).toMatchObject({ completed: true, autoClose: { status: "failed", code: "tab-close-failed", message: "Host refused the close" } });
+		expect(await s.invoke<{ status: string; outputs: unknown[] }>(manager, "run", { action: "finish", outputs: [] })).toEqual({ status: "finished", outputs: [] });
+		await s.reopen();
+		await s.invoke(manager, "run", { action: "complete", nodeId: "worker", reason: "Accepted." });
+		expect(attempts).toBe(1);
+		expect((await s.runtime.snapshot()).calls[root.callId]!.nodes.worker!.autoClose).toMatchObject({ status: "failed", code: "tab-close-failed" });
+		expect(s.errors).toEqual([]);
+	} finally { await s.close(); }
+}, 10000);
+
+test("auto_close on a child Map dispatch is recorded as skipped, not closed", async () => {
+	const definitions: Maps = {
+		"parent.json": { limit: 1, outputs: [], nodes: {
+			child: { map: "leaf.json", approval: "auto", outputs: [], autoClose: true },
+		} },
+		"leaf.json": { limit: 1, outputs: [], nodes: {} },
+	};
+	let closes = 0;
+	const s = await scene(definitions, Date.now, { async closeNode() { closes++; } });
+	try {
+		const root = await s.delegate("parent.json");
+		const manager = root.conversationId;
+		const child = await s.invoke<{ conversationId: sdk.ConversationId }>(manager, "run", { action: "dispatch", nodeId: "child" });
+		await s.invoke(child.conversationId, "run", { action: "finish", outputs: [] });
+		await s.invoke(child.conversationId, "approve");
+		await s.invoke(child.conversationId, "report", { body: "Child Map finished.", can_complete: true, outputs: [] });
+		await s.invoke(manager, "collect");
+		const completed = await s.invoke<{ completed: boolean; autoClose?: { status: string; reason?: string } }>(manager, "run",
+			{ action: "complete", nodeId: "child", reason: "Accepted." });
+		expect(completed).toMatchObject({ completed: true, autoClose: { status: "skipped" } });
+		expect(closes).toBe(0);
 		expect(s.errors).toEqual([]);
 	} finally { await s.close(); }
 }, 10000);

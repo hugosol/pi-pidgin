@@ -5,7 +5,7 @@ import { createPiDurableDeployment } from "../../../adapters/pi-durable";
 import type { DurableOpenOptions, DurableSDK, DurableToolBridge } from "../../../adapters/pi-durable";
 import type { ToolExecutionDelivery } from "../../../framework/interface/tool";
 import { checkOutputs, mergeOutputs, occupied, own, record, refuse, sameConfig, text, validateDefinition, WorkflowRefusal } from "../shared-logic/model";
-import type { ApprovalOperation, ChiefDelegationPlan, Collection, FileBinding, FrozenMapDefinition, JsonObject, MapDefinition, MapInvocation, NodeDefinition, NodeDispatch, OutputBinding, ParentNode, PendingApproval, WorkflowApproval, WorkflowModel, WorkflowSnapshot, WorkflowThinking } from "../shared-logic/model";
+import type { ApprovalOperation, AutoCloseFact, ChiefDelegationPlan, Collection, FileBinding, FrozenMapDefinition, JsonObject, MapDefinition, MapInvocation, NodeDefinition, NodeDispatch, OutputBinding, ParentNode, PendingApproval, WorkflowApproval, WorkflowModel, WorkflowSnapshot, WorkflowThinking } from "../shared-logic/model";
 import { parseDelegate, parseEmpty, parseExternalReport, parseWorkflowCommand, result, workflowTools, WORKFLOW_EXTENSION_IDS, WORKFLOW_TOOL_NAMES } from "../shared-logic/tools";
 import type { ReportArguments, RunArguments, WorkflowCommand } from "../shared-logic/tools";
 import { isChiefReport } from "../../workflow-chat/common/chief-report";
@@ -48,6 +48,7 @@ export type NativeWorkflowOptions = {
 	readonly loadMap: (name: string) => Promise<MapDefinition>;
 	readonly resolveNode?: (input: ResolveNodeInput) => Promise<ResolvedNode>;
 	readonly launchNode?: (input: LaunchNodeInput) => Promise<LaunchReceipt>;
+	readonly closeNode?: (input: { parent: ParentNode; chatId: string }) => Promise<void>;
 	readonly launchScript?: (input: LaunchNodeInput) => Promise<ScriptLaunchReceipt>;
 	readonly awaitScript?: (input: { parent: ParentNode }) => Promise<ScriptResult>;
 	readonly chiefDefinitions?: (args: ChiefDefinitionsArguments) => Promise<unknown>;
@@ -258,7 +259,7 @@ export function createNativeWorkflow(sdk: DurableSDK, context: Context, options:
 	}
 	if (!record(options.model) || !text(options.model.provider) || !text(options.model.modelId)) throw new Error("Expected a workflow model provider and model ID");
 	const fixed = { version: 3 as const, model: { provider: options.model.provider, modelId: options.model.modelId }, baseExtensions: base.map(extension => extension.name) };
-	const { loadMap, resolveNode, launchNode, launchScript, awaitScript, chiefDefinitions, prepareDelegation, authorizeChief, launchTask, readChiefReport } = options;
+	const { loadMap, resolveNode, launchNode, closeNode, launchScript, awaitScript, chiefDefinitions, prepareDelegation, authorizeChief, launchTask, readChiefReport } = options;
 	const changed = sdk.defineSignal({ name: "durable-workflow.reports", version: 1, schema: { type: "boolean" } });
 	const answer = sdk.defineSignal({ name: "durable-workflow.approval", version: 1, schema: { type: "boolean" } });
 	const ended = sdk.defineSignal({ name: "durable-workflow.ended", version: 1, schema: { type: "boolean" } });
@@ -656,6 +657,29 @@ export function createNativeWorkflow(sdk: DurableSDK, context: Context, options:
 		return { completed: true };
 	}
 
+	type ClosePlan = { callId: string; nodeId: string; attemptId: string; kind: NodeDispatch["execution"]["kind"]; chatId?: string };
+
+	// The completion commit already recorded the closing intent. A failure here is the node's
+	// fact, not a reason to fail the completion that is already committed.
+	async function closeCompleted(plan: ClosePlan | undefined, api: ToolExecutionApi, callContext: Context): Promise<AutoCloseFact | undefined> {
+		const close = closeNode;
+		if (plan === undefined || plan.chatId === undefined || close === undefined) return undefined;
+		let fact: AutoCloseFact;
+		try {
+			await close({ parent: { callId: plan.callId, nodeId: plan.nodeId, attemptId: plan.attemptId }, chatId: plan.chatId });
+			fact = { status: "closed" };
+		} catch (error) {
+			const code = error !== null && typeof error === "object" && "code" in error && typeof error.code === "string" ? error.code : undefined;
+			fact = { status: "failed", ...(code === undefined ? {} : { code }), message: errorMessage(error) };
+		}
+		return await api.commit(async tx => {
+			const current = own(managerOf(await tx.doc(document), api.conversationId).nodes, plan.nodeId);
+			if (current === undefined || current.autoClose?.status !== "closing") return copyJson(current?.autoClose ?? fact) as AutoCloseFact;
+			current.autoClose = fact;
+			return fact;
+		}, callContext);
+	}
+
 	function markApproved(node: NodeDispatch, source: ApprovalSource): ApprovalReceipt {
 		node.approved ??= source;
 		return { approved: true, executionId: node.attemptId, approvalSource: node.approved };
@@ -782,7 +806,33 @@ export function createNativeWorkflow(sdk: DurableSDK, context: Context, options:
 		if (command.tool === "run") {
 			const { args } = command;
 			if (args.action === "dispatch") return result(await dispatch(args.nodeId, api, callContext));
-			return api.commit(async tx => result(await run(tx, await tx.doc(document), args, api)), callContext);
+			const outcome = await api.commit(async (tx): Promise<{ value: unknown; autoClose?: AutoCloseFact; close?: ClosePlan }> => {
+				const state = await tx.doc(document);
+				const value = copyJson(await run(tx, state, args, api));
+				if (args.action !== "complete") return { value };
+				const call = managerOf(state, api.conversationId);
+				const node = own(call.nodes, args.nodeId);
+				const definition = own(call.definition.nodes, args.nodeId);
+				if (node === undefined || definition === undefined || definition.autoClose !== true) return { value };
+				if (node.autoClose !== undefined) return { value, autoClose: copyJson(node.autoClose) as AutoCloseFact };
+				const chatId = node.execution.kind === "external" ? node.execution.chatId : undefined;
+				const skipped: AutoCloseFact | undefined = node.execution.kind === "native"
+					? { status: "skipped", reason: "native child dispatch has no execution Chat" }
+					: chatId === undefined ? { status: "skipped", reason: "dispatch has no Chat identity" } : undefined;
+				if (skipped !== undefined) { node.autoClose = skipped; return { value, autoClose: skipped }; }
+				if (!closeNode) {
+					const failed: AutoCloseFact = { status: "failed", code: "auto-close-unavailable", message: "No host close adapter configured" };
+					node.autoClose = failed;
+					return { value, autoClose: failed };
+				}
+				// The intent is recorded with the completion fact, so a replay after a crash
+				// records uncertainty instead of closing the same execution twice.
+				node.autoClose = { status: "closing" };
+				return { value, close: { callId: call.id, nodeId: args.nodeId, attemptId: node.attemptId, kind: node.execution.kind, chatId } };
+			}, callContext);
+			if (args.action !== "complete") return result(outcome.value);
+			const autoClose = outcome.autoClose ?? await closeCompleted(outcome.close, api, callContext);
+			return result(autoClose === undefined || !record(outcome.value) ? outcome.value : { ...outcome.value, autoClose });
 		}
 		const outcome = await api.commit(async tx => {
 			const state = await tx.doc(document);

@@ -26,6 +26,7 @@ type NodeFields = {
 	readonly map?: string;
 	readonly target?: JsonObject;
 	readonly parameterBindings?: Readonly<Record<string, string>>;
+	readonly autoClose?: boolean;
 	readonly end?: boolean;
 };
 
@@ -70,6 +71,10 @@ export type WorkflowRole = { origin: "root" }
 	| { manages: string; parent?: ParentNode }
 	| { parent: ParentNode };
 
+export type AutoCloseFact = { status: "closing" } | { status: "closed" }
+	| { status: "failed"; code?: string; message: string }
+	| { status: "skipped"; reason: string };
+
 export type NodeDispatch = {
 	attemptId: string;
 	taskId: number;
@@ -80,6 +85,7 @@ export type NodeDispatch = {
 	approved: null | "auto" | "manual";
 	collected: boolean;
 	latestReportIndex?: number;
+	autoClose?: AutoCloseFact;
 	outputs: OutputBinding[];
 } & ({ decision: "pending" } | { decision: "completed"; reason: string });
 
@@ -212,11 +218,12 @@ export function validateDefinition(map: string, definition: unknown): asserts de
 	const availableOutputs = new Set<string>();
 	const dependencies = new Map<string, string[]>();
 	for (const [nodeId, node] of Object.entries(nodes)) {
-		if (!name(nodeId) || !record(node) || !only(node, ["map", "target", "approval", "outputs", "request", "dependsOn", "parameterBindings", "end"])
+		if (!name(nodeId) || !record(node) || !only(node, ["map", "target", "approval", "outputs", "request", "dependsOn", "parameterBindings", "autoClose", "end"])
 			|| (node.approval !== "auto" && node.approval !== "manual") || (node.request !== undefined && !text(node.request))
 			|| (node.map !== undefined && (!name(node.map) || node.target !== undefined))
 			|| (node.target !== undefined && !record(node.target))
 			|| (node.end !== undefined && typeof node.end !== "boolean")
+			|| (node.autoClose !== undefined && typeof node.autoClose !== "boolean")
 			|| (node.parameterBindings !== undefined && (node.target === undefined || !record(node.parameterBindings)
 				|| !Object.entries(node.parameterBindings).every(([id, source]) => text(id) && text(source))))) throw new Error(`Invalid node definition: ${map}/${nodeId}`);
 		const { outputs, dependsOn } = node;
