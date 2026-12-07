@@ -23,7 +23,8 @@ export type ResolveNodeInput = {
 	parameters?: JsonObject;
 	zoneId?: string;
 };
-export type ResolvedNode = { kind: "map"; map: string; zoneId?: string; cwd?: string }
+export type ResolvedNode = { kind: "map"; map: string; zoneId?: string; cwd?: string;
+	model?: WorkflowModel; instructions?: string; thinkingLevel?: WorkflowThinking }
 	| { kind: "external"; input: JsonObject } | { kind: "script"; input: JsonObject } | { kind: "end"; input: JsonObject };
 export type LaunchNodeInput = { parent: ParentNode; input: JsonObject; request: string; expectedOutputs: readonly string[]; end?: true };
 export type ScriptLaunchReceipt = { pid: number };
@@ -543,6 +544,9 @@ export function createNativeWorkflow(sdk: DurableSDK, context: Context, options:
 						...(zoneId === undefined ? {} : { zoneId }), ...(parameters === undefined ? {} : { parameters }) });
 					if (!record(target) || (target.kind === "map"
 						? !text(target.map) || (target.zoneId !== undefined && !text(target.zoneId)) || (target.cwd !== undefined && !text(target.cwd))
+							|| (target.instructions !== undefined && typeof target.instructions !== "string")
+							|| (target.thinkingLevel !== undefined && !["off", "minimal", "low", "medium", "high", "xhigh"].includes(target.thinkingLevel))
+							|| (target.model !== undefined && (!record(target.model) || !text(target.model.provider) || !text(target.model.modelId)))
 						: (target.kind !== "external" && target.kind !== "script" && target.kind !== "end") || !record(target.input))) {
 						return refuse("Original node resolver returned an invalid target");
 					}

@@ -889,6 +889,7 @@ test("chief Map starts only with current authority and preserves manager setting
 	const rootCwd = tmpdir();
 	const childCwd = process.cwd();
 	const model = { provider: "native-workflow-test", modelId: "manager" };
+	const childManager = { provider: "native-workflow-test", modelId: "manager" };
 	const zones: (string | undefined)[] = [];
 	let chiefActive = true;
 	const s = await scene({ "child.json": childDefinition }, Date.now, {
@@ -899,7 +900,8 @@ test("chief Map starts only with current authority and preserves manager setting
 		async authorizeChief() { if (!chiefActive) throw new Error("Chief authority ended"); },
 		async resolveNode(input) {
 			zones.push(input.zoneId);
-			return input.map === "root.json" ? { kind: "map", map: "child.json", zoneId: "child-zone", cwd: childCwd }
+			return input.map === "root.json" ? { kind: "map", map: "child.json", zoneId: "child-zone", cwd: childCwd,
+				model: childManager, instructions: "Child manager Task instructions", thinkingLevel: "low" }
 				: { kind: "external", input: input.target };
 		},
 		async launchNode() { return { chatId: "external-result" }; },
@@ -933,7 +935,8 @@ test("chief Map starts only with current authority and preserves manager setting
 		expect(await s.harness.snapshot(sdk.AgentDoc, root.conversationId, context))
 			.toMatchObject({ model, cwd: rootCwd, instructions: "Original manager Task instructions", thinkingLevel: "high" });
 		const child = await s.invoke(root.conversationId, "run", { action: "dispatch", nodeId: "nested" });
-		expect(await s.harness.snapshot(sdk.AgentDoc, child.conversationId, context)).toMatchObject({ cwd: childCwd });
+		expect(await s.harness.snapshot(sdk.AgentDoc, child.conversationId, context)).toMatchObject({ cwd: childCwd,
+			model: childManager, instructions: "Child manager Task instructions", thinkingLevel: "low" });
 		const worker = await s.invoke(child.conversationId, "run", { action: "dispatch", nodeId: "worker" });
 		expect(zones).toEqual(["operator-zone", "child-zone"]);
 		const outputs = [{ id: "result", path: s.artifact }, { id: "trace", path: join(childCwd, "trace.txt") }];
