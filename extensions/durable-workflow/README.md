@@ -47,7 +47,7 @@ The paired CLI uses the receipt's manager ID for its existing manager page and h
 | Role | Tool | Arguments |
 | --- | --- | --- |
 | Chief | `chief_definitions` | `{ kind: "bots" \| "tasks" \| "maps" \| "zones", id? }`. Only `tasks` and `maps` accept an ID. |
-| Chief | `chief_delegate` | `{ botId, zoneId, input, materials: [{ id, zoneId, path }], parameters?, managerTaskId?, output_rule?: [{ id }] }`. Use an empty array for no materials. Supply `managerTaskId` only for Maps. `parameters` is a named-value object accepted only by a native durable Map; Task delegations reject it. Each delegation requires operator approval. |
+| Chief | `chief_delegate` | `{ botId, zoneId, input, materials: [{ id, zoneId, path }], parameters?, managerTaskId?, output_rule?: [{ id }] }`. Use an empty array for no materials. Supply `managerTaskId` only for Maps. `parameters` is a named-value object accepted only by a native durable Map; Task delegations reject it. A Map input whose definition declares `parameters: "json"` is a named parameter and must be passed under `parameters` keyed by input ID, not in `materials`; `materials` carries only real file bindings. Each delegation requires operator approval. |
 | Chief | `chief_read_report` | `{ id }`. Reads the complete saved report without admitting it again. |
 | Manager | `run` | `{ action: "status" }`, `{ action: "dispatch", nodeId }`, `{ action: "complete", nodeId, reason }`, or `{ action: "finish", outputs }`. |
 | Manager | `collect` | `{}`. Returns new reports once. If no report is ready and a slot is occupied, waits without another model request. |

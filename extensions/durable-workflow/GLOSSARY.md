@@ -20,6 +20,10 @@ _Avoid_: Entire-run configuration snapshot, runtime state
 A structured or text input value identified by name within one Map invocation. The value admitted with the invocation is fixed, regardless of where it came from.
 _Avoid_: Named file input, free-form request
 
+**Parameter schema**:
+The declared field names, types, and requiredness of one named parameter value. The chief fills it, the approval form edits it, and the delegation boundary validates it.
+_Avoid_: Input file format, material list
+
 **Parameter mapping**:
 An explicit assignment of one whole named parameter to one input name on a node. Multiple mappings can assign the same source value to different nodes.
 _Avoid_: Implicit inheritance, field extraction
