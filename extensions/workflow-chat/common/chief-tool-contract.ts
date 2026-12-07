@@ -1,11 +1,15 @@
 import type { ToolDeclaration } from "../../../framework/interface/tool";
 
+type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
+export type ChiefParameters = { [key: string]: JsonValue };
+
 export type ChiefDefinitionsArguments = { kind: "bots" | "tasks" | "maps" | "zones"; id?: string };
 export type ChiefDelegateArguments = {
 	botId: string;
 	zoneId: string;
 	input: string;
 	materials: { id: string; zoneId: string; path: string }[];
+	parameters?: ChiefParameters;
 	managerTaskId?: string;
 	output_rule?: { id: string }[];
 };
@@ -35,6 +39,7 @@ export const chiefToolContracts = {
 			botId: { type: "string", description: "实际 Bot ID，不是 Task ID 或 Map 文件名。" },
 			zoneId: { type: "string", description: "Task 或 Map 管理者的执行位置，不覆盖子图内部节点。" },
 			input: { type: "string", description: "本次完整业务要求，吸收用户最新修正，不是固定 Task 职能。" },
+			parameters: { type: "object", description: "Map 的具名参数；仅 native durable Map 接受，Task 型调用不得提供。", properties: {}, additionalProperties: true },
 			materials: { type: "array", description: "本次材料；无材料时传空数组。Map 输入 ID 对应 map_input_rule.files；路径相对于显式材料 zone。", items: { type: "object", properties: {
 				id: { type: "string", description: "唯一材料 ID。" }, zoneId: { type: "string", description: "材料所属登记 zone ID。" }, path: { type: "string", description: "该 zone 中的文件路径。" },
 			}, required: ["id", "zoneId", "path"], additionalProperties: false } },
@@ -49,7 +54,7 @@ export const chiefToolContracts = {
 export const chiefArgumentErrors = {
 	definitions: "需要 kind=bots/tasks/maps/zones；仅 tasks/maps 可提供非空字符串 id，不接受额外字段。",
 	readReport: "只接受非空字符串 id。",
-	delegate: "需要非空 botId、zoneId、input 与 materials:[{id,zoneId,path}]；可选 output_rule:[{id}]，Map 还须 managerTaskId。不得提供身份、预览 ID、批准字段或额外参数。",
+	delegate: "需要非空 botId、zoneId、input 与 materials:[{id,zoneId,path}]；可选 parameters 对象（仅 native durable Map）、output_rule:[{id}]，Map 还须 managerTaskId。不得提供身份、预览 ID、批准字段或额外参数。",
 };
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -71,7 +76,7 @@ export function isChiefReadReportArguments(params: unknown): params is { id: str
 	return record(params) && Object.keys(params).every(key => key === "id") && text(params.id);
 }
 
-const delegateKeys = ["botId", "zoneId", "input", "materials", "managerTaskId", "output_rule"];
+const delegateKeys = ["botId", "zoneId", "input", "parameters", "materials", "managerTaskId", "output_rule"];
 const materialKeys = ["id", "zoneId", "path"];
 
 export function isChiefDelegateArguments(params: unknown): params is ChiefDelegateArguments {
@@ -79,6 +84,7 @@ export function isChiefDelegateArguments(params: unknown): params is ChiefDelega
 		&& text(params.botId) && text(params.zoneId) && text(params.input) && Array.isArray(params.materials)
 		&& params.materials.every(material => record(material) && Object.keys(material).every(key => materialKeys.includes(key))
 			&& text(material.id) && text(material.zoneId) && text(material.path))
+		&& (!("parameters" in params) || record(params.parameters))
 		&& (!("managerTaskId" in params) || text(params.managerTaskId))
 		&& (!("output_rule" in params) || (Array.isArray(params.output_rule)
 			&& params.output_rule.every(rule => record(rule) && Object.keys(rule).length === 1 && text(rule.id))));

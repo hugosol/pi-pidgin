@@ -348,9 +348,9 @@ export function createNativeWorkflow(sdk: DurableSDK, context: Context, options:
 				let conversationId: number;
 				let work: unknown;
 				if (parent === undefined) {
-					const { map, request, definition, conversationId: manager } = state.calls[id];
+					const { map, request, definition, conversationId: manager, parameters } = state.calls[id];
 					conversationId = manager;
-					work = { role: "manager", map, request, definition };
+					work = { role: "manager", map, request, definition, ...(parameters === undefined ? {} : { parameters }) };
 				} else {
 					const owner = state.calls[parent.callId];
 					const { execution } = owner.nodes[parent.nodeId];
@@ -441,6 +441,7 @@ export function createNativeWorkflow(sdk: DurableSDK, context: Context, options:
 				return { ...operation, plan: { kind: "task", ...preview } };
 			}
 			if (plan.kind !== "map" || !text(plan.map) || !text(plan.request)
+				|| (plan.parameters !== undefined && !record(plan.parameters))
 				|| (plan.instructions !== undefined && typeof plan.instructions !== "string")
 				|| (plan.cwd !== undefined && !text(plan.cwd))
 				|| (plan.model !== undefined && (!record(plan.model) || !text(plan.model.provider) || !text(plan.model.modelId)))
@@ -449,8 +450,9 @@ export function createNativeWorkflow(sdk: DurableSDK, context: Context, options:
 			}
 			const definition = copyJson(plan.definition, { omitUndefinedProperties: true });
 			validateDefinition(plan.map, definition);
-			const { map, request, instructions, thinkingLevel, cwd, model } = plan;
+			const { map, request, parameters, instructions, thinkingLevel, cwd, model } = plan;
 			return { ...operation, plan: { kind: "map", ...preview, map, request, definition,
+				...(parameters === undefined || Object.keys(parameters).length === 0 ? {} : { parameters: copyJson(parameters) as JsonObject }),
 				...(instructions === undefined ? {} : { instructions }), ...(thinkingLevel === undefined ? {} : { thinkingLevel }),
 				...(cwd === undefined ? {} : { cwd }), ...(model === undefined ? {} : { model: { provider: model.provider, modelId: model.modelId } }) } };
 		} catch (error) {
@@ -474,11 +476,11 @@ export function createNativeWorkflow(sdk: DurableSDK, context: Context, options:
 				const state = await tx.doc(document);
 				const existing = own(state.calls, id);
 				if (existing) return { callId: id, conversationId: existing.conversationId };
-				const { map, definition, request } = plan;
+				const { map, definition, request, parameters } = plan;
 				const origin = { kind: "chief" as const, conversationId: api.conversationId, zoneId: args.zoneId,
 					outputIds: args.output_rule?.map(rule => rule.id) ?? [] };
 				const child = await spawn(tx, state, id, { ownership: { kind: "conversation" }, conversationId: api.conversationId, background: true },
-					{ invocation: { map, definition, request, origin } }, plan);
+					{ invocation: { map, definition, request, origin, ...(parameters === undefined ? {} : { parameters }) } }, plan);
 				return { callId: id, conversationId: child.conversationId };
 			}, callContext);
 		}

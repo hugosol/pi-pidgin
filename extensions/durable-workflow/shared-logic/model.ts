@@ -34,6 +34,7 @@ export type ChiefDelegationPlan = ChiefDelegationPreview & ({ kind: "task" } | {
 	map: string;
 	definition: MapDefinition;
 	request: string;
+	parameters?: JsonObject;
 	instructions?: string;
 	thinkingLevel?: WorkflowThinking;
 	cwd?: string;

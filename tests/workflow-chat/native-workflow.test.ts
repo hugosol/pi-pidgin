@@ -84,7 +84,8 @@ async function scene(definitions: Maps = maps, now = Date.now, adapter: SceneAda
 		loadMap,
 		async prepareDelegation(args) {
 			return { kind: "map", title: "Confirm Bot delegation", message: args.input, map: args.botId,
-				definition: await loadMap(args.botId), request: args.input };
+				definition: await loadMap(args.botId), request: args.input,
+				...(args.parameters === undefined ? {} : { parameters: args.parameters }) };
 		},
 		...adapter,
 		model: { provider: provider.provider.id, modelId: provider.getModel().id }, baseExtensions: [tools],
@@ -411,6 +412,46 @@ test.each(["manual approval", "invalid PID", "uncertain startup"] as const)("nat
 		expect(launches).toBe(outcome === "manual approval" ? 0 : 1);
 		expect(deliveries).toBe(0);
 		expect(s.errors).toEqual([]);
+	} finally { await s.close(); }
+});
+
+test("chief freezes named parameters for the root manager and node mapping", async () => {
+	const definitions: Record<string, MapDefinition> = { "chief-parameters.json": { limit: 1, outputs: [], nodes: {
+		first: { approval: "auto", target: { botId: "worker" }, outputs: [], parameterBindings: { request: "clone" } },
+	} } };
+	const resolved: unknown[] = [];
+	const s = await scene(definitions, Date.now, {
+		async resolveNode(input) {
+			resolved.push(input.parameters);
+			throw new Error("Stop at node input resolution");
+		},
+	});
+	try {
+		const parameters = { clone: { github_url: "git@github.com:example/repo.git", parent_directory: "/work/repos" } };
+		const command = await s.send(s.chief.id, "chief_delegate", { ...s.mapArguments("chief-parameters.json"), parameters });
+		const approval = await s.pending(s.chief.id);
+		expect(approval.tool === "chief_delegate" ? approval.plan : undefined).toMatchObject({ kind: "map", parameters });
+		expect(await s.runtime.answerApproval(approval.id, true)).toBe(true);
+		const launch = await s.settle(command);
+		const call = (await s.runtime.snapshot()).calls[launch.callId]!;
+		expect(call.parameters).toEqual(parameters);
+		const manager = (await s.harness.conversation(launch.conversationId, context))!;
+		await manager.waitForIdle(context);
+		const work = (await manager.entries({}, 50, undefined, context)).items.flatMap(entry => entry.model ?? [])
+			.find(message => message.role === "user" && contentText(message.content).startsWith("Workflow work input:"));
+		if (work?.role !== "user") throw new Error("Missing manager work input");
+		const input = JSON.parse(contentText(work.content).slice("Workflow work input:\n".length));
+		expect(input.parameters).toEqual(parameters);
+		await s.invoke(launch.conversationId, "run", { action: "dispatch", nodeId: "first" }, true);
+		expect(resolved).toEqual([{ request: structuredClone(parameters.clone) }]);
+	} finally { await s.close(); }
+});
+
+test("chief rejects array parameters before preparing a Map delegation", async () => {
+	const s = await scene();
+	try {
+		await s.invoke(s.chief.id, "chief_delegate", { ...s.mapArguments("inner"), parameters: [] }, true);
+		expect(await s.runtime.pendingApprovals()).toEqual([]);
 	} finally { await s.close(); }
 });
 

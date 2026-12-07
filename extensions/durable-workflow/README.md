@@ -24,6 +24,8 @@ An end node resolves to an `end` dispatch. Its Chat starts once with the standal
 
 Supply `chiefDefinitions`, `prepareDelegation`, `authorizeChief`, `launchTask`, and `readChiefReport` in the herdr-bot integration. The chief uses them to query definitions, prepare an approval, verify current authority before recording an operator answer or starting a Map, start a Task, and explicitly read a saved report. `prepareDelegation` returns either display details for a Task or the current Map definition and manager settings for a Map. A deployment used only for the scheduler does not need these callbacks.
 
+For a Map delegation, `prepareDelegation` may return `parameters`, a named-value object from `chief_delegate`. The approved values are frozen in the Map invocation and shown in the root manager work input; Task delegations reject them. Real file inputs remain separate and unsupported in this unit.
+
 After approval, `launchTask` receives the stable delegation ID and approved arguments. The host loads the current Task and Suite at execution. A successful tool call returns a startup receipt with the Chat ID and stage. It does not wait for work or a report. A refused approval never starts a Chat. An uncertain startup is not retried automatically. A Map approval uses its frozen Map definition and returns an independent manager conversation.
 
 After checking current chief authority and report provenance, the trusted host calls `receiveChiefReport({ reportId, report })`. The chief receives the full report once per ID. A repeated receipt returns `process: false` without a new model run. Delivery does not mean presentation, reading, or acceptance. The operator can still ask to view the saved report using `chief_read_report`.
@@ -45,7 +47,7 @@ The paired CLI uses the receipt's manager ID for its existing manager page and h
 | Role | Tool | Arguments |
 | --- | --- | --- |
 | Chief | `chief_definitions` | `{ kind: "bots" \| "tasks" \| "maps" \| "zones", id? }`. Only `tasks` and `maps` accept an ID. |
-| Chief | `chief_delegate` | `{ botId, zoneId, input, materials: [{ id, zoneId, path }], managerTaskId?, output_rule?: [{ id }] }`. Use an empty array for no materials. Supply `managerTaskId` only for Maps. Each delegation requires operator approval. |
+| Chief | `chief_delegate` | `{ botId, zoneId, input, materials: [{ id, zoneId, path }], parameters?, managerTaskId?, output_rule?: [{ id }] }`. Use an empty array for no materials. Supply `managerTaskId` only for Maps. `parameters` is a named-value object accepted only by a native durable Map; Task delegations reject it. Each delegation requires operator approval. |
 | Chief | `chief_read_report` | `{ id }`. Reads the complete saved report without admitting it again. |
 | Manager | `run` | `{ action: "status" }`, `{ action: "dispatch", nodeId }`, `{ action: "complete", nodeId, reason }`, or `{ action: "finish", outputs }`. |
 | Manager | `collect` | `{}`. Returns new reports once. If no report is ready and a slot is occupied, waits without another model request. |
