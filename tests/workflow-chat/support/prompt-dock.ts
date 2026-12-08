@@ -14,23 +14,13 @@ export interface RoleDock {
 	readonly session: ControlledSession;
 	readonly capture: CaptureServer;
 	select(name: string, params: unknown): void;
-	reopen(sessionPath: string): Promise<void>;
 	close(): Promise<void>;
 }
 
-const ROLE_EXTENSIONS = {
-	manager: ["manager-chat"],
-	node: ["node-chat"],
-	chief: ["chief-chat"],
-	dual: ["manager-chat", "node-chat"],
-	"chief-report": ["chief-report"],
-	"manager+chief-report": ["manager-chat", "chief-report"],
-} as const;
+export type DockRole = "node" | "chief-report";
 
-export type DockRole = keyof typeof ROLE_EXTENSIONS;
-
-export function roleEntrypoints(deployment: string, host: "omp" | "pi", role: DockRole): string[] {
-	return ROLE_EXTENSIONS[role].map(extension => join(deployment, `entrypoints/${host}-auto/${extension}.ts`));
+export function roleEntrypoint(deployment: string, host: "omp" | "pi", role: DockRole): string {
+	return join(deployment, `entrypoints/${host}-auto/${role === "node" ? "node-chat" : role}.ts`);
 }
 
 /** S1: shipped automatic role entries, real OMP Prompt/history, controlled provider only. */
@@ -63,7 +53,7 @@ export async function promptDock(role: DockRole, options: {
 	else if (options.config !== undefined) writeFileSync(configPath, options.config);
 	if (options.misleadingConfig !== undefined) {
 		for (const base of [root.workDir, deployment]) {
-			for (const id of ["workflow-chat", "manager-chat", "node-chat"]) {
+			for (const id of ["workflow-chat", "node-chat", "chief-report"]) {
 				if (base === deployment && id === "workflow-chat") continue;
 				const directory = join(base, "extensions", id);
 				mkdirSync(directory, { recursive: true });
@@ -71,15 +61,15 @@ export async function promptDock(role: DockRole, options: {
 			}
 		}
 	}
-	let entries = roleEntrypoints(deployment, "omp", role);
+	let entry = roleEntrypoint(deployment, "omp", role);
 	if (options.missingNativeIdentity) {
 		const fixture = "tests/harness-dock/fixtures/workflow-missing-identity";
 		cpSync(join(REPO_ROOT, fixture), join(deployment, fixture), { recursive: true });
-		entries = [join(deployment, fixture, "entrypoint.ts")];
+		entry = join(deployment, fixture, "entrypoint.ts");
 	}
 	const doc = options.config === null ? undefined : parseDocument(readFileSync(configPath, "utf8"));
 	const endpoint = doc?.errors.length === 0 ? doc.get("endpoint") : undefined;
-	const extensions = [join(REPO_ROOT, "tests/harness-dock/fixtures/extension-root/provider.ts"), deployRoleAdmission(deployment, typeof endpoint === "string" ? endpoint : ""), ...entries];
+	const extensions = [join(REPO_ROOT, "tests/harness-dock/fixtures/extension-root/provider.ts"), deployRoleAdmission(deployment, typeof endpoint === "string" ? endpoint : ""), entry];
 	if (options.observeIdentity) {
 		const fixture = "tests/harness-dock/fixtures/workflow-identity";
 		cpSync(join(REPO_ROOT, fixture), join(deployment, fixture), { recursive: true });
@@ -94,17 +84,12 @@ export async function promptDock(role: DockRole, options: {
 	try {
 		const startup = { harness: await resolveInstalledOmp(), runRoot: root, extensions,
 			extraArgs: options.headless ? ["--no-ui"] : [],
-			model: DOCK_MODEL_SELECTOR, env: { [DOCK_CAPTURE_BASE_URL_ENV]: capture.baseUrl, WORKFLOW_DOCK_ROLE: role,
+			model: DOCK_MODEL_SELECTOR, env: { [DOCK_CAPTURE_BASE_URL_ENV]: capture.baseUrl,
 				...(options.isolatedHome ? { HOME: root.path, USERPROFILE: root.path, APPDATA: root.path, LOCALAPPDATA: root.path,
 					XDG_CONFIG_HOME: root.path, XDG_DATA_HOME: root.path, XDG_STATE_HOME: root.path, XDG_CACHE_HOME: root.path } : {}) } };
 		session = await ControlledSession.start(startup);
 		return { root, get session() { return session!; }, capture,
 			select(name: string, params: unknown) { next = { name, arguments: JSON.stringify(params) }; },
-			async reopen(sessionPath: string) {
-				if (session!.exited()) session = await ControlledSession.start(startup);
-				const restored = await session!.request({ type: "switch_session", sessionPath });
-				if (restored.success !== true) throw new Error(`OMP role restore failed: ${JSON.stringify(restored)}`);
-			},
 			async close() {
 				try { await session!.stop(); } finally {
 					// Opt-in artifacts are actual model requests and persisted sessions, never model-quality evidence.
@@ -137,7 +122,6 @@ export function providerMessages(request: CapturedRequest): { role: string; cont
 }
 
 const GUIDANCE_MARKERS = {
-	manager: "使用 run 查询当前现场",
 	node: "正常成果准备好后，调用 approve",
 	"chief-report": "需要交接结果或报告失败、受阻情况时",
 } as const;

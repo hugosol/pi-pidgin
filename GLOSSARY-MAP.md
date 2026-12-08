@@ -8,8 +8,8 @@
 
 - [model-cost](./extensions/model-cost/GLOSSARY.md): distinguishes response accounting, Turn usage, Round totals, Session totals, the accounting reset with its consumption archive and boundary balance reading, the storage root/baseline the consumption document lives in, the entry's display preference with its agent tree, season boundary wait and accrued bar, the host's widget drawing form, and the legacy widget's Turn statistic.
 
-- [workflow-chat](./extensions/workflow-chat/GLOSSARY.md): manager-chat and node-chat serve the manager and node-executor roles of a Map Run; Run and handoff completion are distinct from a framework Round or Chat exit.
-- [durable-workflow](./extensions/durable-workflow/GLOSSARY.md): native Map invocations, dispatch slots and report consumption; business handoff remains distinct from native Task and Conversation lifetime.
+- [workflow-chat](./extensions/workflow-chat/GLOSSARY.md): node execution and reporting from Pi and OMP. Run and handoff completion are distinct from a framework Round or Chat exit.
+- [durable-workflow](./extensions/durable-workflow/GLOSSARY.md): native chief and manager roles, Map invocations, dispatch slots, and report consumption. Business handoff remains distinct from native Task and Conversation lifetime.
 
 - [pstack-suite](./pstack-suite/GLOSSARY.md): distinguishes the upstream snapshot and its baseline, the resource manifest, local adaptations, and delivered resources.
 

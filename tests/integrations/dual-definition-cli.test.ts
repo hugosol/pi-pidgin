@@ -19,7 +19,7 @@ function fixtureRoot(missing?: "onUserInput" | "onTurn", single = false): string
 	);
 	writeFixture(root, "adapters/fixture/internal/port.ts", adapter);
 	writeFixture(root, "extensions/chat/common.ts", "export function sharedWork(): void {};");
-	for (const [role, event] of [["manager", "user_input"], ["node", "turn_start"]] as const) {
+	for (const [role, event] of [["coordinator", "user_input"], ["node", "turn_start"]] as const) {
 		if (single && role === "node") continue;
 		writeFixture(root, `extensions/chat/${role}-definition.ts`, `import { defineExtension } from "../../framework/interface";
 export const definition = defineExtension({ id: "${role}-chat", displayName: "${role}" });`);
@@ -55,12 +55,12 @@ describe("P4 independent declarations through the integration command", () => {
 		const { status, report } = check(fixtureRoot());
 		expect(status, JSON.stringify(report)).toBe(0);
 		expect(report).toMatchObject({ complete: true, behaviorTestsRun: false });
-		expect(report.results.map(result => result.extension)).toEqual(["manager-chat", "node-chat"]);
-		const [manager, node] = report.results;
-		expect(manager?.diagnostics).toEqual([]);
+		expect(report.results.map(result => result.extension)).toEqual(["coordinator-chat", "node-chat"]);
+		const [coordinator, node] = report.results;
+		expect(coordinator?.diagnostics).toEqual([]);
 		expect(node?.diagnostics).toEqual([]);
-		expect(manager?.contracts.find(item => item.id === "port:onUserInput")?.supply?.status).toBe("provided");
-		expect(manager?.contracts.some(item => item.id === "port:onTurn")).toBe(false);
+		expect(coordinator?.contracts.find(item => item.id === "port:onUserInput")?.supply?.status).toBe("provided");
+		expect(coordinator?.contracts.some(item => item.id === "port:onTurn")).toBe(false);
 		expect(node?.contracts.find(item => item.id === "port:onTurn")?.supply?.status).toBe("provided");
 		expect(node?.contracts.some(item => item.id === "port:onUserInput")).toBe(false);
 	});
@@ -68,7 +68,7 @@ describe("P4 independent declarations through the integration command", () => {
 	// Selecting a declaration must retain its own assembly and implementation, but not another
 	// role's gap. A directory-wide scan would incorrectly return 1 for the healthy selection.
 	test.each([
-		["manager", "onTurn", "manager-chat", "port:onUserInput"],
+		["coordinator", "onTurn", "coordinator-chat", "port:onUserInput"],
 		["node", "onUserInput", "node-chat", "port:onTurn"],
 	] as const)("selects only the %s declaration source", (role, missing, id, required) => {
 		const { status, report } = check(fixtureRoot(missing), `extensions/chat/${role}-definition.ts`);
@@ -82,7 +82,7 @@ describe("P4 independent declarations through the integration command", () => {
 		const { status, report } = check(fixtureRoot(missing, true));
 		expect(status).toBe(missing === undefined ? 0 : 1);
 		expect(report.results).toHaveLength(1);
-		expect(report.results[0]).toMatchObject({ extension: "manager-chat", complete: missing === undefined, diagnostics: [] });
+		expect(report.results[0]).toMatchObject({ extension: "coordinator-chat", complete: missing === undefined, diagnostics: [] });
 		expect(report.results[0]?.contracts.find(item => item.id === "port:onUserInput")?.supply?.status).toBe(missing === undefined ? "provided" : "unavailable");
 	});
 
@@ -90,7 +90,7 @@ describe("P4 independent declarations through the integration command", () => {
 	// authored requirements. S3 must report unresolved ownership rather than guess by filename.
 	test("does not certify authored implementations whose role cannot be determined", () => {
 		const root = fixtureRoot();
-		for (const role of ["manager", "node"]) {
+		for (const role of ["coordinator", "node"]) {
 			writeFixture(root, `extensions/chat/${role}.ts`, `export { definition } from "./${role}-definition";`);
 		}
 		const { status, report } = check(root);
@@ -98,7 +98,7 @@ describe("P4 independent declarations through the integration command", () => {
 		expect(report.results).toHaveLength(2);
 		expect(report.results.every(result => !result.complete)).toBe(true);
 		expect(report.results[0]?.diagnostics).toContainEqual(expect.objectContaining({
-			code: "demand/implementation-owner", file: "extensions/chat/manager-implementation.ts",
+			code: "demand/implementation-owner", file: "extensions/chat/coordinator-implementation.ts",
 		}));
 		expect(report.results[1]?.diagnostics).toContainEqual(expect.objectContaining({
 			code: "demand/implementation-owner", file: "extensions/chat/node-implementation.ts",
@@ -109,7 +109,7 @@ describe("P4 independent declarations through the integration command", () => {
 		const root = fixtureRoot("onTurn");
 		const result = run(root);
 		expect(result.status).toBe(1);
-		expect(result.stdout).toContain("manager-chat / fixture: COMPLETE");
+		expect(result.stdout).toContain("coordinator-chat / fixture: COMPLETE");
 		expect(result.stdout).toContain("node-chat / fixture: INCOMPLETE");
 		expect(result.stdout).toContain("UNAVAILABLE port:onTurn (required) — fixture lacks onTurn");
 		expect(result.stdout).toContain("source extensions/chat/node-implementation.ts:");
@@ -118,16 +118,16 @@ describe("P4 independent declarations through the integration command", () => {
 		expect(invalid.report).toMatchObject({ complete: false, error: "Unknown option: --unknown-option" });
 	});
 
-	// P4: a missing manager capability must not fail node, and the second role must not
-	// inherit manager's successful supply result. Literal expected owners are independent.
+	// P4: a missing coordinator capability must not fail node, and the second role must not
+	// inherit coordinator's successful supply result. Literal expected owners are independent.
 	test.each([
-		["onUserInput", "manager-chat", "node-chat", "manager-implementation.ts"],
-		["onTurn", "node-chat", "manager-chat", "node-implementation.ts"],
+		["onUserInput", "coordinator-chat", "node-chat", "coordinator-implementation.ts"],
+		["onTurn", "node-chat", "coordinator-chat", "node-implementation.ts"],
 	] as const)("attributes missing %s only to %s", (member, failedRole, passingRole, origin) => {
 		const { status, report } = check(fixtureRoot(member));
 		expect(status).toBe(1);
 		expect(report.complete).toBe(false);
-		expect(report.results.map(result => result.extension)).toEqual(["manager-chat", "node-chat"]);
+		expect(report.results.map(result => result.extension)).toEqual(["coordinator-chat", "node-chat"]);
 		const failed = report.results.find(result => result.extension === failedRole);
 		const passed = report.results.find(result => result.extension === passingRole);
 		expect(failed).toMatchObject({ complete: false, diagnostics: [] });

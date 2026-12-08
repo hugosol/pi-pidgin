@@ -1,7 +1,6 @@
 import { defineExtension } from "../../../framework/interface";
 import { chatCredentials, openChatConnection } from "../../../extensions/chat-connection";
 import { WorkflowRequests } from "../../../extensions/workflow-chat/common/requests";
-import { ManagerActions } from "../../../extensions/workflow-chat/manager-chat/shared-logic/actions";
 import { NodeReports } from "../../../extensions/workflow-chat/node-chat/shared-logic/report";
 import { portDouble } from "../../framework/support/harness-port-double";
 
@@ -34,7 +33,6 @@ export function businessRoles(endpoint: string, native?: { readonly scope: objec
 	const authority = native ? undefined : openChatConnection(nativeScope, sessionId, chatCredentials(chatId, "business-test-token"), { business: true, roleReadiness: "transport-only" });
 	return {
 		sessionId, chatId,
-		manager: new ManagerActions(requests),
 		node: new NodeReports(requests),
 		close() { authority?.close(); lifetime.abort(); },
 	};

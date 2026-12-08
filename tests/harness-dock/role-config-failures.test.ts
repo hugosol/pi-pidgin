@@ -5,7 +5,7 @@ import { promptDock } from "../workflow-chat/support/prompt-dock";
 // tool set treated as success. Violation: fall back to valid cwd/ID-derived config.
 // Each deployment has a valid tempting fallback endpoint; observe both the actual
 // host diagnostic and zero HTTP calls, for both independent role IDs.
-for (const role of ["manager", "node"] as const) {
+for (const role of ["node", "chief-report"] as const) {
 	for (const failure of ["missing", "yaml", "business"] as const) {
 		test(`P8 ${role} ${failure} configuration fails recognizably without a fallback request`, async () => {
 			const calls: string[] = [];
@@ -20,14 +20,14 @@ for (const role of ["manager", "node"] as const) {
 				try {
 					expect((await dock.session.prompt("CONFIGURATION-FAILURE-ACCEPTANCE")).status).toBe("completed");
 					const diagnostics = `${dock.session.stderr()}\n${JSON.stringify(dock.session.frames())}`;
-					expect(diagnostics).toContain(`${role}-chat`);
+					expect(diagnostics).toContain(role === "node" ? "node-chat" : role);
 					expect(diagnostics).toContain("configuration");
 					expect(diagnostics).toContain("extensions");
 					expect(diagnostics).toContain("workflow-chat");
 					expect(diagnostics).toContain(failure === "missing" ? "does not exist" : failure === "yaml" ? "not valid YAML" : 'requestTimeoutMs');
 					if (failure === "business") expect(diagnostics).toContain("milliseconds");
 					const first = dock.capture.requests()[0]!.json as { tools: { function: { name: string } }[] };
-					for (const name of ["run", "collect", "report"]) expect(first.tools.some(tool => tool.function.name === name)).toBe(false);
+					for (const name of ["approve", "report", "chief_report", "chief_resend_report"]) expect(first.tools.some(tool => tool.function.name === name)).toBe(false);
 					expect(calls).toEqual([]);
 					console.log(JSON.stringify({ promise: "P8", role, failure, diagnostic: dock.session.stderr(), fallbackRequests: calls.length }));
 				} finally { await dock.close(); }

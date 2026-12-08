@@ -105,18 +105,13 @@ class PanelDouble {
 			hostname: "127.0.0.1",
 			fetch: async request => {
 				const path = new URL(request.url).pathname;
-				if (path === "/api/chief/qualify" && request.method === "POST") {
+				if ((path === "/api/workflow/node/context" || path === "/api/workflow/node/report") && request.method === "POST") {
 					const admission = panel.#authorizedBusiness(request);
 					const body = await request.json() as { chatId?: string };
 					if (!admission || body.chatId !== admission.chatId) return Response.json({ code: "invalid-chat-credentials" }, { status: 401 });
-					return Response.json({ current: { chatId: admission.chatId, claimId: `claim-${admission.chatId}`, phase: "registered" } });
-				}
-				if (path === "/api/agent/scheduler/bots" && request.method === "GET") {
-					const chatId = request.headers.get("x-herdr-chat-id");
-					const authorization = request.headers.get("authorization");
-					panel.businessRequests.push({ chatId, authorization });
-					if (panel.#authorizedBusiness(request)) return Response.json({ bots: [{ id: "controlled-bot" }] });
-					return Response.json({ code: "invalid-chat-credentials" }, { status: 401 });
+					if (path.endsWith("/context")) return Response.json({ runId: admission.chatId, nodeId: "controlled-node", executionId: "controlled-execution" });
+					panel.businessRequests.push({ chatId: admission.chatId, authorization: admission.authorization });
+					return Response.json({ saved: true, report: { id: "controlled-report" } });
 				}
 				if (path !== "/api/sessions/events" || request.method !== "POST") return new Response(null, { status: 404 });
 				const body = await request.text();
@@ -488,20 +483,20 @@ describe("navigation and an owner boundary never apply the startup again (P21, P
 	}, 300_000);
 });
 
-test("real OMP workflow reads use current native admission, and ordinary dialogue still runs after off", async () => {
-	let callDefinitionTool = false;
-	const run = createRun("connect-bot-chief-chat", () => {
-		if (!callDefinitionTool) return undefined;
-		callDefinitionTool = false;
-		return { toolCall: { name: "chief_definitions", arguments: JSON.stringify({ kind: "bots" }) } };
+test("real OMP node reports use current native admission, and ordinary dialogue still runs after off", async () => {
+	let callReport = false;
+	const run = createRun("connect-bot-node-chat", () => {
+		if (!callReport) return undefined;
+		callReport = false;
+		return { toolCall: { name: "report", arguments: JSON.stringify({ body: "Node progress", can_complete: false }) } };
 	});
 	let session: ControlledSession | undefined;
 	try {
-		session = await openSession(run, [entrypoint(run, "auto", "connect-bot"), path.join(run.deployment, "entrypoints", "omp-auto", "chief-chat.ts")]);
+		session = await openSession(run, [entrypoint(run, "auto", "connect-bot"), path.join(run.deployment, "entrypoints", "omp-auto", "node-chat.ts")]);
 		expect(await areaReaches(session, [CONNECT_BOT_LINE])).toBe(true);
-		const readDefinitions = async () => {
-			callDefinitionTool = true;
-			expect((await session!.prompt("Read Bot definitions once.")).status).toBe("completed");
+		const report = async () => {
+			callReport = true;
+			expect((await session!.prompt("Send one progress report.")).status).toBe("completed");
 			const results = session!.frames().filter(frame => frame.type === "tool_execution_end");
 			return results[results.length - 1]?.result;
 		};
@@ -510,15 +505,14 @@ test("real OMP workflow reads use current native admission, and ordinary dialogu
 			const data = state.data as { sessionId?: string } | undefined;
 			const sessionId = data?.sessionId;
 			if (!sessionId) throw new Error("the harness did not report the native session ID");
-			// The loader can bind the chief tools after Connect Bot starts. Wait for a protected
-			// issuance for this native ID, regardless of any earlier ordinary registration.
+			// Wait for protected admission even if Connect Bot registered before the node bound.
 			expect(await waitFor(() => {
 				const admission = run.panel.protectedAdmission(sessionId);
 				return admission !== undefined && run.panel.kinds("state").some(event => event.chatId === admission.chatId);
 			})).toBe(true);
 			const admission = run.panel.protectedAdmission(sessionId)!;
 			const providerIndex = run.capture.requests().length;
-			expect(JSON.stringify(await readDefinitions())).toContain("controlled-bot");
+			expect(JSON.stringify(await report())).toContain("controlled-report");
 			const provider = requestAt(run, providerIndex);
 			expect(provider.raw).toContain("当前会话的已确认角色");
 			expect(provider.raw).toContain(admission.chatId);
@@ -535,8 +529,8 @@ test("real OMP workflow reads use current native admission, and ordinary dialogu
 		expect((await session.prompt("/connect-bot off")).status).toBe("completed");
 		expect(await noticeReaches(session, DISCONNECTED)).toBe(true);
 		const beforeOfflineTurn = run.capture.requests().length;
-		expect(JSON.stringify(await readDefinitions())).toContain("chat-unavailable");
-		expect(run.capture.requests()[beforeOfflineTurn]?.raw).toContain("Read Bot definitions once.");
+		expect(JSON.stringify(await report())).toContain("chat-unavailable");
+		expect(run.capture.requests()[beforeOfflineTurn]?.raw).toContain("Send one progress report.");
 		expect(run.panel.businessRequests).toHaveLength(2);
 		for (const { authorization } of [first, replacement]) {
 			expect(JSON.stringify(run.capture.requests())).not.toContain(authorization.slice("Bearer ".length));

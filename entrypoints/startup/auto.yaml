@@ -25,10 +25,6 @@ connect-bot:
   enabled: true
 node-chat:
   enabled: true
-manager-chat:
-  enabled: true
-chief-chat:
-  enabled: true
 chief-report:
   enabled: true
 poteto-mode:
