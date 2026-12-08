@@ -260,7 +260,7 @@ export function validateDefinition(map: string, definition: unknown): asserts de
 			|| (node.target !== undefined && !record(node.target))
 			|| (node.end !== undefined && typeof node.end !== "boolean")
 			|| (node.autoClose !== undefined && typeof node.autoClose !== "boolean")
-			|| (node.parameterBindings !== undefined && (node.target === undefined || !record(node.parameterBindings)
+			|| (node.parameterBindings !== undefined && ((node.target === undefined && node.map === undefined) || !record(node.parameterBindings)
 				|| !Object.entries(node.parameterBindings).every(([id, source]) => text(id) && text(source))))) throw new Error(`Invalid node definition: ${map}/${nodeId}`);
 		const { outputs, dependsOn } = node;
 		checkNames(outputs, `${map}/${nodeId} outputs`);
@@ -296,8 +296,10 @@ export function occupied(call: MapInvocation): number {
 }
 
 export function checkOutputs(outputs: readonly OutputBinding[], ids: readonly string[], required: boolean) {
-	if (outputs.some(output => !ids.includes(output.id))) refuse("Invalid output binding");
-	if (required && ids.some(id => !outputs.some(output => output.id === id))) refuse("Missing declared output");
+	const undeclared = outputs.find(output => !ids.includes(output.id));
+	if (undeclared) refuse(`Output binding ${undeclared.id} is not declared by this Map`);
+	const missing = ids.filter(id => !outputs.some(output => output.id === id));
+	if (required && missing.length) refuse(`Missing declared output${missing.length === 1 ? "" : "s"}: ${missing.join(", ")}`);
 }
 
 export function mergeOutputs(existing: readonly OutputBinding[], submitted: readonly OutputBinding[]): OutputBinding[] {

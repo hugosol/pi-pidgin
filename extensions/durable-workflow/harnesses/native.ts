@@ -25,7 +25,7 @@ export type ResolveNodeInput = {
 	zoneId?: string;
 };
 export type ResolvedNode = { kind: "map"; map: string; zoneId?: string; cwd?: string;
-	model?: WorkflowModel; instructions?: string; thinkingLevel?: WorkflowThinking; files?: FileBinding[] }
+	model?: WorkflowModel; instructions?: string; thinkingLevel?: WorkflowThinking; files?: FileBinding[]; parameters?: JsonObject }
 	| { kind: "external"; input: JsonObject } | { kind: "script"; input: JsonObject } | { kind: "end"; input: JsonObject };
 export type LaunchNodeInput = { parent: ParentNode; input: JsonObject; request: string; expectedOutputs: readonly string[]; end?: true };
 export type LaunchNodeSubmit = LaunchNodeInput & { chatId: string };
@@ -236,7 +236,8 @@ function workForNode(parent: MapInvocation, nodeId: string, child?: MapInvocatio
 	return { role: child === undefined ? "node" : "manager and node", request: child?.request ?? nodeRequest(parent, nodeId, node), nodeId,
 		parentMap: parent.map, parentRequest: parent.request, approval: node.approval, expectedOutputs: node.outputs,
 		dependencies: dependenciesOf(parent, node), ...(child === undefined ? {} : { map: child.map, definition: child.definition }),
-		...(child?.files === undefined ? {} : { files: child.files }) };
+		...(child?.files === undefined ? {} : { files: child.files }),
+		...(child?.parameters === undefined ? {} : { parameters: child.parameters }) };
 }
 
 function managerStatus(call: MapInvocation) {
@@ -593,7 +594,7 @@ export function createNativeWorkflow(sdk: DurableSDK, context: Context, options:
 				? `${definition.request}\n\nParent Map request:\n${call.request}` : call.request;
 			const zoneId = call.origin.kind === "scheduler" ? undefined : call.origin.zoneId;
 			let target: ResolvedNode | undefined;
-			if (definition.map !== undefined) target = { kind: "map", map: definition.map };
+			if (definition.map !== undefined) target = { kind: "map", map: definition.map, parameters: parametersForNode(call, definition) };
 			else if (definition.target !== undefined) {
 				if (!resolveNode) return refuse("No original node resolver configured");
 				try {
@@ -604,6 +605,7 @@ export function createNativeWorkflow(sdk: DurableSDK, context: Context, options:
 					if (!record(target) || (target.kind === "map"
 						? !text(target.map) || (target.zoneId !== undefined && !text(target.zoneId)) || (target.cwd !== undefined && !text(target.cwd))
 							|| (target.files !== undefined && !fileBindings(target.files))
+							|| (target.parameters !== undefined && !record(target.parameters))
 							|| (target.instructions !== undefined && typeof target.instructions !== "string")
 							|| (target.thinkingLevel !== undefined && !["off", "minimal", "low", "medium", "high", "xhigh"].includes(target.thinkingLevel))
 							|| (target.model !== undefined && (!record(target.model) || !text(target.model.provider) || !text(target.model.modelId)))
@@ -619,12 +621,17 @@ export function createNativeWorkflow(sdk: DurableSDK, context: Context, options:
 			let invocation: Invocation | undefined;
 			if (target?.kind === "map") {
 				const child = await loadDefinition(target.map);
+				if (definition.map !== undefined) {
+					const errors = parameterErrors(child.inputs, target.parameters ?? {});
+					if (errors.length) return refuse(`Invalid parameters for child Map ${target.map}: ${errors.join("\n")}`);
+				}
 				if (definition.outputs.some(output => !child.outputs.includes(output))) return refuse(`Child Map does not declare the outputs of ${call.map}/${nodeId}`);
 				const childZone = target.zoneId ?? zoneId;
 				const files = target.files === undefined ? undefined : copyJson(target.files) as FileBinding[];
+				const parameters = target.parameters === undefined ? undefined : copyJson(target.parameters) as JsonObject;
 				invocation = { map: target.map, definition: child, request: definition.request ?? child.request ?? nodeRequest(call, nodeId, definition),
 					origin: { kind: "parent", parent, ...(childZone === undefined ? {} : { zoneId: childZone }) },
-					...(files === undefined || files.length === 0 ? {} : { files }) };
+					...(files === undefined || files.length === 0 ? {} : { files }), ...(parameters === undefined ? {} : { parameters }) };
 			} else if ((target?.kind === "external" || target?.kind === "end") && (!startNode || !submitNode)) return refuse("No external node launcher configured");
 			else if (target?.kind === "script") {
 				if (definition.approval !== "auto") return refuse("Script Bots require automatic approval");
@@ -675,6 +682,7 @@ export function createNativeWorkflow(sdk: DurableSDK, context: Context, options:
 		if (args.action === "finish") {
 			if (call.status === "finished") return { status: call.status, outputs: call.outputs };
 			if (Object.keys(definition.nodes).some(id => own(call.nodes, id)?.decision !== "completed")) return refuse("Nodes are not complete");
+			if (definition.outputs.length === 0 && args.outputs.length > 0) return refuse("Map declares no public outputs; finish without outputs");
 			checkOutputs(args.outputs, definition.outputs, true);
 			for (const output of args.outputs) {
 				if (!Object.values(call.nodes).some(node => node.outputs.some(file => file.id === output.id && file.path === output.path))) {

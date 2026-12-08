@@ -110,7 +110,7 @@ async function scene(definitions: Maps = maps, now = Date.now, adapter: SceneAda
 		return { id, submissionId: submission.id, conversationId };
 	}
 	function settle<T = Reply>(command: Command): Promise<T>;
-	function settle(command: Command, isError: true): Promise<void>;
+	function settle(command: Command, isError: true): Promise<string>;
 	async function settle(command: Command, isError = false): Promise<unknown> {
 		const submission = await harness.submission(command.submissionId, context);
 		expect((await submission!.wait(context)).status).toBe("done");
@@ -119,11 +119,11 @@ async function scene(definitions: Maps = maps, now = Date.now, adapter: SceneAda
 		const result = entries.items.flatMap(entry => entry.model ?? []).find(message => message.role === "toolResult" && message.toolCallId === command.id);
 		if (result?.role !== "toolResult") throw new Error(`Missing tool result for ${command.id}`);
 		expect(Boolean(result.isError), contentText(result.content)).toBe(isError);
-		if (isError) return;
+		if (isError) return contentText(result.content);
 		return JSON.parse(contentText(result.content));
 	}
 	function invoke<T = Reply>(conversation: sdk.ConversationId, tool: string, args?: sdk.JsonObject): Promise<T>;
-	function invoke(conversation: sdk.ConversationId, tool: string, args: sdk.JsonObject, isError: true): Promise<void>;
+	function invoke(conversation: sdk.ConversationId, tool: string, args: sdk.JsonObject, isError: true): Promise<string>;
 	async function invoke(conversation: sdk.ConversationId, tool: string, args: sdk.JsonObject = {}, isError = false): Promise<unknown> {
 		const command = await send(conversation, tool, args);
 		return isError ? settle(command, true) : settle(command);
@@ -165,6 +165,23 @@ async function managerWorkInput(harness: sdk.Harness, conversationId: sdk.Conver
 			: undefined;
 	}, "manager work input");
 }
+
+test("finish treats omitted outputs as empty only for a Map without public outputs", async () => {
+	const s = await scene({}, Date.now, {}, false);
+	try {
+		const empty = { launchId: "empty-finish-omitted", map: "empty.json", request: "Empty Map.",
+			definition: { limit: 1, outputs: [], nodes: {} } };
+		const receipt = await s.runtime.openMap(empty);
+		expect(await s.invoke(receipt.conversationId as sdk.ConversationId, "run", { action: "finish", reason: "done" }, true))
+			.toContain("finish does not accept reason");
+		expect(await s.invoke(receipt.conversationId as sdk.ConversationId, "run",
+			{ action: "finish", outputs: [{ id: "other", path: "other.txt" }] }, true))
+			.toContain("Map declares no public outputs");
+		expect(await s.invoke<{ status: string; outputs: { id: string; path: string }[] }>(
+			receipt.conversationId as sdk.ConversationId, "run", { action: "finish" }))
+			.toEqual({ status: "finished", outputs: [] });
+	} finally { await s.close(); }
+});
 
 test("scheduler admission freezes its approved Map and preserves its identity across concurrent admission and reopen", async () => {
 	const s = await scene({}, Date.now, {}, false);
@@ -497,6 +514,56 @@ test("scheduler and child Map persist file bindings and expose them to managers"
 		expect(seen).toEqual([files]);
 		expect((await s.runtime.snapshot()).calls[child.attemptId]!.files).toEqual(childFiles);
 		expect((await managerWorkInput(s.harness, child.conversationId)).files).toEqual(childFiles);
+		expect(s.errors).toEqual([]);
+	} finally { await s.close(); }
+});
+
+test("Map Bot and static child Maps persist bound parameters and pass them to their nodes", async () => {
+	const childDefinition: MapDefinition = { limit: 1, outputs: [], inputs: [{ id: "brief", required: true }], nodes: {
+		worker: { target: { botId: "worker" }, approval: "auto", outputs: [], parameterBindings: { request: "brief" } },
+	} };
+	const resolved: unknown[] = [];
+	const s = await scene({ child: childDefinition, leaf: { limit: 1, outputs: [], nodes: {} } }, Date.now, {
+		async resolveNode(input) {
+			if (input.map === "root") return { kind: "map", map: "child", parameters: input.parameters };
+			resolved.push(input.parameters);
+			return { kind: "map", map: "leaf" };
+		},
+	}, false);
+	try {
+		const node = { approval: "auto" as const, outputs: [] };
+		const staticChild = { ...node, map: "child" };
+		const definition: MapDefinition = { limit: 2, outputs: [], inputs: [{ id: "source", required: true }, { id: "optional", required: false }], nodes: {
+			bot: { ...node, target: { botId: "child-map" }, parameterBindings: { brief: "source" } },
+			static: { ...staticChild, parameterBindings: { brief: "source" } },
+			missingSource: { ...staticChild, parameterBindings: { brief: "optional" } },
+			missingInput: staticChild,
+			undeclaredInput: { ...staticChild, parameterBindings: { brief: "source", extra: "source" } },
+		} };
+		const root = await s.runtime.openMap({ launchId: "child-parameters", map: "root", definition,
+			request: "Review the brief", parameters: { source: { topic: "Nested Map parameters" } } });
+		const manager = root.conversationId as sdk.ConversationId;
+		for (const [nodeId, detail] of [
+			["missingSource", "Missing Map parameter optional for input brief"],
+			["missingInput", "brief 缺少必填参数"],
+			["undeclaredInput", "不允许的参数：extra"],
+		] as const) {
+			expect(await s.invoke(manager, "run", { action: "dispatch", nodeId }, true)).toContain(detail);
+		}
+		const children = [];
+		const childParameters = { brief: { topic: "Nested Map parameters" } };
+		for (const nodeId of ["bot", "static"]) {
+			const child = await s.invoke(manager, "run", { action: "dispatch", nodeId });
+			children.push(child);
+			expect((await managerWorkInput(s.harness, child.conversationId)).parameters).toEqual(childParameters);
+		}
+		await s.reopen();
+		const snapshot = await s.runtime.snapshot();
+		for (const child of children) {
+			expect(snapshot.calls[child.attemptId]?.parameters).toEqual(childParameters);
+			await s.invoke(child.conversationId, "run", { action: "dispatch", nodeId: "worker" });
+		}
+		expect(resolved).toEqual([{ request: { topic: "Nested Map parameters" } }, { request: { topic: "Nested Map parameters" } }]);
 		expect(s.errors).toEqual([]);
 	} finally { await s.close(); }
 });
