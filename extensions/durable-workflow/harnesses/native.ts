@@ -103,7 +103,7 @@ type WorkflowData = WorkflowSnapshot & {
 type NodeOwner = { ref: ParentNode; parent: MapInvocation; node: NodeDispatch; definition: NodeDefinition };
 type Invocation = Pick<MapInvocation, "map" | "definition" | "request" | "origin" | "parameters" | "files">;
 type PreparedDelegation = Extract<ChiefDelegationPlan, { kind: "task" }>
-	| (Extract<ChiefDelegationPlan, { kind: "map" }> & { definition: FrozenMapDefinition });
+	| (Extract<ChiefDelegationPlan, { kind: "map" }> & { definition: FrozenMapDefinition; zoneId: string });
 
 function fileBindings(value: unknown): value is FileBinding[] {
 	return Array.isArray(value) && value.every(item => record(item)
@@ -478,7 +478,11 @@ export function createNativeWorkflow(sdk: DurableSDK, context: Context, options:
 			if (!launchTask) return refuse("No chief Task launcher configured");
 			return { kind: "task", title: plan.title, message: plan.message };
 		}
-		if (plan.kind !== "map" || !text(plan.map) || !text(plan.request)
+		if (plan.kind !== "map") return refuse("Invalid chief Map preview");
+		const zoneId = args.zoneId ?? plan.zoneId;
+		if (!text(plan.map) || !text(plan.request) || !text(zoneId)
+			|| (plan.zoneId !== undefined && plan.zoneId !== zoneId)
+			|| (plan.managerTaskId === undefined ? args.managerTaskId === undefined : !text(plan.managerTaskId) || (args.managerTaskId !== undefined && plan.managerTaskId !== args.managerTaskId))
 			|| (plan.parameters !== undefined && !record(plan.parameters))
 			|| (plan.files !== undefined && !fileBindings(plan.files))
 			|| (plan.instructions !== undefined && typeof plan.instructions !== "string")
@@ -489,8 +493,9 @@ export function createNativeWorkflow(sdk: DurableSDK, context: Context, options:
 		}
 		const definition = copyJson(plan.definition, { omitUndefinedProperties: true });
 		validateDefinition(plan.map, definition);
-		const { map, request, parameters, files, instructions, thinkingLevel, cwd, model } = plan;
-		return { kind: "map", title: plan.title, message: plan.message, map, request, definition,
+		const { map, request, managerTaskId, parameters, files, instructions, thinkingLevel, cwd, model } = plan;
+		return { kind: "map", title: plan.title, message: plan.message, map, request, definition, zoneId,
+			...(managerTaskId === undefined ? {} : { managerTaskId }),
 			...(parameters === undefined || Object.keys(parameters).length === 0 ? {} : { parameters: copyJson(parameters) as JsonObject }),
 			...(files === undefined || files.length === 0 ? {} : { files: copyJson(files) as FileBinding[] }),
 			...(instructions === undefined ? {} : { instructions }), ...(thinkingLevel === undefined ? {} : { thinkingLevel }),
@@ -505,6 +510,8 @@ export function createNativeWorkflow(sdk: DurableSDK, context: Context, options:
 			if (plan.kind === "task") return { ...operation, plan: { kind: "task", ...preview } };
 			const inputs = plan.definition.inputs;
 			return { ...operation, plan: { kind: "map", ...preview,
+				...(args.zoneId === undefined && { zoneId: plan.zoneId }),
+				...(args.managerTaskId === undefined && { managerTaskId: plan.managerTaskId }),
 				...(inputs === undefined || inputs.length === 0 ? {} : { inputs: copyJson(inputs) as MapParameterInput[] }),
 				...(plan.parameters === undefined ? {} : { parameters: plan.parameters }) } };
 		} catch (error) {
@@ -527,7 +534,11 @@ export function createNativeWorkflow(sdk: DurableSDK, context: Context, options:
 			catch (error) { return refuse(`Cannot authorize chief Map launch: ${errorMessage(error)}`); }
 			let prepared: PreparedDelegation;
 			try {
-				prepared = await prepareDelegationPlan(plan.parameters === undefined ? args : { ...args, parameters: plan.parameters });
+				prepared = await prepareDelegationPlan({
+					...(plan.zoneId === undefined ? {} : { zoneId: plan.zoneId }),
+					...(plan.managerTaskId === undefined ? {} : { managerTaskId: plan.managerTaskId }),
+					...args, ...(plan.parameters === undefined ? {} : { parameters: plan.parameters }),
+				});
 			} catch (error) {
 				return refuse(`Cannot prepare chief Map launch: ${errorMessage(error)}`);
 			}
@@ -537,7 +548,7 @@ export function createNativeWorkflow(sdk: DurableSDK, context: Context, options:
 				const existing = own(state.calls, id);
 				if (existing) return { callId: id, conversationId: existing.conversationId };
 				const { map, definition, request, parameters, files } = prepared;
-				const origin = { kind: "chief" as const, conversationId: api.conversationId, zoneId: args.zoneId,
+				const origin = { kind: "chief" as const, conversationId: api.conversationId, zoneId: prepared.zoneId,
 					outputIds: args.output_rule?.map(rule => rule.id) ?? [] };
 				const child = await spawn(tx, state, id, { ownership: { kind: "conversation" }, conversationId: api.conversationId, background: true },
 					{ invocation: { map, definition, request, origin, ...(parameters === undefined ? {} : { parameters }),

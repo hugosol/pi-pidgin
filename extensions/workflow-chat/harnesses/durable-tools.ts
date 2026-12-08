@@ -152,7 +152,9 @@ export function roleTools(control: Control) {
 			execute: (state, args, delivery) => invoke(args, delivery, parseId, state.readReport),
 		}, {
 			...delegation,
-			parameters: { ...delegateParameters, properties: { ...delegateParameters.properties,
+			parameters: { ...delegateParameters, required: [...(delegateParameters.required ?? []), "zoneId"], properties: { ...delegateParameters.properties,
+				zoneId: { type: "string", description: "Task 或 Map 管理者的执行位置。" },
+				managerTaskId: { type: "string", description: "Map 型调用必填的管理者 Task；Task 型调用不使用。" },
 				parameters: { type: "object", properties: {}, additionalProperties: true, description: "本次具名 JSON 参数，与 materials 文件绑定分开。" },
 			} },
 			execute: (state, args, delivery) => invoke(args, delivery, parseDelegation, state.delegate),

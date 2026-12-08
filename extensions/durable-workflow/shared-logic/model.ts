@@ -56,6 +56,8 @@ export type ChiefDelegationPlan = ChiefDelegationPreview & ({ kind: "task" } | {
 	map: string;
 	definition: MapDefinition;
 	request: string;
+	zoneId?: string;
+	managerTaskId?: string;
 	parameters?: JsonObject;
 	files?: FileBinding[];
 	instructions?: string;
@@ -64,7 +66,7 @@ export type ChiefDelegationPlan = ChiefDelegationPreview & ({ kind: "task" } | {
 	model?: WorkflowModel;
 });
 type ApprovedChiefPlan = (ChiefDelegationPreview & { kind: "task" })
-	| (ChiefDelegationPreview & { kind: "map"; inputs?: MapParameterInput[]; parameters?: JsonObject });
+	| (ChiefDelegationPreview & { kind: "map"; zoneId?: string; managerTaskId?: string; inputs?: MapParameterInput[]; parameters?: JsonObject });
 
 export type ParentNode = { callId: string; nodeId: string; attemptId: string };
 export type WorkflowRole = { origin: "root" }

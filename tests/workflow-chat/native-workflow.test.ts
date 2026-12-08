@@ -568,6 +568,33 @@ test("Map Bot and static child Maps persist bound parameters and pass them to th
 	} finally { await s.close(); }
 });
 
+test("chief Map launch reuses the defaults shown for approval", async () => {
+	let defaults = { zoneId: "approved-zone", managerTaskId: "approved-manager" };
+	const requests: ChiefDelegateArguments[] = [];
+	const s = await scene({}, Date.now, {
+		async prepareDelegation(args) {
+			requests.push(args);
+			const zoneId = args.zoneId ?? defaults.zoneId;
+			const managerTaskId = args.managerTaskId ?? defaults.managerTaskId;
+			return { kind: "map", title: "Confirm Bot delegation", message: `${managerTaskId} in ${zoneId}`, map: "child.json",
+				definition: { limit: 1, outputs: [], nodes: {} }, request: args.input, zoneId, managerTaskId };
+		},
+	});
+	try {
+		const args = { botId: "child.json", input: "Approved work", materials: [] };
+		const command = await s.send(s.chief.id, "chief_delegate", args);
+		const approval = await s.pending(s.chief.id);
+		expect(approval).toMatchObject({ plan: { message: "approved-manager in approved-zone" } });
+		defaults = { zoneId: "changed-zone", managerTaskId: "changed-manager" };
+		expect(await s.runtime.answerApproval(approval.id, true)).toBe(true);
+		const launch = await s.settle(command);
+		const call = (await s.runtime.snapshot()).calls[launch.callId]!;
+		expect(call.request).toBe(args.input);
+		expect(call.origin).toMatchObject({ kind: "chief", zoneId: "approved-zone" });
+		expect(requests).toEqual([args, { ...args, zoneId: "approved-zone", managerTaskId: "approved-manager" }]);
+	} finally { await s.close(); }
+});
+
 test("chief delegation freezes prepared file bindings", async () => {
 	const files = [{ id: "brief", path: "/tmp/chief-brief.txt", zoneId: "operator-zone" }];
 	const s = await scene({}, Date.now, {

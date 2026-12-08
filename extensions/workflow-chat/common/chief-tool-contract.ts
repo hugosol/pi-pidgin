@@ -6,7 +6,7 @@ export type ChiefParameters = { [key: string]: JsonValue };
 export type ChiefDefinitionsArguments = { kind: "bots" | "tasks" | "maps" | "zones"; id?: string };
 export type ChiefDelegateArguments = {
 	botId: string;
-	zoneId: string;
+	zoneId?: string;
 	input: string;
 	materials: { id: string; zoneId: string; path: string }[];
 	parameters?: ChiefParameters;
@@ -37,24 +37,24 @@ export const chiefToolContracts = {
 		description: "按 Bot 委派 Task 或 Map，经原生预览与确认后启动；返回启动结果，不等待业务完成。",
 		parameters: { type: "object", properties: {
 			botId: { type: "string", description: "实际 Bot ID，不是 Task ID 或 Map 文件名。" },
-			zoneId: { type: "string", description: "Task 或 Map 管理者的执行位置，不覆盖子图内部节点。" },
+			zoneId: { type: "string", description: "Task 的必填执行位置。Map 设置了默认发起 zone 时可以省略；显式值优先，不覆盖子图内部节点。" },
 			input: { type: "string", description: "本次完整业务要求，吸收用户最新修正，不是固定 Task 职能。" },
 			parameters: { type: "object", description: "Map 的具名参数；仅 native durable Map 接受，Task 型调用不得提供。Map 输入声明 parameters:\"json\" 时按输入 ID 放这里，不要放进 materials。按该输入的 schema 填必填字段；缺字段先向用户追问。", properties: {}, additionalProperties: true },
 			materials: { type: "array", description: "本次真实文件材料；无材料时传空数组。Map 中声明 parameters:\"json\" 的输入是具名参数，不是材料。路径相对于显式材料 zone。", items: { type: "object", properties: {
 				id: { type: "string", description: "唯一材料 ID。" }, zoneId: { type: "string", description: "材料所属登记 zone ID。" }, path: { type: "string", description: "该 zone 中的文件路径。" },
 			}, required: ["id", "zoneId", "path"], additionalProperties: false } },
-			managerTaskId: { type: "string", description: "Map 型调用的管理者 Task；Task 型调用不使用。" },
+			managerTaskId: { type: "string", description: "Map 型调用的管理者 Task；Map 设置了默认管理者 Task 时可以省略。Task 型调用不使用。" },
 			output_rule: { type: "array", description: "本次委派要求的文件 ID，不是 Bot 的文字输出摘要。Map 只能选取公开输出 ID；省略表示不要求文件。", items: { type: "object", properties: {
 				id: { type: "string", description: "本次要求的输出 ID。" },
 			}, required: ["id"], additionalProperties: false } },
-		}, required: ["botId", "zoneId", "input", "materials"], additionalProperties: false },
+		}, required: ["botId", "input", "materials"], additionalProperties: false },
 	},
 } as const satisfies Record<string, ChiefToolContract>;
 
 export const chiefArgumentErrors = {
 	definitions: "需要 kind=bots/tasks/maps/zones；仅 tasks/maps 可提供非空字符串 id，不接受额外字段。",
 	readReport: "只接受非空字符串 id。",
-	delegate: "需要非空 botId、zoneId、input 与 materials:[{id,zoneId,path}]；可选 parameters 对象（仅 native durable Map；parameters:\"json\" 的 Map 输入放这里）、output_rule:[{id}]，Map 还须 managerTaskId。不得提供身份、预览 ID、批准字段或额外参数。",
+	delegate: "需要非空 botId、input 与 materials:[{id,zoneId,path}]。Task 必须提供 zoneId；Map 仅在已设置相应默认值时可省略 zoneId 或 managerTaskId。可选 parameters 对象（仅 native durable Map；parameters:\"json\" 的 Map 输入放这里）和 output_rule:[{id}]。不得提供身份、预览 ID、批准字段或额外参数。",
 };
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -81,7 +81,8 @@ const materialKeys = ["id", "zoneId", "path"];
 
 export function isChiefDelegateArguments(params: unknown): params is ChiefDelegateArguments {
 	return record(params) && Object.keys(params).every(key => delegateKeys.includes(key))
-		&& text(params.botId) && text(params.zoneId) && text(params.input) && Array.isArray(params.materials)
+		&& text(params.botId) && text(params.input) && Array.isArray(params.materials)
+		&& (!("zoneId" in params) || text(params.zoneId))
 		&& params.materials.every(material => record(material) && Object.keys(material).every(key => materialKeys.includes(key))
 			&& text(material.id) && text(material.zoneId) && text(material.path))
 		&& (!("parameters" in params) || record(params.parameters))

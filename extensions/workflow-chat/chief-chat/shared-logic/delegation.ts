@@ -58,11 +58,16 @@ export async function delegate(requests: WorkflowRequests, params: unknown, deli
 	if (preview.isError) return workflowToolResult(preview);
 	const body = preview.body;
 	const facts = record(body) ? body.facts : undefined;
-	const isMap = "managerTaskId" in input;
-	if (!record(body) || !text(body.previewId) || !record(facts) || !record(facts.request)
-		|| !isDeepStrictEqual({ outputRule: [], ...facts.request }, { ...input, outputRule: outputRule ?? [], chatId: interaction?.chatId })
+	const isMap = record(facts) && record(facts.map);
+	if (!record(body) || !text(body.previewId) || !record(facts) || !record(facts.request) || !text(facts.request.zoneId)
+		|| !isDeepStrictEqual({ outputRule: [], ...facts.request }, {
+			...(isMap && { managerTaskId: facts.request.managerTaskId, zoneId: facts.request.zoneId }),
+			...input, outputRule: outputRule ?? [], chatId: interaction?.chatId,
+		})
 		|| !record(facts.bot) || !text(facts.bot.name) || !record(facts.task) || !text(facts.cwd) || !text(facts.name)
-		|| !Array.isArray(facts.materials) || !text(facts.prompt) || (isMap && (!record(facts.map) || !text(facts.map.mapTitle) || !text(facts.task.name)))
+		|| !Array.isArray(facts.materials) || !text(facts.prompt)
+		|| (isMap && (!record(facts.map) || !text(facts.map.mapTitle) || !text(facts.task.name) || !text(facts.request.managerTaskId)))
+		|| (!isMap && "managerTaskId" in input)
 		|| !record(facts.businessInputs) || facts.businessInputs.userInput !== input.input) {
 		return workflowToolResult({ isError: true, body: { error: { kind: "protocol", message: "后端未返回与本次真实 Session 和业务参数一致的完整委派预览；未请求批准或启动。" }, response: preview.body } });
 	}

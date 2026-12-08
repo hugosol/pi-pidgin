@@ -72,6 +72,29 @@ for (const [label, change] of invalidFacts) test(`chief rejects ${label} before 
 	} finally { testScene.close(); }
 });
 
+test("chief displays Map defaults but rejects substituted explicit launch values", async () => {
+	const testScene = scene(async request => {
+		const body = await request.json();
+		return Response.json({ previewId: "map-defaults", facts: {
+			...previewFacts({ ...body, zoneId: "work/default", managerTaskId: "task-default" }),
+			map: { mapTitle: "Approved Map" },
+		} });
+	});
+	try {
+		const args = { botId: "worker", input: "Approved literal", materials: [] };
+		const prompts: string[] = [];
+		await testScene.call(args, async ({ message }) => { prompts.push(message); return false; });
+		expect(prompts).toHaveLength(1);
+		expect(prompts[0]).toContain("管理者 Task：Approved manager (task-default)");
+		expect(prompts[0]).toContain("管理者执行位置：work/default (E:/work)");
+		for (const explicit of [{ zoneId: "work/override" }, { managerTaskId: "task-override" }]) {
+			const result = await testScene.call({ ...args, ...explicit }, async ({ message }) => { prompts.push(message); return false; });
+			expect(result).toMatchObject({ isError: true, details: { body: { error: { kind: "protocol" } } } });
+		}
+		expect(prompts).toHaveLength(1);
+	} finally { testScene.close(); }
+});
+
 test("chief displays complete nested values without executing terminal controls", async () => {
 	const userInput = "\n  Keep this indentation\r\nSecond line\x1b[2J\rstill here\n\n";
 	const testScene = scene(async request => {
