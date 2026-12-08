@@ -92,15 +92,11 @@ Task 的 HTTP 202/`stage:starting` 仅表示启动请求已接受；Map 的 HTTP
 
 委派协议命令见[验证入口](#验证入口与已验证范围)。真实模型 Task 委派使用配对 herdr-bot 的 `python scripts/accept-chief-task.py`。按后端测试说明显式指定两仓、实际后端、隔离路径、授权模型和新证据目录，选择 `--hosts omp,pi`。不可用确认复用原生 headless 检查，其结果只证明协议而非真实模型行为。
 
-## pi-durable 装配
+## 原生 pi-durable 工作流
 
-`entrypoints/pi-durable/workflow-chat.ts` 导出独立的 `createDurableWorkflow` factory。它不是 Pi/OMP CLI 扩展，不能用上述 `-e` 命令加载。调用方提供真实的 durable SDK、业务 Host 和 Context，再调用 `workflow.open(storage, options)` 打开 Harness；模型目录等 native 选项由调用方提供。装配负责安装部署允许的扩展，并以空的默认选择启动。不要绕过此装配自行安装全部角色后使用 native 的默认全选行为。
+原生工作流使用独立入口 [`entrypoints/pi-durable/durable-workflow.ts`](../../entrypoints/pi-durable/durable-workflow.ts)，不能用 Pi 或 OMP 的 `-e` 选项加载。配置和调用方式见[原生工作流部署说明](../durable-workflow/README.md#deployment)。
 
-`openChief` 为根会话建立 chief 角色；Map admission 为管理者建立对应角色。chief 直接委派的管理者同时选择 `chief-report`，内部子管理者不选择它。所有权或 fork 复制的配置不是角色授权。恢复保留已确认的会话归属；工具业务调用仍核对角色，不因工具可见而获得派发、完成或报告权限。本次接入不提供会话中途切换角色或动态增删工具的 framework 能力。
-
-Tool 注册与 Prompt 贡献复用 framework 语义。durable 的 manager 专属指引与 chief-report 追加说明保留在 extension。指引作为普通消息追加，不改写既有 system 内容或历史前缀。模型请求重试不等于再次写入指引；确认已提交的贡献不主动重放，无法确认完成的恢复允许重放。此容忍只适用于提示词，不授权重派、重复批准或重复发送报告。
-
-构建入口为 `bun run build:durable-workflow`。机制验证使用 `bun test tests/workflow-chat/durable-workflow.test.ts`，通过实际 SDK 和受控模型/Host 检查投递、角色隔离、恢复与业务结果。输入前缀保持不变不是 provider 缓存命中保证，受控模型也不证明模型遵从角色指引。语义取舍见 [durable Tool / Prompt 决策](../../docs/adr/0002-semantic-extension-framework.md#durable-tool-and-prompt-mapping-2026-12-05)。
+运行 `bun run build:native-workflow` 构建入口。运行 `bun test tests/workflow-chat/native-workflow.test.ts` 验证原生工作流。
 
 ## 安装与自动加载
 
