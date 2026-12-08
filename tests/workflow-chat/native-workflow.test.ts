@@ -53,6 +53,7 @@ async function scene(definitions: Maps = maps, now = Date.now, adapter: SceneAda
 	const errors: string[] = [];
 	let sequence = 0;
 	let artifacts = 0;
+	let prepares = 0;
 	provider.setResponses(Array.from({ length: 500 }, () => ({ messages }: TranscriptContext) => {
 		requests.push(structuredClone(messages));
 		const text = messages.filter(message => message.role === "user").map(message => contentText(message.content)).reverse().find(value => value.startsWith("native-command:"));
@@ -83,6 +84,7 @@ async function scene(definitions: Maps = maps, now = Date.now, adapter: SceneAda
 	const options: NativeWorkflowOptions = {
 		loadMap,
 		async prepareDelegation(args) {
+			prepares++;
 			return { kind: "map", title: "Confirm Bot delegation", message: args.input, map: args.botId,
 				definition: await loadMap(args.botId), request: args.input,
 				...(args.parameters === undefined ? {} : { parameters: args.parameters }) };
@@ -145,7 +147,7 @@ async function scene(definitions: Maps = maps, now = Date.now, adapter: SceneAda
 		}, "native parked task");
 	}
 	return {
-		get runtime() { return runtime; }, get harness() { return harness; },
+		get runtime() { return runtime; }, get harness() { return harness; }, get prepares() { return prepares; },
 		get chief() { if (!chief) throw new Error("This scene has no chief"); return chief; }, artifact, errors, requests, loaded,
 		get artifacts() { return artifacts; }, send, settle, invoke, pending, delegate, mapArguments, parked,
 		async reopen(resume = true) { await harness.close(context); return open(resume); },
@@ -447,11 +449,17 @@ test("chief freezes named parameters for the root manager and node mapping", asy
 		const parameters = { clone: { github_url: "git@github.com:example/repo.git", parent_directory: "/work/repos" } };
 		const command = await s.send(s.chief.id, "chief_delegate", { ...s.mapArguments("chief-parameters.json"), parameters });
 		const approval = await s.pending(s.chief.id);
-		expect(approval.tool === "chief_delegate" ? approval.plan : undefined).toMatchObject({ kind: "map", parameters, definition: { inputs } });
-		expect(await s.runtime.answerApproval(approval.id, true)).toBe(true);
+		const plan = approval.tool === "chief_delegate" ? approval.plan : undefined;
+		expect(plan).toMatchObject({ kind: "map", inputs, parameters });
+		expect(plan).not.toHaveProperty("definition");
+		const edited = { clone: { ...parameters.clone, parent_directory: "/work/edited" } };
+		await expect(s.runtime.answerApproval(approval.id, true, { clone: { github_url: 1, parent_directory: "/work/repos" } })).rejects.toThrow(/github_url/);
+		expect((await s.runtime.pendingApprovals()).some(item => item.id === approval.id && item.status === "pending")).toBe(true);
+		expect(await s.runtime.answerApproval(approval.id, true, edited)).toBe(true);
 		const launch = await s.settle(command);
+		expect(s.prepares).toBe(2);
 		const call = (await s.runtime.snapshot()).calls[launch.callId]!;
-		expect(call.parameters).toEqual(parameters);
+		expect(call.parameters).toEqual(edited);
 		expect(call.definition.inputs).toEqual(inputs);
 		const manager = (await s.harness.conversation(launch.conversationId, context))!;
 		await manager.waitForIdle(context);
@@ -459,9 +467,9 @@ test("chief freezes named parameters for the root manager and node mapping", asy
 			.find(message => message.role === "user" && contentText(message.content).startsWith("Workflow work input:"));
 		if (work?.role !== "user") throw new Error("Missing manager work input");
 		const input = JSON.parse(contentText(work.content).slice("Workflow work input:\n".length));
-		expect(input.parameters).toEqual(parameters);
+		expect(input.parameters).toEqual(edited);
 		await s.invoke(launch.conversationId, "run", { action: "dispatch", nodeId: "first" }, true);
-		expect(resolved).toEqual([{ request: structuredClone(parameters.clone) }]);
+		expect(resolved).toEqual([{ request: structuredClone(edited.clone) }]);
 	} finally { await s.close(); }
 });
 
@@ -1017,7 +1025,7 @@ test("chief Map starts only with current authority and preserves manager setting
 	} finally { await s.close(); }
 }, 10000);
 
-test("chief approval freezes only its Map and each child dispatch loads a fresh definition", async () => {
+test("chief approval re-reads its Map at delegation and each child dispatch loads a fresh definition", async () => {
 	const definitions: Record<string, MapDefinition> = {
 		"root.json": { limit: 2, outputs: [], nodes: {
 			first: { target: { bot: "nested" }, approval: "auto", outputs: [] },
@@ -1034,12 +1042,14 @@ test("chief approval freezes only its Map and each child dispatch loads a fresh 
 		if (approval.tool !== "chief_delegate" || approval.plan.kind !== "map") throw new Error("Expected a Map delegation approval");
 		await s.parked(approval.taskId);
 		expect(s.loaded).toEqual(["root.json"]);
-		definitions["root.json"] = { limit: 1, outputs: [], nodes: {} };
+		definitions["root.json"] = { ...definitions["root.json"], limit: 3 };
 		await s.reopen();
 		expect(await s.runtime.pendingApprovals()).toEqual([approval]);
 		await s.runtime.answerApproval(approval.id, true);
 		const root = await s.settle(delegating);
-		expect((await s.runtime.snapshot()).calls[root.callId]!.definition).toEqual(approval.plan.definition);
+		const rootCall = (await s.runtime.snapshot()).calls[root.callId]!;
+		expect(rootCall.definition.limit).toBe(3);
+		expect(rootCall.definition.nodes).toHaveProperty("first");
 
 		definitions["child.json"] = { limit: 1, request: "The first child request.", outputs: [], nodes: {} };
 		const first = await s.invoke(root.conversationId, "run", { action: "dispatch", nodeId: "first" });
@@ -1056,7 +1066,7 @@ test("chief approval freezes only its Map and each child dispatch loads a fresh 
 		expect(calls[first.attemptId]).toMatchObject({ request: "The first child request.", definition: { limit: 1 }, status: "finished" });
 		expect(calls[second.attemptId]).toMatchObject({ request: "The second child request.", definition: { limit: 2 }, status: "active" });
 		expect(calls[root.callId]!.nodes.missing).toBeUndefined();
-		expect(s.loaded).toEqual(["root.json", "child.json", "child.json", "absent.json"]);
+		expect(s.loaded).toEqual(["root.json", "root.json", "child.json", "child.json", "absent.json"]);
 		expect(s.errors).toEqual([]);
 	} finally { await s.close(); }
 });
@@ -1130,7 +1140,7 @@ test("trusted external Chat approval and reports drive the same native Map hando
 		await expect(s.runtime.reportNode("original-chat", { ...report, body: "Changed body" })).rejects.toThrow();
 		expect((await s.invoke(manager, "collect")).reports).toEqual([]);
 		expect(launched).toHaveLength(1);
-		expect(s.loaded).toEqual(["external.json"]);
+		expect(s.loaded).toEqual(["external.json", "external.json"]);
 		expect(s.errors).toEqual([]);
 	} finally { await s.close(); }
 }, 10000);

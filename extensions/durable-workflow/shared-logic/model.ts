@@ -63,8 +63,8 @@ export type ChiefDelegationPlan = ChiefDelegationPreview & ({ kind: "task" } | {
 	cwd?: string;
 	model?: WorkflowModel;
 });
-type ApprovedChiefPlan = Extract<ChiefDelegationPlan, { kind: "task" }>
-	| (Extract<ChiefDelegationPlan, { kind: "map" }> & { definition: FrozenMapDefinition });
+type ApprovedChiefPlan = (ChiefDelegationPreview & { kind: "task" })
+	| (ChiefDelegationPreview & { kind: "map"; inputs?: MapParameterInput[]; parameters?: JsonObject });
 
 export type ParentNode = { callId: string; nodeId: string; attemptId: string };
 export type WorkflowRole = { origin: "root" }
@@ -206,6 +206,42 @@ function mapInputs(value: unknown): value is readonly MapParameterInput[] {
 	return Array.isArray(value) && value.every(input => record(input) && only(input, ["id", "required", "schema"])
 		&& name(input.id) && typeof input.required === "boolean"
 		&& (input.schema === undefined || mapParameterSchema(input.schema)));
+}
+
+export function parameterErrors(inputs: readonly MapParameterInput[] | undefined, parameters: unknown): string[] {
+	if (!record(parameters)) return ["参数必须是 JSON 对象。"];
+	const errors: string[] = [];
+	const declared = new Map((inputs ?? []).map(input => [input.id, input]));
+	for (const key of Object.keys(parameters)) if (!declared.has(key)) errors.push(`不允许的参数：${key}。`);
+	for (const input of inputs ?? []) {
+		const value = parameters[input.id];
+		if (value === undefined) { if (input.required) errors.push(`${input.id} 缺少必填参数。`); continue; }
+		if (input.schema === undefined) continue;
+		for (const issue of parameterValueErrors(input.schema, value)) errors.push(`${input.id}：${issue}`);
+	}
+	return errors;
+}
+
+function parameterValueErrors(schema: MapParameterSchema, value: unknown): string[] {
+	if (!record(value)) return ["必须是 JSON 对象。"];
+	const errors: string[] = [];
+	for (const name of schema.required ?? []) if (!(name in value)) errors.push(`缺少必填字段 ${name}。`);
+	for (const [name, item] of Object.entries(value)) {
+		const property = schema.properties?.[name];
+		if (property === undefined) {
+			if (schema.additionalProperties === false) errors.push(`不允许的字段 ${name}。`);
+			continue;
+		}
+		if (property.type === "string") {
+			if (typeof item !== "string") errors.push(`${name} 必须是字符串。`);
+			else if (property.minLength !== undefined && Array.from(item).length < property.minLength) errors.push(`${name} 长度不足。`);
+		} else if (property.type === "number") {
+			if (typeof item !== "number" || !Number.isFinite(item)) errors.push(`${name} 必须是数字。`);
+		} else if (property.type === "integer") {
+			if (!Number.isInteger(item)) errors.push(`${name} 必须是整数。`);
+		} else if (typeof item !== "boolean") errors.push(`${name} 必须是布尔值。`);
+	}
+	return errors;
 }
 
 export function validateDefinition(map: string, definition: unknown): asserts definition is FrozenMapDefinition {

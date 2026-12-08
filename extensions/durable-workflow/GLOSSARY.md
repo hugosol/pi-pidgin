@@ -69,7 +69,7 @@ The manager's receipt of a newly submitted report. It does not approve the work 
 _Avoid_: Report submission, completion
 
 **Approval request**:
-A request for the operator’s decision on one specific chief delegation or node dispatch approval. Reopening the request does not create a new decision; an existing decision applies only to that operation.
+A request for the operator’s decision on one specific chief delegation or node dispatch approval. Reopening the request does not create a new decision; an existing decision applies only to that operation. Approving a chief delegation approves the request, not the Map definition; the invocation selects the definition when it begins.
 _Avoid_: Report consumption, node completion
 
 **End node handoff**:

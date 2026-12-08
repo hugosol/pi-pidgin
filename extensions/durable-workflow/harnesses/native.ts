@@ -4,8 +4,8 @@ import type { Conversation, ConversationId, Extension, Harness, HookApi, Storage
 import { createPiDurableDeployment } from "../../../adapters/pi-durable";
 import type { DurableOpenOptions, DurableSDK, DurableToolBridge } from "../../../adapters/pi-durable";
 import type { ToolExecutionDelivery } from "../../../framework/interface/tool";
-import { checkOutputs, mergeOutputs, occupied, own, record, refuse, sameConfig, text, validateDefinition, WorkflowRefusal } from "../shared-logic/model";
-import type { ApprovalOperation, AutoCloseFact, ChiefDelegationPlan, Collection, FileBinding, FrozenMapDefinition, JsonObject, MapDefinition, MapInvocation, NodeDefinition, NodeDispatch, OutputBinding, ParentNode, PendingApproval, WorkflowApproval, WorkflowModel, WorkflowSnapshot, WorkflowThinking } from "../shared-logic/model";
+import { checkOutputs, mergeOutputs, occupied, own, parameterErrors, record, refuse, sameConfig, text, validateDefinition, WorkflowRefusal } from "../shared-logic/model";
+import type { ApprovalOperation, AutoCloseFact, ChiefDelegationPlan, Collection, FileBinding, FrozenMapDefinition, JsonObject, MapDefinition, MapInvocation, MapParameterInput, NodeDefinition, NodeDispatch, OutputBinding, ParentNode, PendingApproval, WorkflowApproval, WorkflowModel, WorkflowSnapshot, WorkflowThinking } from "../shared-logic/model";
 import { parseDelegate, parseEmpty, parseExternalReport, parseWorkflowCommand, result, workflowTools, WORKFLOW_EXTENSION_IDS, WORKFLOW_TOOL_NAMES } from "../shared-logic/tools";
 import type { ReportArguments, RunArguments, WorkflowCommand } from "../shared-logic/tools";
 import { isChiefReport } from "../../workflow-chat/common/chief-report";
@@ -82,7 +82,7 @@ export type NativeWorkflow = {
 	mapLaunch(launchId: string): Promise<MapLaunchReceipt | null>;
 	snapshot(): Promise<WorkflowSnapshot>;
 	pendingApprovals(): Promise<readonly PendingApproval[]>;
-	answerApproval(id: string, approved: boolean): Promise<boolean>;
+	answerApproval(id: string, approved: boolean, parameters?: JsonObject): Promise<boolean>;
 	nodeContext(chatId: string): Promise<NodeContext | null>;
 	approveNode(chatId: string, executionId: string, source: ApprovalSource): Promise<ApprovalReceipt>;
 	reportNode(chatId: string, report: ExternalNodeReport): Promise<ReportReceipt>;
@@ -102,6 +102,8 @@ type WorkflowData = WorkflowSnapshot & {
 };
 type NodeOwner = { ref: ParentNode; parent: MapInvocation; node: NodeDispatch; definition: NodeDefinition };
 type Invocation = Pick<MapInvocation, "map" | "definition" | "request" | "origin" | "parameters" | "files">;
+type PreparedDelegation = Extract<ChiefDelegationPlan, { kind: "task" }>
+	| (Extract<ChiefDelegationPlan, { kind: "map" }> & { definition: FrozenMapDefinition });
 
 function fileBindings(value: unknown): value is FileBinding[] {
 	return Array.isArray(value) && value.every(item => record(item)
@@ -111,6 +113,10 @@ function fileBindings(value: unknown): value is FileBinding[] {
 
 function errorMessage(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
+}
+
+class ParameterRefusal extends Error {
+	readonly code = "durable-parameter-invalid";
 }
 
 class ParkCollect {
@@ -461,36 +467,45 @@ export function createNativeWorkflow(sdk: DurableSDK, context: Context, options:
 		return { taskId, conversationId };
 	}
 
-	async function prepareChiefDelegation(args: ChiefDelegateArguments): Promise<Extract<ApprovalOperation, { tool: "chief_delegate" }>> {
+	async function prepareDelegationPlan(args: ChiefDelegateArguments): Promise<PreparedDelegation> {
 		if (!prepareDelegation) return refuse("No chief delegation adapter configured");
+		const plan = await prepareDelegation(args);
+		if (!record(plan) || !text(plan.title) || !text(plan.message)) {
+			return refuse("Invalid chief delegation preview");
+		}
+		if (plan.kind === "task") {
+			if (!launchTask) return refuse("No chief Task launcher configured");
+			return { kind: "task", title: plan.title, message: plan.message };
+		}
+		if (plan.kind !== "map" || !text(plan.map) || !text(plan.request)
+			|| (plan.parameters !== undefined && !record(plan.parameters))
+			|| (plan.files !== undefined && !fileBindings(plan.files))
+			|| (plan.instructions !== undefined && typeof plan.instructions !== "string")
+			|| (plan.cwd !== undefined && !text(plan.cwd))
+			|| (plan.model !== undefined && (!record(plan.model) || !text(plan.model.provider) || !text(plan.model.modelId)))
+			|| (plan.thinkingLevel !== undefined && !["off", "minimal", "low", "medium", "high", "xhigh"].includes(plan.thinkingLevel))) {
+			return refuse("Invalid chief Map preview");
+		}
+		const definition = copyJson(plan.definition, { omitUndefinedProperties: true });
+		validateDefinition(plan.map, definition);
+		const { map, request, parameters, files, instructions, thinkingLevel, cwd, model } = plan;
+		return { kind: "map", title: plan.title, message: plan.message, map, request, definition,
+			...(parameters === undefined || Object.keys(parameters).length === 0 ? {} : { parameters: copyJson(parameters) as JsonObject }),
+			...(files === undefined || files.length === 0 ? {} : { files: copyJson(files) as FileBinding[] }),
+			...(instructions === undefined ? {} : { instructions }), ...(thinkingLevel === undefined ? {} : { thinkingLevel }),
+			...(cwd === undefined ? {} : { cwd }), ...(model === undefined ? {} : { model: { provider: model.provider, modelId: model.modelId } }) };
+	}
+
+	async function prepareChiefDelegation(args: ChiefDelegateArguments): Promise<Extract<ApprovalOperation, { tool: "chief_delegate" }>> {
 		try {
-			const plan = await prepareDelegation(args);
-			if (!record(plan) || !text(plan.title) || !text(plan.message)) {
-				return refuse("Invalid chief delegation preview");
-			}
+			const plan = await prepareDelegationPlan(args);
 			const preview = { title: plan.title, message: plan.message };
 			const operation = { tool: "chief_delegate" as const, target: { kind: "chief" as const }, args };
-			if (plan.kind === "task") {
-				if (!launchTask) return refuse("No chief Task launcher configured");
-				return { ...operation, plan: { kind: "task", ...preview } };
-			}
-			if (plan.kind !== "map" || !text(plan.map) || !text(plan.request)
-				|| (plan.parameters !== undefined && !record(plan.parameters))
-				|| (plan.files !== undefined && !fileBindings(plan.files))
-				|| (plan.instructions !== undefined && typeof plan.instructions !== "string")
-				|| (plan.cwd !== undefined && !text(plan.cwd))
-				|| (plan.model !== undefined && (!record(plan.model) || !text(plan.model.provider) || !text(plan.model.modelId)))
-				|| (plan.thinkingLevel !== undefined && !["off", "minimal", "low", "medium", "high", "xhigh"].includes(plan.thinkingLevel))) {
-				return refuse("Invalid chief Map preview");
-			}
-			const definition = copyJson(plan.definition, { omitUndefinedProperties: true });
-			validateDefinition(plan.map, definition);
-			const { map, request, parameters, files, instructions, thinkingLevel, cwd, model } = plan;
-			return { ...operation, plan: { kind: "map", ...preview, map, request, definition,
-				...(parameters === undefined || Object.keys(parameters).length === 0 ? {} : { parameters: copyJson(parameters) as JsonObject }),
-				...(files === undefined || files.length === 0 ? {} : { files: copyJson(files) as FileBinding[] }),
-				...(instructions === undefined ? {} : { instructions }), ...(thinkingLevel === undefined ? {} : { thinkingLevel }),
-				...(cwd === undefined ? {} : { cwd }), ...(model === undefined ? {} : { model: { provider: model.provider, modelId: model.modelId } }) } };
+			if (plan.kind === "task") return { ...operation, plan: { kind: "task", ...preview } };
+			const inputs = plan.definition.inputs;
+			return { ...operation, plan: { kind: "map", ...preview,
+				...(inputs === undefined || inputs.length === 0 ? {} : { inputs: copyJson(inputs) as MapParameterInput[] }),
+				...(plan.parameters === undefined ? {} : { parameters: plan.parameters }) } };
 		} catch (error) {
 			const code = error !== null && typeof error === "object" && "code" in error && typeof error.code === "string" ? error.code : undefined;
 			return refuse(`${code === "needs-input" ? "needs-input: " : ""}Cannot prepare chief delegation: ${errorMessage(error)}`);
@@ -509,16 +524,23 @@ export function createNativeWorkflow(sdk: DurableSDK, context: Context, options:
 			if (existing) return { callId: id, conversationId: existing.conversationId };
 			try { await authorizeChief?.(); }
 			catch (error) { return refuse(`Cannot authorize chief Map launch: ${errorMessage(error)}`); }
+			let prepared: PreparedDelegation;
+			try {
+				prepared = await prepareDelegationPlan(plan.parameters === undefined ? args : { ...args, parameters: plan.parameters });
+			} catch (error) {
+				return refuse(`Cannot prepare chief Map launch: ${errorMessage(error)}`);
+			}
+			if (prepared.kind !== "map") return refuse("Chief Map delegation target changed");
 			return api.commit(async tx => {
 				const state = await tx.doc(document);
 				const existing = own(state.calls, id);
 				if (existing) return { callId: id, conversationId: existing.conversationId };
-				const { map, definition, request, parameters, files } = plan;
+				const { map, definition, request, parameters, files } = prepared;
 				const origin = { kind: "chief" as const, conversationId: api.conversationId, zoneId: args.zoneId,
 					outputIds: args.output_rule?.map(rule => rule.id) ?? [] };
 				const child = await spawn(tx, state, id, { ownership: { kind: "conversation" }, conversationId: api.conversationId, background: true },
 					{ invocation: { map, definition, request, origin, ...(parameters === undefined ? {} : { parameters }),
-						...(files === undefined ? {} : { files }) } }, plan);
+						...(files === undefined ? {} : { files }) } }, prepared);
 				return { callId: id, conversationId: child.conversationId };
 			}, callContext);
 		}
@@ -1063,8 +1085,9 @@ export function createNativeWorkflow(sdk: DurableSDK, context: Context, options:
 				return pending;
 			}, context);
 		},
-		async answerApproval(id, approved) {
+		async answerApproval(id, approved, parameters) {
 			if (!text(id) || typeof approved !== "boolean") throw new TypeError("Expected an approval ID and a boolean answer");
+			if (parameters !== undefined && !record(parameters)) throw new TypeError("Expected a Map parameter object");
 			const runtime = activeHarness();
 			let chiefAuthorized = !authorizeChief;
 			if (authorizeChief) {
@@ -1080,8 +1103,18 @@ export function createNativeWorkflow(sdk: DurableSDK, context: Context, options:
 				if (!approval) return false;
 				const decision = approved ? "approved" : "refused";
 				if (approval.status !== "pending") return approval.status === decision;
-				if (approval.tool === "chief_delegate" && !chiefAuthorized) return false;
+				if (approval.tool === "chief_delegate") {
+					if (!chiefAuthorized) return false;
+				} else if (parameters !== undefined) {
+					throw new ParameterRefusal("Only a Map approval accepts parameters");
+				}
 				if (!await approvalPending(tx, state, approval)) return false;
+				if (approval.tool === "chief_delegate" && parameters !== undefined) {
+					if (approval.plan.kind !== "map") throw new ParameterRefusal("Only a Map approval accepts parameters");
+					const errors = parameterErrors(approval.plan.inputs, parameters);
+					if (errors.length) throw new ParameterRefusal(errors.join("\n"));
+					approval.plan.parameters = copyJson(parameters) as JsonObject;
+				}
 				const sent = await tx.signal(approval.taskId as TaskId, answer, id, approved);
 				if (sent !== "delivered") return false;
 				approval.status = decision;
