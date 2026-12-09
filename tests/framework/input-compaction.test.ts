@@ -91,7 +91,7 @@ test("session-identity-fork-groups P40/P44/P47 OMP refuses failed input and send
 	let roleReads = 0;
 	const backend = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
 		const route = new URL(request.url).pathname;
-		if (route !== "/api/sessions/events" && route !== "/api/workflow/manager/status") return new Response(null, { status: 404 });
+		if (route !== "/api/sessions/events" && route !== "/api/workflow/node/context") return new Response(null, { status: 404 });
 		const body = await request.json();
 		if (body.kind === "register") return Response.json({ outcome: "registered", historySaved: true, chatId: "omp-input-chat", onlineCount: 1, token });
 		if (body.chatId !== "omp-input-chat" || request.headers.get("authorization") !== `Bearer ${token}`) return new Response(null, { status: 401 });
@@ -100,7 +100,7 @@ test("session-identity-fork-groups P40/P44/P47 OMP refuses failed input and send
 			return Response.json({ outcome: "accepted" });
 		}
 		roleReads++;
-		return rolesReady ? Response.json({ snapshot: { id: "isolated-current-run", ignored: token }, token })
+		return rolesReady ? Response.json({ runId: "isolated-node-run", nodeId: "isolated-node", executionId: "isolated-execution", token })
 			: Response.json({ code: "role-read-failed", message: token }, { status: 503 });
 	} });
 	let session: ControlledSession | undefined;
@@ -116,7 +116,7 @@ test("session-identity-fork-groups P40/P44/P47 OMP refuses failed input and send
 		writeFileSync(join(deployment, "extensions/workflow-chat/config.yaml"), `${endpoint}collectTimeoutMs: 2000\nreportConfirmationTimeoutMs: 2000\napproveConfirmationTimeoutMs: 2000\n`);
 		session = await ControlledSession.start({ harness: await resolveInstalledOmp(), runRoot: root,
 			extensions: [join(REPO_ROOT, "tests/harness-dock/fixtures/extension-root/provider.ts"),
-				join(deployment, "entrypoints/omp-auto/manager-chat.ts"), join(deployment, "entrypoints/omp-auto/connect-bot.ts")],
+				join(deployment, "entrypoints/omp-auto/node-chat.ts"), join(deployment, "entrypoints/omp-auto/connect-bot.ts")],
 			model: DOCK_MODEL_SELECTOR, env: { [DOCK_CAPTURE_BASE_URL_ENV]: capture.baseUrl }, promptTimeoutMs: 5000 });
 		await session.request({ type: "negotiate_protocol", protocolVersion: 2 });
 		const refused = await session.request({ type: "prompt", message: "OMP must not send this input" });
@@ -132,7 +132,7 @@ test("session-identity-fork-groups P40/P44/P47 OMP refuses failed input and send
 		expect(capture.requests()).toHaveLength(1);
 		const wire = capture.requests()[0]!.raw;
 		expect(wire).toContain("new OMP input after retry");
-		expect(wire).toContain("isolated-current-run");
+		expect(wire).toContain("isolated-node-run");
 		expect(wire.includes(token)).toBe(false);
 		expect(JSON.stringify(session.frames()).includes(token)).toBe(false);
 		expect(wire).not.toContain("OMP must not send this input");

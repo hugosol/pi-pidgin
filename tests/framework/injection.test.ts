@@ -2,7 +2,7 @@
  * The framework's injected-prompt contribution at the public adapter seam (S2; P18,
  * P19, P21, P22, C7, C8).
  *
- * The decision under test is `planContribution`: which slot, if any, one agent-run
+ * The decision under test is which slot, if any, one agent-run
  * initiation contributes, from the owner's current State and the current branch alone.
  * The harness side of the seam is the narrow native surface the loader hands the
  * factory, so a test double stands in for the loader: it records the run-initiation hook

@@ -110,7 +110,7 @@ bun run generate:integrations --extension codebase-tools --adapter new-harness
 一个业务目录可包含多个独立 `defineExtension` ID。命令按声明输出各自的需求、供给和诊断；JSON 的 `results` 为每个声明/adapter 组合保留独立项，文本标题使用真实声明 ID。不会把两个 ID 合并，也不会只检查首个声明。任一角色不完整，整体 `complete` 为 `false`、退出 **1**，另一个角色的结果仍保留。例如，只有 node 的必需 `onTurn` 不可用时，输出包含：
 
 ```text
-manager-chat / fixture: COMPLETE
+coordinator-chat / fixture: COMPLETE
 node-chat / fixture: INCOMPLETE
   UNAVAILABLE port:onTurn (required) — fixture lacks onTurn
 ```

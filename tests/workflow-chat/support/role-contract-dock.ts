@@ -4,7 +4,7 @@ import { REPO_ROOT } from "../../harness-dock/baseline";
 import { PiSession, resolvePiCli, startPiRun } from "../../harness-dock/pi-session";
 import type { CaptureServer } from "../../harness-dock/capture-server";
 import type { RunRoot } from "../../harness-dock/run-root";
-import { promptDock, roleEntrypoints, type DockRole } from "./prompt-dock";
+import { promptDock, roleEntrypoint, type DockRole } from "./prompt-dock";
 import { deployRoleAdmission } from "./native-chat-fixture";
 
 export interface RoleContractDock {
@@ -23,7 +23,7 @@ export interface RoleContractDock {
 /** S1 only: real host/tool validation and HTTP persistence; scripted model, not role obedience. */
 export async function roleContractDock(host: "omp" | "pi", endpoint: string, confirmationTimeoutMs?: number,
 	role: DockRole = "node", requestTimeoutMs = 30000,
-	toolName = role === "chief" ? "chief_delegate" : role === "chief-report" || role === "manager+chief-report" ? "chief_report" : role === "manager" ? "run" : "report"): Promise<RoleContractDock> {
+	toolName = role === "chief-report" ? "chief_report" : "report"): Promise<RoleContractDock> {
 	if (host === "omp") {
 		const dock = await promptDock(role, { isolatedHome: true, config: `endpoint: ${endpoint}\nrequestTimeoutMs: ${requestTimeoutMs}\nreportConfirmationTimeoutMs: ${confirmationTimeoutMs ?? 20000}\napproveConfirmationTimeoutMs: ${confirmationTimeoutMs ?? 60000}\ncollectTimeoutMs: 5460000\n` });
 		let mark = 0;
@@ -66,7 +66,7 @@ export async function roleContractDock(host: "omp" | "pi", endpoint: string, con
 		writeFileSync(join(deployment, "extensions/workflow-chat/config.yaml"),
 			`endpoint: ${endpoint}\nrequestTimeoutMs: ${requestTimeoutMs}\nreportConfirmationTimeoutMs: ${confirmationTimeoutMs ?? 20000}\napproveConfirmationTimeoutMs: ${confirmationTimeoutMs ?? 60000}\ncollectTimeoutMs: 5460000\n`);
 		session = await PiSession.start({ cli: run.cli, runRoot: run.root,
-			entrypoint: [deployRoleAdmission(deployment, endpoint), ...roleEntrypoints(deployment, "pi", role)], selector: run.selector,
+			entrypoint: [deployRoleAdmission(deployment, endpoint), roleEntrypoint(deployment, "pi", role)], selector: run.selector,
 			env: { HOME: run.root.path, USERPROFILE: run.root.path, APPDATA: run.root.path, LOCALAPPDATA: run.root.path,
 				XDG_CONFIG_HOME: run.root.path, XDG_DATA_HOME: run.root.path, XDG_STATE_HOME: run.root.path, XDG_CACHE_HOME: run.root.path } });
 		let mark = 0;

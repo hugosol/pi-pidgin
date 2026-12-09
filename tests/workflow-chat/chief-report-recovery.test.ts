@@ -3,7 +3,6 @@ import { defineExtension } from "../../framework/interface";
 import { chatCredentials, openChatConnection } from "../../extensions/chat-connection";
 import { WorkflowRequests } from "../../extensions/workflow-chat/common/requests";
 import { CHIEF_REPORT_TOOL, CHIEF_RESEND_REPORT_TOOL } from "../../extensions/workflow-chat/common/chief-report";
-import { CHIEF_TOOLS } from "../../extensions/workflow-chat/chief-chat/shared-logic/tools";
 import { portDouble } from "../framework/support/harness-port-double";
 import type { ToolExecutionDelivery } from "../../framework/interface/tool";
 
@@ -179,17 +178,3 @@ test("resend refuses an incomplete original before offering approval", async () 
 	} finally { s.close(); }
 });
 
-// Ticket 18: explicit view is authorized by current native chief, not a public
-// GET. A revoked chief must surface the real 409, never present the readable body.
-test("manual view uses current chief authorization and preserves revocation refusal", async () => {
-	const calls: { method: string; path: string; body?: unknown }[] = [];
-	const s = scene(async request => {
-		calls.push({ method: request.method, path: new URL(request.url).pathname, ...(request.method === "POST" ? { body: await request.json() } : {}) });
-		return request.method === "GET" ? Response.json(report) : Response.json({ code: "chief-not-current", message: "Current chief changed" }, { status: 409 });
-	});
-	try {
-		const tool = CHIEF_TOOLS.find(tool => tool.name === "chief_read_report")!;
-		expect(await tool.execute({ requests: s.requests }, { id: report.id }, { sessionId: s.sessionId, callId: "view" })).toMatchObject({ isError: true, details: { httpStatus: 409, body: { code: "chief-not-current" } } });
-		expect(calls).toEqual([{ method: "POST", path: "/api/chief/reports/original%2Freport-18/view", body: { chatId: "sender-chat-18" } }]);
-	} finally { s.close(); }
-});

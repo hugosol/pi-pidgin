@@ -5,7 +5,6 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { join } from "node:path";
 import { workflowBackend } from "../workflow-chat/support/backend";
 import { roleContractDock, type RoleContractDock } from "../workflow-chat/support/role-contract-dock";
-import { chiefDock } from "../workflow-chat/support/chief-dock";
 import { nativeRegistrationFile, setNativeRegistrationFile } from "../workflow-chat/support/native-chat-fixture";
 
 // S2/S3: installed native tools, actual backend/storage, controlled external
@@ -97,36 +96,6 @@ for (const host of ["omp", "pi"] as const) test(`${host} P22 real backend distin
 		expect(saved).toMatchObject({ details: { body: { saved: true, notification: { status: "failed" }, guidance: expect.stringContaining("不代表可靠接收") } } });
 		const first = (await reports()).reports;
 		expect(first).toHaveLength(1); expect(first[0].body).toEqual({ ...body, outputs: [] });
-		// P37: this SAME persisted identity is consumed by both installed hosts,
-		// not two peer-generated copies or a source-wiring snapshot.
-		const consumers: unknown[] = [];
-		await backend.post("/api/zones", { id: "test-reader", path: backend.root.path });
-		let previousChief = "fault-chief";
-		for (const readerHost of ["omp", "pi"] as const) {
-			const reader = await chiefDock(readerHost, backend.endpoint);
-			try {
-				const { current } = await fetch(`${backend.endpoint}/api/chief`).then(response => response.json());
-				expect(current.chatId).toBe(backend.chatId(previousChief));
-				await backend.post("/api/chief/release", { claimId: current.claimId });
-				await backend.agentPost("/api/sessions/events", previousChief, { kind: "unregister" });
-				const readerData = (await reader.state()).data;
-				if (!readerData || typeof readerData !== "object" || !("sessionId" in readerData) || typeof readerData.sessionId !== "string") throw new Error("Native reader identity unavailable");
-				const readerId = readerData.sessionId;
-				const created = await backend.post("/api/tasks", { name: `reader-${readerHost}`, taskType: "chief", agent: readerHost, chatName: "{chat.no}", model: "default", prompt: "" });
-				const readerTask = created.tasks.find((task: { name: string }) => task.name === `reader-${readerHost}`).id;
-				const file = join(backend.root.path, `reader-${readerHost}.jsonl`);
-				writeFileSync(file, JSON.stringify({ type: "session", version: 3, id: readerId, cwd: backend.root.path }) + "\n");
-				writeFileSync(join(backend.root.path, "behavior.json"), JSON.stringify({ native_session: { source: `herdr:${readerHost}`, agent: readerHost, kind: "path", value: file }, native_cwd: backend.root.path }));
-				const preview = await backend.post("/api/chats/preview", { zone: "test-reader", taskId: readerTask });
-				await terminal((await backend.post("/api/chats", { zone: "test-reader", taskId: readerTask, chatNo: preview.chatNo })).id);
-				previousChief = readerId;
-				const result = await reader.call({ id: first[0].id }, "chief_read_report");
-				expect(result).toMatchObject({ isError: false, details: { body: { report: first[0] } } });
-				consumers.push({ host: readerHost, result, history: await reader.history(), requests: reader.capture.requests() });
-			} finally { await reader.close(); }
-		}
-		expect((await reports()).reports).toEqual(first);
-		console.log(JSON.stringify({ samePersistedReport: first[0], consumers }));
 		drop = true;
 		const uncertain = await approved();
 		expect(uncertain).toMatchObject({ isError: true, details: { body: { guidance: expect.stringContaining("不表示回滚或未生效") } } });

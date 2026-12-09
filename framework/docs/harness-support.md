@@ -17,7 +17,7 @@ The pi codebase-tools adapter is implemented within the mapped scope below; it d
 
 ## pi workflow-chat verification baseline
 
-workflow-chat 的历史 Pi 独立验证基线为 `@earendil-works/pi-coding-agent@1.4.0`；两角色仅提供 `entrypoints/pi-auto/manager-chat.ts` 和 `entrypoints/pi-auto/node-chat.ts`。保留 OMP 18.5.0 基线及其已有证据，不将历史 Pi 1.2/1.3 smoke 结果迁移成 1.4 的兼容证明，也不建立多版本矩阵。
+workflow-chat 的历史 Pi 独立验证基线为 `@earendil-works/pi-coding-agent@1.4.0`。Pi 的执行入口为 `entrypoints/pi-auto/node-chat.ts` 和 `entrypoints/pi-auto/chief-report.ts`；chief 和管理者使用 pi-durable。历史 OMP 和 Pi 记录只证明各自记录的版本与范围。
 
 历史复核环境：Windows x64、Node 22.19.0（通过 `PI_NODE` 指定）、Bun 1.4.4。当前 `tests/workflow-chat/pi-native.test.ts` 使用本地选中的 Pi，按 [Pi 验收记录](pi-acceptance.json) 的 `workflow-chat` 范围拒绝低于最高通过版本的安装；不再精确要求 1.4.0。只有全部已注册用例通过才更新该范围，按名称过滤的部分运行不提升记录。测试使用隔离部署、agent state、Session、cwd 和本地受控 provider/HTTP，不读取真实账号、不使用活动后端。运行方法：
 
@@ -27,7 +27,7 @@ $env:PI_CLI = "D:/nvm4w/nodejs/pi.cmd"
 bun test tests/workflow-chat/pi-native.test.ts
 ```
 
-已执行的独立用例覆盖两角色真实工具调用、原生 Session HTTP 身份、manager 十动作、严格参数与原始错误结果、报告保存/辅助通知分离、首次隐藏持久化指引、普通请求与 collect 的独立完整正文预算，以及工具 abort、活动 collect 中直接切换 Session、切回原身份和活动 collect 正常退出的 TCP 释放。退出要求实际进程退出码 0 且未超时；不在已销毁的 runtime 上等待不存在的 `agent_settled`。框架回归另覆盖新 binding 的进程内替换不重复消费 auto 默认值、已记录 true/false 恢复，以及真正进程启动恢复会话时仍应用默认策略。
+当前独立用例覆盖节点报告工具、原生 Session 的 Chat 接入、严格参数、原始错误回执、报告保存与辅助通知分离，以及首次隐藏持久化指引。退出须实际返回 0 且未超时。框架回归另覆盖进程内替换不重新消费自动启用策略，以及会话恢复保留已记录的启用值。
 
 本地协议/独立用例不证明真实 Herdr 启动时身份交付、真实模型决策、生产网络或完整 Run 协作；这些整体集成验证由人工执行。此基线不是全局 `verified-supported` 声明，不修改启动准入策略。
 

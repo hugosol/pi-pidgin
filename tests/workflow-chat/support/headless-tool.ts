@@ -4,14 +4,14 @@ import { createHash } from "node:crypto";
 import { REPO_ROOT } from "../../harness-dock/baseline";
 import { buildSessionEnv } from "../../harness-dock/env";
 import { resolvePiCli, startPiRun } from "../../harness-dock/pi-session";
-import { promptDock } from "./prompt-dock";
+import { promptDock, roleEntrypoint, type DockRole } from "./prompt-dock";
 import { deployRoleAdmission } from "./native-chat-fixture";
 
 /** Real no-UI host modes, not a replacement confirmation implementation. */
-export async function headlessTool(host: "omp" | "pi", endpoint: string, role: "node" | "chief" | "chief-report", params: unknown,
-	options: { readonly ompPackage?: string; readonly toolName?: string } = {}): Promise<unknown> {
-	const name = options.toolName ?? (role === "chief" ? "chief_delegate" : role === "chief-report" ? "chief_report" : "report");
-	if (host === "omp" && options.ompPackage === undefined) {
+export async function headlessTool(host: "omp" | "pi", endpoint: string, role: DockRole, params: unknown,
+	options: { readonly toolName?: string } = {}): Promise<unknown> {
+	const name = options.toolName ?? (role === "chief-report" ? "chief_report" : "report");
+	if (host === "omp") {
 		const dock = await promptDock(role, { headless: true, isolatedHome: true,
 			config: `endpoint: ${endpoint}\nrequestTimeoutMs: 2000\nreportConfirmationTimeoutMs: 2000\napproveConfirmationTimeoutMs: 60000\ncollectTimeoutMs: 3000\n` });
 		try {
@@ -27,9 +27,8 @@ export async function headlessTool(host: "omp" | "pi", endpoint: string, role: "
 		}
 	}
 	let selected = true;
-	const cli = host === "omp" ? { command: [process.execPath, join(options.ompPackage!, "dist/cli.js")],
-		path: join(options.ompPackage!, "dist/cli.js"), source: "explicit installed OMP package" } : resolvePiCli();
-	const run = startPiRun(cli, host === "pi" ? "headless-manual-report" : "headless-manual-omp", {
+	const cli = resolvePiCli();
+	const run = startPiRun(cli, "headless-manual-report", {
 		provider: "workflow-headless", model: "controlled-protocol",
 		endpoint: { respond() {
 			if (!selected) return undefined;
@@ -47,15 +46,9 @@ export async function headlessTool(host: "omp" | "pi", endpoint: string, role: "
 		cpSync(join(REPO_ROOT, "node_modules/yaml"), join(deployment, "node_modules/yaml"), { recursive: true, dereference: true });
 		writeFileSync(join(deployment, "extensions/workflow-chat/config.yaml"),
 			`endpoint: ${endpoint}\nrequestTimeoutMs: 2000\nreportConfirmationTimeoutMs: 2000\napproveConfirmationTimeoutMs: 60000\ncollectTimeoutMs: 3000\n`);
-		if (host === "omp") {
-			cpSync(join(run.root.agentDir, "models.json"), join(run.root.agentDir, "models.yml"));
-			writeFileSync(join(run.root.agentDir, "config.yml"), "autoResume: false\nstartup:\n  setupWizard: false\n  showSplash: false\n  checkUpdate: false\nmarketplace:\n  autoUpdate: off\n");
-		}
-		// Both installed print/JSON modes are genuinely non-interactive. RPC is
-		// not a substitute: its real extension dialog capability can be present.
-		const argv = [...run.cli.command, "--mode", "json", "--print", "--no-extensions",
-			...(host === "pi" ? ["--no-mcp"] : ["--no-lsp", "--no-pty", "--no-skills", "--no-rules", "--no-context-files", "--no-title", "--thinking", "off"]),
-			"-e", deployRoleAdmission(deployment, endpoint), "-e", join(deployment, `entrypoints/${host}-auto/${role === "chief-report" ? role : `${role}-chat`}.ts`), "--model", run.selector,
+		// Pi print mode has no native confirmation UI; RPC can expose one.
+		const argv = [...run.cli.command, "--mode", "json", "--print", "--no-extensions", "--no-mcp",
+			"-e", deployRoleAdmission(deployment, endpoint), "-e", roleEntrypoint(deployment, "pi", role), "--model", run.selector,
 			"--session-dir", run.root.sessionDir, "Call report once, do not retry."];
 		const child = Bun.spawn(argv, {
 			cwd: run.root.workDir, stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: 90000,
@@ -63,7 +56,6 @@ export async function headlessTool(host: "omp" | "pi", endpoint: string, role: "
 				HOME: run.root.path, USERPROFILE: run.root.path, APPDATA: run.root.path, LOCALAPPDATA: run.root.path,
 				XDG_CONFIG_HOME: run.root.path, XDG_DATA_HOME: run.root.path, XDG_STATE_HOME: run.root.path, XDG_CACHE_HOME: run.root.path,
 				PI_OFFLINE: "1", PI_SKIP_VERSION_CHECK: "1", PI_TELEMETRY: "0",
-				...(host === "omp" ? { OMP_CODING_AGENT_DIR: run.root.agentDir, OMP_CONFIG_DIR: run.root.agentDir } : {}),
 			} }),
 		});
 		try {

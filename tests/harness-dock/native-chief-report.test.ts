@@ -26,19 +26,18 @@ const body = {
 	deliverables: ["E:/owned/template.md"], pendingDecisions: ["Approve publication access?"],
 };
 for (const host of ["omp", "pi"] as const) {
-	test(`${host} manager alone does not offer chief report tools or guidance`, async () => {
+	test(`${host} node alone does not offer chief report tools or guidance`, async () => {
 		const peer = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
-			if (request.method === "POST" && new URL(request.url).pathname === "/api/workflow/manager/status") return Response.json({ snapshot: { status: "running" } });
+			if (request.method === "POST" && new URL(request.url).pathname === "/api/workflow/node/report") return Response.json({ saved: true });
 			return new Response(null, { status: 404 });
 		} });
-		const dock = await roleContractDock(host, peer.url.origin, 2000, "manager", 30000, "run").catch(error => { peer.stop(true); throw error; });
+		const dock = await roleContractDock(host, peer.url.origin, 2000).catch(error => { peer.stop(true); throw error; });
 		try {
-			await dock.call({ action: "status" });
+			await dock.call({ body: "Node progress", can_complete: false });
 			const capture = dock.capture.requests()[0]!;
 			const names = nativeToolNames(capture);
-			for (const required of ["run", "collect"]) expect(names).toContain(required);
+			for (const required of ["report", "approve"]) expect(names).toContain(required);
 			expect(names.filter(name => name === "chief_report" || name === "chief_resend_report")).toEqual([]);
-			expect(roleGuidance(capture, "manager")).not.toContain("向 chief 交接时");
 			for (const message of providerMessages(capture)) {
 				expect(message.content).not.toContain("需要交接结果或报告失败、受阻情况时");
 				expect(message.content).not.toContain("用户要求重发已有报告时使用 chief_resend_report");
@@ -196,7 +195,7 @@ for (const host of ["omp", "pi"] as const) {
 		}
 	}, 300_000);
 
-	test(`${host} chief report sends full approved content from executor and direct manager`, async () => {
+	test(`${host} chief report sends full approved Task and fileless report payloads`, async () => {
 		const sent: { path: string; body: unknown }[] = [];
 		const reports = [
 			{ ...body, execution: "Independent Task", result: "success", outputs: [{ id: "work-product", path: "E:/owned/report.md" }] },
@@ -214,10 +213,9 @@ for (const host of ["omp", "pi"] as const) {
 		let dock: RoleContractDock | undefined;
 		let pending: Promise<void> | undefined;
 		try {
-			for (const [index, role] of (["chief-report", "manager+chief-report", "manager+chief-report"] as const).entries()) {
-				const body = reports[index]!;
+			for (const [index, body] of reports.entries()) {
 				const receipt = receipts[index]!;
-				dock = await roleContractDock(host, peer.url.origin, 2000, role, 30000, "chief_report");
+				dock = await roleContractDock(host, peer.url.origin, 2000, "chief-report");
 				const state = await dock.state();
 				const data = state.data;
 				if (!data || typeof data !== "object" || !("sessionId" in data) || typeof data.sessionId !== "string") throw new Error("Native Session identity missing");
@@ -240,13 +238,7 @@ for (const host of ["omp", "pi"] as const) {
 				expect(guide).toContain("Map 文件地址由系统从已完成 Run 的公开成果取得");
 				expect(guide).toContain("通知失败不意味着需要重做业务或重复提交");
 				expect(guide).toContain("用户要求重发已有报告时使用 chief_resend_report");
-				for (const forbidden of ["report", "approve"]) expect(names).not.toContain(forbidden);
-				if (role === "chief-report") {
-					for (const forbidden of ["run", "collect"]) expect(names).not.toContain(forbidden);
-				} else {
-					for (const required of ["run", "collect"]) expect(names.filter(tool => tool === required)).toHaveLength(1);
-					expect(roleGuidance(capture, "manager")).not.toContain("chief_report");
-				}
+				for (const forbidden of ["report", "approve", "run", "collect"]) expect(names).not.toContain(forbidden);
 				await dock.close(); dock = undefined;
 			}
 		} finally {

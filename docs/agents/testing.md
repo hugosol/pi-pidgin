@@ -80,12 +80,12 @@ and node IDs distinct when their directories differ.
 
 For real-backend persistence failure checks, block the destination record path in the test-owned storage (for example, with a directory), then remove the blocker before explicit recovery. Do not depend on a fixed `.tmp` filename: the paired backend may select unique temporary files for atomic publication.
 
-`bun test tests/harness-dock/nested-role-completion.test.ts` joins both installed native hosts' dual-role tools to the paired real backend. It checks child-scoped run/collect, parent-execution report attribution, readiness refusal before explicit child finish, continued reporting after finish, latest-report acceptance, explicit parent completion and one exact controlled Herdr close. Set `HERDR_BOT_REPO`, `CARGO_TARGET_DIR`, `PI_CLI` and `PI_NODE` to the intended existing checkout/build/installation; select the intended existing OMP installation with `OMP_CLI` or PATH; the dock never installs or patches it. Optional `WORKFLOW_PROMPT_EVIDENCE_DIR` and `WORKFLOW_DUAL_EVIDENCE_DIR` retain backend observations and native histories. Provider choices and the external Herdr CLI are controlled: this is mechanism evidence, not autonomous model responsibility, manual confirmation UI or real Herdr Tab-lifetime acceptance.
+Use `bun test tests/workflow-chat/native-workflow.test.ts` for pi-durable Map management, nested handoffs, and chief behavior. Use `tests/harness-dock/node-report-contract.test.ts` for the installed Pi and OMP node report tools against the paired backend. A controlled provider does not prove real-model behavior.
 
 ## Chat identity and transport
 
 Use Bun 1.4.4 and installed launchers only. `bun test tests/harness-dock/connect-bot-lifecycle.test.ts`
-drives real OMP new, branch, and switch hooks, plus an authenticated chief tool before and after
+drives real OMP new, branch, and switch hooks, plus an authenticated node report before and after
 transfer. `bun test tests/harness-dock/session-ready.test.ts -t 'installed Pi releases managed admission before registering the replacement native runtime'`
 drives the actual Pi TUI, with both Connect Bot wrappers loaded. The Pi case checks one managed
 registration, release and new authority across `/new`, and explicit fresh admission after off. Both use loopback peers and
@@ -97,15 +97,9 @@ backend fixtures read credentials from the invocation-owned Herdr fixture receip
 
 ## Chief report compatibility acceptance
 
-The paired Herdr entrypoint `scripts/accept-chief-reports.py` owns full dual-host report acceptance. Its explicit worktrees, backend, isolated paths/model configuration and new evidence directory are required; controlled provider outcomes are only protocol/fault evidence, not real-model responsibility evidence. `native-chief-report.test.ts` remains the native confirmation enabling regression; do not copy it into another test to claim model behavior. Its controlled peers route only `POST /api/chief/reports` before parsing or counting report submissions; unrelated host discovery requests receive 404 rather than being parsed as report JSON. The `native-chief-reception.test.ts` peer likewise accepts only its exact receive POST route before parsing JSON or recording calls. The `chief-delegation.test.ts` peers likewise accept only the two delegation POST routes before parsing or counting, so native model discovery is not mistaken for a dispatch. Real-model acceptance must observe the actual `chief_delegate` invocation and result for a complete explicit dispatch request; a final answer merely announcing an attempt is not a tool attempt or startup evidence.
+`native-chief-report.test.ts` and `native-chief-resend.test.ts` exercise confirmation and report results through the installed Pi and OMP sender tools. They use controlled provider and HTTP peers and do not establish real-model behavior. Chief delegation and report receipt are tested through `tests/workflow-chat/native-workflow.test.ts` in pi-durable.
 
-`bun test tests/harness-dock/chief-report-backend-faults.test.ts` exercises both real native tools against the paired backend: an actual blocked journal destination, definite external Herdr refusal after save, and TCP response loss only after the real backend commits. Tool feedback and public readback distinguish these outcomes without retry. After the first save, both installed native chief readers successively acquire current authority and read the same persisted report ID and complete object, rather than two controlled HTTP copies. `nested-role-completion.test.ts` now covers ordinary and actual chief-delegated outer Maps with a current chief present, retaining inner/outer manager recipients and completion gates. `node-report-contract.test.ts` also keeps both hosts' saved reports after real notification failure; its 46-second real-clock quiet window covers the shipped 30-second request/startup and 10+30+5-second lifecycle budgets. These independent process clocks cannot use test-process fake timers.
-
-Set `WORKFLOW_PROMPT_EVIDENCE_DIR`, `WORKFLOW_DUAL_EVIDENCE_DIR` and `CHIEF_REPORTS_EVIDENCE_DIR` to an invocation-owned directory to retain histories, confirmations, native results, actual HTTP and backend effects. Use the worktree's safe shutdown shell and metadata through `HERDR_BOT_BINARY`, `HERDR_BOT_METADATA`, `HERDR_BOT_REPO` and independent absolute `CARGO_TARGET_DIR`; never use the production backend for shutdown dock regression. Full acceptance separately runs `bun run typecheck`, `bun run test`, `bun run check:integrations` and affected native docks. Source changes invalidate prior evidence; report original and cleanup failures rather than replacing them with a later pass.
-
-## Chief Map confirmation-unavailable acceptance
-
-`bun test tests/harness-dock/chief-map-unavailable.test.ts` exercises both installed hosts' actual no-UI modes with a complete Map preview, explicit manager, separate internal zone and named material. The provider and HTTP peer are controlled mechanical conditions: the test proves no commit without native confirmation, not real-model routing, backend authorization or a real Run. Each invocation owns its peer, host session and deployment; the helper awaits host exit before the 2.1-second platform-clock observation (native request/confirmation budgets are 2 seconds). `CHIEF_MAP_UNAVAILABLE_HOST=omp` or `pi` selects a diagnostic subset, not complete two-host acceptance. The cross-repository business entry is the participating Herdr checkout's `scripts/accept-chief-map.py`; no other acceptance result substitutes for its Map/capability scenarios. That entry supplies `CHIEF_MAP_UNAVAILABLE_OMP_PACKAGE` so the mechanical case uses the same declared installed OMP package as the business cases, rather than silently substituting the frozen dock version. Without that explicit override the existing OMP dock path is unchanged. `WORKFLOW_PROMPT_EVIDENCE_DIR` retains actual native sessions/captures; the shared print-mode helper also retains stdout/stderr, CLI identity, PID and awaited exit, with original and cleanup errors separately recorded.
+`bun test tests/harness-dock/chief-report-backend-faults.test.ts` checks a blocked journal destination, external Herdr refusal after save, and connection loss after the backend commits. Tool results and backend readback distinguish the outcomes without retries. Set `CHIEF_REPORTS_EVIDENCE_DIR` to an invocation-owned directory to retain the results. Use the paired safe shutdown shell and metadata via `HERDR_BOT_BINARY`, `HERDR_BOT_METADATA`, `HERDR_BOT_REPO`, and an independent absolute `CARGO_TARGET_DIR`. Do not use the production backend for dock regression.
 
 ## Native node approval/report acceptance
 
@@ -115,8 +109,7 @@ that Herdr worktree's production backend, explicit installation paths, a new
 evidence directory, and the explicit model configuration
 `{"mode":"controlled","scope":"ticket-10-native-mechanics"}`. Controlled choices
 exercise the installed hosts and shipped tools, not real-model business judgment.
-The runner also executes the existing chief delegation/report and free node-report
-docks; paired regression uses the current safe shutdown shell and
+For the sender and free node-report docks, paired regression uses the current safe shutdown shell and
 `HERDR_BOT_METADATA` names the worktree's `meta-data/task-options.toml`.
 
 `scripts/node-approval-concurrent.ts` is an acceptance-only caller, not a product
@@ -145,9 +138,9 @@ This acceptance covers persistence, nested automatic/manual approval, process
 restoration and backend restart. It must observe real native confirmation,
 Session identity, backend effects and explicit parent completion. Controlled
 identity-fault checks use `scripts/node-approval-identity-fault.ts` and prove only
-identity rejection or stripping, not model judgment. The affected native docks
-are `native-node-report.test.ts`, `node-report-contract.test.ts` and
-`nested-role-completion.test.ts`.
+identity rejection or stripping, not model judgment. For the execution side,
+run `native-node-report.test.ts` and `node-report-contract.test.ts`. For the
+manager side, run `tests/workflow-chat/native-workflow.test.ts`.
 
 Use the paired safe shutdown shell and worktree metadata for regression, not the
 business backend. Set `OMP_BASELINE_RECORD_ROOT` when relocating baseline

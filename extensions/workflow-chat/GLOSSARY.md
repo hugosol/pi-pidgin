@@ -1,6 +1,6 @@
 # Workflow Chat
 
-Map 运行中的管理者与节点执行者角色。manager-chat 与 node-chat 分别面向承担对应角色的 Session；角色不是新的 Chat 种类。
+Map 节点执行者与直接受 chief 委派的报告发送者使用 Workflow Chat。角色不是新的 Chat 种类。
 
 ## Language
 

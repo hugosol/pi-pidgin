@@ -39,7 +39,7 @@ for (const host of ["omp", "pi"] as const) {
 		finally { try { if (pending) { await dock?.cancel(); await pending; } } finally { try { await dock?.close(); } finally { peer.stop(true); } } }
 	}, 300_000);
 
-	for (const role of ["chief-report", "manager+chief-report"] as const) test(`${host} ${role} resend preserves original ID and reports already received without claiming presentation`, async () => {
+	test(`${host} chief-report resend preserves original ID and reports already received without claiming presentation`, async () => {
 		const calls: { method: string; path: string; body?: unknown }[] = [];
 		const peer = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
 			calls.push({ method: request.method, path: new URL(request.url).pathname, ...(request.method === "POST" ? { body: await request.json() } : {}) });
@@ -48,7 +48,7 @@ for (const host of ["omp", "pi"] as const) {
 		let dock: RoleContractDock | undefined;
 		let pending: Promise<void> | undefined;
 		try {
-			dock = await roleContractDock(host, peer.url.origin, 2000, role, 2000, "chief_resend_report");
+			dock = await roleContractDock(host, peer.url.origin, 2000, "chief-report", 2000, "chief_resend_report");
 			const state = await dock.state();
 			const data = state.data;
 			if (!data || typeof data !== "object" || !("sessionId" in data) || typeof data.sessionId !== "string") throw new Error("Actual native sender Session unavailable");

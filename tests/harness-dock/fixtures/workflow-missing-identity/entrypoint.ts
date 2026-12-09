@@ -1,5 +1,4 @@
 import type { OmpExtensionApi, OmpSessionContext } from "../../../../adapters/omp";
-import manager from "../../../../entrypoints/omp-auto/manager-chat";
 import node from "../../../../entrypoints/omp-auto/node-chat";
 
 interface NativeTool {
@@ -23,5 +22,5 @@ export default function missingNativeIdentity(api: NativeApi) {
 			return tool.execute(callId, params, signal, update, { ...ctx, sessionManager });
 		} });
 	} });
-	return process.env.WORKFLOW_DOCK_ROLE === "manager" ? manager(faulted) : node(faulted);
+	return node(faulted);
 }

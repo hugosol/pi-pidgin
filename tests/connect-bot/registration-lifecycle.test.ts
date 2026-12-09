@@ -30,8 +30,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ompAdapter } from "../../adapters/omp";
 import { defineExtension } from "../../framework/interface";
-import { MANAGER_CHAT } from "../../extensions/workflow-chat/manager-chat/definition";
-import { MANAGER_IMPLEMENTATION } from "../../extensions/workflow-chat/manager-chat/shared-logic/implementation";
+import { NODE_CHAT } from "../../extensions/workflow-chat/node-chat/definition";
+import { NODE_IMPLEMENTATION } from "../../extensions/workflow-chat/node-chat/shared-logic/implementation";
 
 afterEach(cleanupPanelTest);
 
@@ -83,17 +83,17 @@ function markerShown(double: OmpDouble): boolean {
 	return double.widgets.some(write => write.lines?.includes(MARKER_TEXT) ?? false);
 }
 
-let managerFixture = 0;
-function managerRole(host: OmpDouble) {
+let roleFixture = 0;
+function nodeRole(host: OmpDouble) {
 	const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
-		if (request.method !== "POST" || new URL(request.url).pathname !== "/api/workflow/manager/status") return new Response(null, { status: 404 });
-		return Response.json({ code: "manager-unassociated" }, { status: 403 });
+		if (request.method !== "POST" || new URL(request.url).pathname !== "/api/workflow/node/context") return new Response(null, { status: 404 });
+		return Response.json({ code: "node-unassociated" }, { status: 403 });
 	} });
 	const root = mkdtempSync(join(tmpdir(), "connect-bot-role-"));
 	const path = join(root, "config.yaml");
 	writeFileSync(path, `endpoint: ${JSON.stringify(server.url.origin)}\nrequestTimeoutMs: 2000\ncollectTimeoutMs: 2000\nreportConfirmationTimeoutMs: 2000\napproveConfirmationTimeoutMs: 2000\n`);
-	const definition = defineExtension({ ...MANAGER_CHAT, id: `connect-bot-manager-fixture-${++managerFixture}`, config: { ...MANAGER_CHAT.config!, path } });
-	expect(ompAdapter(definition, { implementation: MANAGER_IMPLEMENTATION })(host.api).bound).toBe(true);
+	const definition = defineExtension({ ...NODE_CHAT, id: `connect-bot-node-fixture-${++roleFixture}`, config: { ...NODE_CHAT.config!, path } });
+	expect(ompAdapter(definition, { implementation: NODE_IMPLEMENTATION })(host.api).bound).toBe(true);
 	return () => { server.stop(true); rmSync(root, { recursive: true, force: true }); };
 }
 
@@ -109,7 +109,7 @@ test("session-identity-fork-groups P32 waits for the current panel credential to
 		stateArrived.resolve();
 		return state.promise;
 	});
-	const closeRole = managerRole(host);
+	const closeRole = nodeRole(host);
 	const ctx = host.context({ sessionId: "input-confirmed-panel", cwd: "E:/work/registration" });
 	try {
 		host.startSession(ctx);
@@ -144,7 +144,7 @@ test("session-identity-fork-groups P40/P41/P43 panel commands bypass a pending a
 		}
 		return panelAnswer(200, { outcome: "accepted" });
 	});
-	const closeRole = managerRole(host);
+	const closeRole = nodeRole(host);
 	const ctx = host.context({ sessionId: "input-panel-retry", cwd: "E:/work/registration" });
 	try {
 		host.startSession(ctx);
@@ -211,7 +211,7 @@ test.each([false, true])("a settled heartbeat outage gates only protected busine
 		return unavailable ? { ok: false, failure: { kind: "transport", error: new Error("peer stopped") } }
 			: panelAnswer(200, { outcome: "accepted" });
 	});
-	const closeRole = business ? managerRole(host) : undefined;
+	const closeRole = business ? nodeRole(host) : undefined;
 	const ctx = host.context({ sessionId: `outage-scope-${business}`, cwd: "E:/work/registration" });
 	host.startSession(ctx);
 	try {
@@ -251,7 +251,7 @@ test("late role bindings replace ordinary admission only for their native owner,
 	const host = bound(peer);
 	const neighbor = bound(peer);
 	const role = ompDouble();
-	const closeRole = managerRole(role);
+	const closeRole = nodeRole(role);
 	const left = host.context({ sessionId: "scope-left", cwd: "E:/work/registration" });
 	const ordinary = neighbor.context({ sessionId: "scope-neighbor", cwd: "E:/work/registration" });
 	const replacement = host.context({ sessionId: "scope-replacement", cwd: "E:/work/registration" });

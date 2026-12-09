@@ -62,7 +62,8 @@ import { type StartupChoice, startupChoiceOf } from "../core/startup";
 import { findConfigurationViolations } from "../core/violations";
 import { runCommandActions } from "./actions";
 import { runCommandDirected, runCommandToggle } from "./control";
-import { planContribution } from "./injection";
+import { createContributionBinding } from "./contributions";
+import { stateValueFor } from "./state-scope";
 import { cleanupImplementation, initializeImplementation, servingOwnerKeyOf, initializationPending, leaveInitialization, retryInitialization, startupImplementation, waitForInitialization } from "./lifecycle";
 import { inputSessionChanged, joinInputReadiness, nativeSessionScope, type InputReadinessEntry } from "./input-readiness";
 import { publishMarkerOnRun, publishMarkerOnViewChange, publishMarkerOnTransition, registerMarker, markerSeat } from "./marker";
@@ -490,6 +491,7 @@ export function bindExtension(
 	if (tools.length > 0 && port.registerTool === undefined) {
 		return refuse({ kind: "initialization", detail: "adapter does not provide tool registration" });
 	}
+	const contributions = createContributionBinding(definition, tools, () => delivering);
 
 	// The groups this binding's implementation declared: the whole subscription surface, each group
 	// carrying the one scope it observes under. A definition that declared none subscribes nothing
@@ -746,7 +748,8 @@ export function bindExtension(
 				const plan = (): RunPreparation | undefined => {
 					if (!delivering) return undefined;
 					publishMarkerOnRun(definition, run, seat);
-					const contribution = integration.runInitiation.contribute ? planContribution(definition, state, run) : undefined;
+					const contribution = integration.runInitiation.contribute && stateValueFor(definition, state, run.owner)
+						? contributions.planPrompt(new Set(run.contributionIdentities)) : undefined;
 					const entry = readyEntry;
 					const systemContext = entry && run.owner.kind === "owner" && run.owner.key === readyOwnerKey
 						? entry.readiness.prompt(entry.participant) : undefined;
@@ -767,12 +770,7 @@ export function bindExtension(
 			});
 		}
 		registerMarker(definition, state);
-		for (const tool of tools) {
-			port.registerTool?.({ ...tool, execute: (params, delivery) => {
-				if (!delivering) throw new Error("Tool implementation is disposed");
-				return tool.execute(params, delivery);
-			} });
-		}
+		contributions.registerTools(port);
 		for (const command of definition.commands ?? []) {
 			switch (command.type) {
 				case "toggle":
